@@ -1,4 +1,4 @@
-const CACHE='referee-pro-v13';
+const CACHE='referee-pro-v14';
 self.addEventListener('install',event=>event.waitUntil((async()=>{const cache=await caches.open(CACHE);for(const path of ['./index.html','./manifest.json','./icon.png']){const res=await fetch(new Request(path,{cache:'reload'}));if(!res.ok){if(path==='./index.html')throw Error('App nicht verfügbar');continue}await cache.put(path,res)}await self.skipWaiting()})()));
 self.addEventListener('activate',event=>event.waitUntil((async()=>{for(const key of await caches.keys())if(key.startsWith('referee-pro-')&&key!==CACHE)await caches.delete(key);await self.clients.claim()})()));
 self.addEventListener('fetch',event=>{const r=event.request;if(r.method!=='GET'||new URL(r.url).origin!==self.location.origin)return;event.respondWith((async()=>{const c=await caches.open(CACHE);try{const res=await fetch(r,{cache:'no-store'});if(res.ok){if(r.mode==='navigate')await c.put('./index.html',res.clone());else await c.put(r,res.clone());return res}if(r.mode!=='navigate')return res;throw Error('Offline')}catch{return (await c.match(r))||(r.mode==='navigate'?await c.match('./index.html'):null)||Response.error()}})())});
