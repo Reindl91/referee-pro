@@ -1,0 +1,413 @@
+{
+  "schema": "rp-content-15",
+  "version": "1",
+  "rules": [
+    {
+      "title": "IIHF Official Rule Book 2026/27 (Englisch)",
+      "org": "IIHF",
+      "season": "2026/27",
+      "url": "https://blob.iihf.com/iihf-media/iihfmvc/media/downloads/rule%20book/2026-27_iihf_rule_book.pdf"
+    },
+    {
+      "title": "IIHF Situation Handbook 2026/27 / Officiating",
+      "org": "IIHF",
+      "season": "2026/27",
+      "url": "https://eu-west.iihf.com/en/static/55352/rules_regulations_guidelines"
+    },
+    {
+      "title": "DEB Regelbuch Deutsch – Änderungen 2026/27",
+      "org": "DEB",
+      "season": "2026/27",
+      "url": "https://www.deb-online.de/2026/09/16/das-aendert-sich-im-regelwerk-zur-saison-2026-2027/"
+    },
+    {
+      "title": "DEB Durchführungsbestimmungen Oberliga, Nachwuchs, DFEL und Gebührenordnung",
+      "org": "DEB",
+      "season": "2026/27",
+      "url": "https://www.deb-online.de/downloadportal/"
+    },
+    {
+      "title": "BEV Durchführungsbestimmungen",
+      "org": "BEV",
+      "season": "2026/27",
+      "url": "https://www.bev-eissport.de/"
+    }
+  ],
+  "fees": [
+    {
+      "label": "DEB Oberliga Hauptrunde",
+      "season": "2026/27",
+      "system": 4,
+      "h": 315,
+      "l": 230,
+      "source": "https://www.deb-online.de/downloadportal/"
+    },
+    {
+      "label": "DEB Oberliga Playoffs / Pre-Playoffs",
+      "season": "2026/27",
+      "system": 4,
+      "h": 340,
+      "l": 250,
+      "source": "https://www.deb-online.de/downloadportal/"
+    },
+    {
+      "label": "DEB DNL Division 1",
+      "season": "2026/27",
+      "system": 4,
+      "h": 185,
+      "l": 155,
+      "source": "https://www.deb-online.de/downloadportal/"
+    },
+    {
+      "label": "DEB DNL Division 1",
+      "season": "2026/27",
+      "system": 3,
+      "h": 260,
+      "l": 155,
+      "source": "https://www.deb-online.de/downloadportal/"
+    },
+    {
+      "label": "DEB DNL Division 1",
+      "season": "2026/27",
+      "system": 2,
+      "h": 270,
+      "l": null,
+      "source": "https://www.deb-online.de/downloadportal/"
+    },
+    {
+      "label": "DEB DNL Division 2",
+      "season": "2026/27",
+      "system": 4,
+      "h": 160,
+      "l": 135,
+      "source": "https://www.deb-online.de/downloadportal/"
+    },
+    {
+      "label": "DEB DNL Division 2",
+      "season": "2026/27",
+      "system": 3,
+      "h": 240,
+      "l": 135,
+      "source": "https://www.deb-online.de/downloadportal/"
+    },
+    {
+      "label": "DEB DNL Division 2",
+      "season": "2026/27",
+      "system": 2,
+      "h": 250,
+      "l": null,
+      "source": "https://www.deb-online.de/downloadportal/"
+    },
+    {
+      "label": "DEB DNL Division 3",
+      "season": "2026/27",
+      "system": 4,
+      "h": 120,
+      "l": 85,
+      "source": "https://www.deb-online.de/downloadportal/"
+    },
+    {
+      "label": "DEB DNL Division 3",
+      "season": "2026/27",
+      "system": 3,
+      "h": 160,
+      "l": 85,
+      "source": "https://www.deb-online.de/downloadportal/"
+    },
+    {
+      "label": "DEB DNL Division 3",
+      "season": "2026/27",
+      "system": 2,
+      "h": 170,
+      "l": null,
+      "source": "https://www.deb-online.de/downloadportal/"
+    },
+    {
+      "label": "DEB U17 regulär",
+      "season": "2026/27",
+      "system": 3,
+      "h": 110,
+      "l": 80,
+      "source": "https://www.deb-online.de/downloadportal/"
+    },
+    {
+      "label": "DEB U17 regulär",
+      "season": "2026/27",
+      "system": 2,
+      "h": 125,
+      "l": null,
+      "source": "https://www.deb-online.de/downloadportal/"
+    },
+    {
+      "label": "DEB U17 Meisterrunde (Playoff ab HF)",
+      "season": "2026/27",
+      "system": 4,
+      "h": 145,
+      "l": 100,
+      "source": "https://www.deb-online.de/downloadportal/"
+    },
+    {
+      "label": "DEB U17 Meisterrunde (Playoff ab HF)",
+      "season": "2026/27",
+      "system": 3,
+      "h": 160,
+      "l": 100,
+      "source": "https://www.deb-online.de/downloadportal/"
+    },
+    {
+      "label": "DEB U15 Endturnier",
+      "season": "2026/27",
+      "system": 3,
+      "h": 150,
+      "l": 110,
+      "source": "https://www.deb-online.de/downloadportal/"
+    },
+    {
+      "label": "DEB DFEL",
+      "season": "2026/27",
+      "system": 4,
+      "h": 165,
+      "l": 120,
+      "source": "https://www.deb-online.de/downloadportal/"
+    },
+    {
+      "label": "DEB DFEL",
+      "season": "2026/27",
+      "system": 3,
+      "h": 165,
+      "l": 120,
+      "source": "https://www.deb-online.de/downloadportal/"
+    },
+    {
+      "label": "DEB DFEL",
+      "season": "2026/27",
+      "system": 2,
+      "h": 165,
+      "l": null,
+      "source": "https://www.deb-online.de/downloadportal/"
+    },
+    {
+      "label": "BEV Bayernliga Senioren Hauptrunde",
+      "season": "2026/27",
+      "system": 3,
+      "h": 260,
+      "l": 160,
+      "source": "https://www.bev-eissport.de/"
+    },
+    {
+      "label": "BEV Bayernliga Senioren Hauptrunde",
+      "season": "2026/27",
+      "system": 4,
+      "h": 220,
+      "l": 160,
+      "source": "https://www.bev-eissport.de/"
+    },
+    {
+      "label": "BEV Bayernliga Senioren Abstiegsrunde",
+      "season": "2026/27",
+      "system": 4,
+      "h": 220,
+      "l": 160,
+      "source": "https://www.bev-eissport.de/"
+    },
+    {
+      "label": "BEV Bayernliga Senioren Pre-Playoffs / Playoffs / Playdowns",
+      "season": "2026/27",
+      "system": 4,
+      "h": 250,
+      "l": 200,
+      "source": "https://www.bev-eissport.de/"
+    },
+    {
+      "label": "BEV Bayernliga Frauen",
+      "season": "2026/27",
+      "system": 2,
+      "h": 100,
+      "l": null,
+      "source": "https://www.bev-eissport.de/"
+    },
+    {
+      "label": "BEV Bayernliga Frauen Playoffs / Playdowns",
+      "season": "2026/27",
+      "system": 3,
+      "h": 150,
+      "l": 100,
+      "source": "https://www.bev-eissport.de/"
+    },
+    {
+      "label": "BEV Bayernliga Frauen Playoffs / Playdowns",
+      "season": "2026/27",
+      "system": 4,
+      "h": 110,
+      "l": 100,
+      "source": "https://www.bev-eissport.de/"
+    },
+    {
+      "label": "BEV Landesliga Frauen",
+      "season": "2026/27",
+      "system": 2,
+      "h": 100,
+      "l": null,
+      "source": "https://www.bev-eissport.de/"
+    },
+    {
+      "label": "BEV Landesliga Frauen Playoffs",
+      "season": "2026/27",
+      "system": 3,
+      "h": 150,
+      "l": 100,
+      "source": "https://www.bev-eissport.de/"
+    },
+    {
+      "label": "BEV Landesliga Frauen Playoffs",
+      "season": "2026/27",
+      "system": 4,
+      "h": 100,
+      "l": 100,
+      "source": "https://www.bev-eissport.de/"
+    },
+    {
+      "label": "BEV U20 regulär",
+      "season": "2026/27",
+      "system": 2,
+      "h": 100,
+      "l": null,
+      "source": "https://www.bev-eissport.de/"
+    },
+    {
+      "label": "BEV U17",
+      "season": "2026/27",
+      "system": 2,
+      "h": 95,
+      "l": null,
+      "source": "https://www.bev-eissport.de/"
+    },
+    {
+      "label": "BEV U15",
+      "season": "2026/27",
+      "system": 2,
+      "h": 80,
+      "l": null,
+      "source": "https://www.bev-eissport.de/"
+    },
+    {
+      "label": "BEV U13",
+      "season": "2026/27",
+      "system": 2,
+      "h": 70,
+      "l": null,
+      "source": "https://www.bev-eissport.de/"
+    },
+    {
+      "label": "BEV U11",
+      "season": "2026/27",
+      "system": 1,
+      "h": 70,
+      "l": null,
+      "source": "https://www.bev-eissport.de/"
+    }
+  ],
+  "venues": [
+    {
+      "city": "Bad Tölz",
+      "address": "Eisstadion Bad Tölz Am Sportpark 2, 83646 Bad Tölz"
+    },
+    {
+      "city": "Garmisch",
+      "address": "Am Eisstadion, 82467 Garmisch-Partenkirchen"
+    },
+    {
+      "city": "Rosenheim",
+      "address": "Städtisches Eisstadion (ROFA-Stadion), Jahnstraße 1, 83022 Rosenheim"
+    },
+    {
+      "city": "Peiting",
+      "address": "Eishalle, Alfons-Peter-Straße 4, 86971 Peiting"
+    },
+    {
+      "city": "Landshut",
+      "address": "VR-Bank Landshut Arena, Gutenbergweg 32, 84034 Landshut"
+    },
+    {
+      "city": "Erding",
+      "address": "Stadtwerke Erding Arena, Am Stadion 14, 85435 Erding"
+    },
+    {
+      "city": "München",
+      "address": "SAP Garden, Toni-merkens-weg 4 · 80809 München"
+    },
+    {
+      "city": "Füssen",
+      "address": "Am Eisstadion, 87629 Füssen"
+    },
+    {
+      "city": "Ingolstadt",
+      "address": "Eisstadion, Ringlerstr. 28 · 85057 Ingolstadt"
+    },
+    {
+      "city": "Memmingen",
+      "address": "ALPHA COOLING-Arena, Hühnerbergstraße 19, 87700 Memmingen"
+    },
+    {
+      "city": "Grafing",
+      "address": "Eisstadion Grafing, Am Stadion 9, 85567 Grafing bei München"
+    },
+    {
+      "city": "Deggendorf",
+      "address": "Eisstadion Deggendorf, Konrad-Adenauer-Straße 10, 94469 Deggendorf"
+    },
+    {
+      "city": "Passau",
+      "address": "Eis-Arena Passau, Messestraße 14, 94036 Passau"
+    },
+    {
+      "city": "Lindau",
+      "address": "Förderverein Eissportarena Lindau e.V., Eichwaldstraße 16, 88131 Lindau"
+    },
+    {
+      "city": "Höchstadt",
+      "address": "Eisstadion Höchstadt, Kieferndorfer Weg 77, 91315 Höchstadt"
+    },
+    {
+      "city": "Stuttgart",
+      "address": "Eiswelt Stuttgart, Keßlerweg 8, 70597 Stuttgart"
+    },
+    {
+      "city": "Bayreuth",
+      "address": "Am Sportpark 3, 95448 Bayreuth"
+    },
+    {
+      "city": "Selb",
+      "address": "Netzsch Arena - VER Selb e.V., Hanns-Braun-Straße 27, 95100 Selb"
+    },
+    {
+      "city": "Heilbronn",
+      "address": "Eisstadion Heilbronn, Im Hospitalgrün 2, 74072 Heilbronn"
+    }
+  ],
+  "leagues": [
+    "BEV Bayernliga Frauen",
+    "BEV Bayernliga Frauen Playoffs / Playdowns",
+    "BEV Bayernliga Senioren Abstiegsrunde",
+    "BEV Bayernliga Senioren Hauptrunde",
+    "BEV Bayernliga Senioren Pre-Playoffs / Playoffs / Playdowns",
+    "BEV Landesliga Frauen",
+    "BEV Landesliga Frauen Playoffs",
+    "BEV U11",
+    "BEV U13",
+    "BEV U15",
+    "BEV U17",
+    "BEV U20 regulär",
+    "DEB DFEL",
+    "DEB DNL Division 1",
+    "DEB DNL Division 2",
+    "DEB DNL Division 3",
+    "DEB Oberliga Hauptrunde",
+    "DEB Oberliga Playoffs / Pre-Playoffs",
+    "DEB U15 Endturnier",
+    "DEB U17 Meisterrunde (Playoff ab HF)",
+    "DEB U17 regulär"
+  ],
+  "messages": [],
+  "results": []
+}
