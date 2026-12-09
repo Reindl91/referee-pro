@@ -1,11 +1,12 @@
-const CACHE = 'referee-pro-v170-trips';
+const CACHE = 'referee-pro-v170-clubs-import';
 const assets = [
   'index.html', 'manifest.json', 'icon.png', 'version.json', 'data/content.json', 'data/postcodes17.json',
   'admin/index.html', 'backup.html', 'assets/refpro17.css', 'assets/admin17.css',
   'assets/vendor/supabase.js', 'assets/vendor/fflate.js', 'assets/vendor/pdf-lib.js',
   'assets/vendor/pdf.min.mjs', 'assets/vendor/pdf.worker.min.mjs',
   'assets/config17.js', 'assets/data17.js', 'assets/auth17.js', 'assets/sync17.js',
-  'assets/app17.js', 'assets/reports17.js', 'assets/address17.js', 'assets/trips17.js', 'assets/features17.js', 'assets/start17.js', 'assets/admin17.js'
+  'assets/app17.js', 'assets/reports17.js', 'assets/address17.js', 'assets/clubs17-data.js', 'assets/clubs17.js',
+  'assets/import-core17.js', 'assets/import17.js', 'assets/import-worker17.js', 'assets/vendor/xlsx.js', 'assets/trips17.js', 'assets/features17.js', 'assets/start17.js', 'assets/admin17.js'
 ];
 const absolute = path => new URL(path, self.registration.scope).href;
 const allowed = new Set(assets.map(absolute));

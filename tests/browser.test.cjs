@@ -181,7 +181,8 @@ test('mobile and desktop app migrate, synchronize, resolve conflicts and export 
       if (endpoint.endsWith('/calendar')) return route.fulfill({json: {ics: [
         'BEGIN:VCALENDAR', 'VERSION:2.0', 'BEGIN:VEVENT', 'UID:fixture-ics@example.invalid',
         'DTSTART:20270108T193000', 'SUMMARY:Kalender Heim – Kalender Gast',
-        'LOCATION:Eisstadion Bad Tölz', 'END:VEVENT', 'END:VCALENDAR'
+        'LOCATION:Eisstadion Bad Tölz', 'END:VEVENT', 'BEGIN:VEVENT', 'UID:club-fixture@example.invalid',
+        'DTSTART:20270109T193000', 'SUMMARY:Tölzer Löwen U20 – EV Füssen', 'END:VEVENT', 'END:VCALENDAR'
       ].join('\r\n')}});
       return route.fulfill({json: {success: true, games: [], competitions: [], divisions: []}});
     });
@@ -236,6 +237,14 @@ test('mobile and desktop app migrate, synchronize, resolve conflicts and export 
     await page.waitForFunction(() => db.games.some(game => game.calendarUid === 'fixture-ics@example.invalid' &&
       game.address17?.postalCode === '83646' && game.address17?.houseNumber === '2'));
     await page.getByRole('button', {name: 'Einteilung', exact: true}).click();
+    const knownClubs = page.locator('#glist .card').filter({hasText: 'Tölzer Löwen U20'});
+    await visible(knownClubs);
+    assert.equal(await knownClubs.locator('.rp17-club-placeholder').count(), 2);
+    assert.equal(await knownClubs.locator('img').count(), 0);
+    assert.deepEqual(await page.evaluate(() => {
+      const row = db.games.find(g => g.calendarUid === 'club-fixture@example.invalid');
+      return [row.homeClub17, row.awayClub17, row.address17.postalCode, row.result15 ?? null];
+    }), ['bad-toelz', 'fuessen', '83646', null]);
     await page.locator('#glist .card').filter({hasText: 'Kalender Heim'}).getByRole('button', {name: 'Bearbeiten'}).click();
     assert.equal(await page.getByLabel('Hin- und Rückfahrt km', {exact: true}).inputValue(), '50');
     assert.equal(await page.getByLabel('Hinfahrt (km)', {exact: true}).inputValue(), '');
@@ -471,6 +480,76 @@ test('mobile and desktop app migrate, synchronize, resolve conflicts and export 
     await waitSynced(pc.page);
     assert.equal(retiredRequests, 0);
 
+    // Real download and local import, including a calendar duplicate and a corrected date.
+    await nav(page, 'Statistik');
+    const templateReady = page.waitForEvent('download');
+    await page.getByRole('button', {name: 'Excel-Mustervorlage herunterladen'}).click();
+    const template = await templateReady;
+    assert.equal(template.suggestedFilename(), 'RefPro-Importvorlage.xlsx');
+    const originalTemplate = await fs.readFile(await template.path());
+    const workbookParser = require('../assets/vendor/xlsx.js');
+    const parsedTemplate = workbookParser.read(originalTemplate, {type: 'buffer'});
+    assert.deepEqual(parsedTemplate.SheetNames, ['Spiele', 'Anleitung']);
+    assert.equal(parsedTemplate.Sheets.Spiele.AB1.v, 'Notizen');
+    await page.getByRole('button', {name: 'Bisherige Spiele importieren'}).click();
+    await tripModal.getByLabel('Tabellendatei').setInputFiles({name: 'Muster.xlsx', mimeType: 'application/vnd.openxmlformats-officedocument.spreadsheetml.sheet', buffer: originalTemplate});
+    await visible(tripModal.getByRole('heading', {name: 'Tabellenimport prüfen'}));
+    assert.equal(await tripModal.getByText('Anleitung · Ausgeschlossen').count(), 1);
+    await tripModal.getByRole('button', {name: 'Abbrechen', exact: true}).click();
+
+    await page.getByRole('button', {name: 'Bisherige Spiele importieren'}).click();
+    await tripModal.getByLabel('Tabellendatei').setInputFiles({name: 'Historie.csv', mimeType: 'text/csv', buffer: Buffer.from([
+      'Datum;Heim;Gast;Honorar;Kilometer;Fahrtkosten;Weitere Ausgaben;Drittelergebnisse;Ergebnis',
+      '15.11.2025;Tölzer Löwen U20;EV Füssen;100,25;52,50;24,50;6,00;1:0 · 1:1 · 1:1;3:2',
+      '08.01.2027;Kalender Heim;Kalender Gast;777;;;;;',
+      '31.02.2025;Import Prüfung;Gast Kontrolle;35;;;;;',
+      'Summe;;;912,25;;;;;'
+    ].join('\n'))});
+    await visible(tripModal.getByRole('heading', {name: 'Tabellenimport prüfen'}));
+    const duplicate = tripModal.getByRole('row').filter({hasText: 'Kalender Heim'});
+    assert.equal(await duplicate.getByRole('combobox').inputValue(), 'skip');
+    const invalid = tripModal.getByRole('row').filter({hasText: 'Import Prüfung'});
+    await visible(invalid.getByText('Spieldatum prüfen'));
+    await invalid.getByRole('button', {name: 'Zeile prüfen'}).click();
+    await tripModal.getByLabel('Spieldatum', {exact: true}).fill('28.02.2025');
+    await tripModal.getByRole('button', {name: 'Zeile übernehmen'}).click();
+    await visible(tripModal.getByText('2 Spiele · 135,25', {exact: false}));
+    const originalFee = await page.evaluate(() => db.games.find(g => g.calendarUid === 'fixture-ics@example.invalid').fee ?? null);
+    await tripModal.getByRole('button', {name: 'Auswahl importieren'}).click();
+    assert.deepEqual(await page.evaluate(() => {
+      const game = db.games.find(g => g.historyImport17 && g.home === 'Tölzer Löwen U20');
+      return [game.fee, game.feeLocked, game.homeClub17, game.awayClub17, game.result15.periods, game.address17.postalCode,
+        RefProData.gameFinance(game).travel, RP17Reports.report(2025).sections[1].rows.some(row => row[3] === 100.25)];
+    }), [100.25, true, 'bad-toelz', 'fuessen', '1:0 · 1:1 · 1:1', '83646', 24.5, true]);
+    assert.equal(await page.evaluate(() => db.games.find(g => g.calendarUid === 'fixture-ics@example.invalid').fee ?? null), originalFee);
+
+    await page.getByRole('button', {name: 'Bisherige Spiele importieren'}).click();
+    await tripModal.getByLabel('Tabellendatei').setInputFiles({name: 'Bestätigte Korrektur.csv', mimeType: 'text/csv',
+      buffer: Buffer.from('Datum;Heim;Gast;Honorar\n08.01.2027;Kalender Heim;Kalender Gast;777')});
+    await visible(tripModal.getByRole('heading', {name: 'Tabellenimport prüfen'}));
+    const existingId = await page.evaluate(() => db.games.find(g => g.calendarUid === 'fixture-ics@example.invalid').id);
+    await tripModal.getByRole('row').filter({hasText: 'Kalender Heim'}).getByRole('combobox').selectOption('use:' + existingId);
+    await tripModal.getByRole('button', {name: 'Auswahl importieren'}).click();
+    assert.equal(await page.evaluate(() => db.games.find(g => g.calendarUid === 'fixture-ics@example.invalid').fee), 777);
+    await page.getByText('Importverlauf', {exact: true}).click();
+    const correctedBatch = page.getByText('Bestätigte Korrektur.csv', {exact: false}).locator('..');
+    await correctedBatch.getByRole('button', {name: 'Import rückgängig machen'}).click();
+    assert.equal(await page.evaluate(() => db.games.find(g => g.calendarUid === 'fixture-ics@example.invalid').fee ?? null), originalFee);
+    await nav(page, 'Profil');
+    await page.getByRole('button', {name: 'Jetzt abgleichen'}).click();
+    await waitSynced(page);
+    await pc.page.getByRole('button', {name: 'Jetzt abgleichen'}).click();
+    await pc.page.waitForFunction(() => db.games.some(g => g.home === 'Import Prüfung' && g.date === '2025-02-28'));
+    await nav(pc.page, 'Statistik');
+    await pc.page.getByText('Importverlauf', {exact: true}).click();
+    await pc.page.getByRole('button', {name: 'Import rückgängig machen'}).click();
+    assert.equal(await pc.page.evaluate(() => db.games.filter(g => g.historyImport17).length), 0);
+    await nav(pc.page, 'Profil');
+    await pc.page.getByRole('button', {name: 'Jetzt abgleichen'}).click();
+    await waitSynced(pc.page);
+    await page.getByRole('button', {name: 'Jetzt abgleichen'}).click();
+    await page.waitForFunction(() => db.historyImports17?.some(batch => batch.name === 'Historie.csv' && batch.undone));
+
     await page.getByRole('button', {name: 'Abmelden', exact: true}).click();
     await page.waitForFunction(() => !localStorage.getItem('refpro-auth-v17') && !!document.querySelector('.rp17-login-call'));
     await login(page, url, 'b');
@@ -512,6 +591,30 @@ test('mobile and desktop app migrate, synchronize, resolve conflicts and export 
     await admin.page.getByLabel('Nachricht', {exact: true}).fill('Eine Mitteilung zum Test.');
     await admin.page.getByRole('button', {name: 'Veröffentlichen', exact: true}).click();
     await visible(admin.page.getByText('Inhalte veröffentlicht.', {exact: false}));
+    await admin.page.getByLabel('Bereich', {exact: true}).selectOption('clubs');
+    const club = admin.page.locator('details.content-row').filter({has: admin.page.locator('summary', {hasText: /^EV Füssen$/})});
+    await club.locator('summary').click();
+    await club.getByLabel('Logo hochladen', {exact: false}).setInputFiles(path.join(root, 'icon.png'));
+    await visible(club.getByText('Logo hinterlegt. Bitte Nutzungsrecht dokumentieren und bestätigen.'));
+    await club.getByLabel('Nachweis der Nutzungsberechtigung').fill('Schriftliche Testfreigabe');
+    await club.getByLabel('Nutzung dieses Logos ist geklärt').check();
+    await admin.page.getByLabel('Einzeln freigegebene Vereinslogos anzeigen').check();
+    await admin.page.getByRole('button', {name: 'Veröffentlichen', exact: true}).click();
+    await visible(admin.page.getByText('Inhalte veröffentlicht. Revision 2.'));
+    await pc.page.reload();
+    await visible(pc.page.locator('#nav button').first());
+    await nav(pc.page, 'Spiele');
+    await pc.page.getByRole('button', {name: 'Einteilung', exact: true}).click();
+    const vettedLogo = pc.page.locator('#glist .card').filter({hasText: 'Tölzer Löwen U20'}).locator('.rp17-club-badge img');
+    await visible(vettedLogo);
+    assert.match(await vettedLogo.getAttribute('src'), /^data:image\/webp;base64,/);
+    await pc.page.locator('#glist .card').filter({hasText: 'Tölzer Löwen U20'}).getByRole('button', {name: 'Bearbeiten'}).click();
+    assert.equal(await pcTrip.locator('.rp17-club-badge img').count(), 1);
+    await pcTrip.getByRole('button', {name: 'Abbrechen', exact: true}).click();
+    await nav(pc.page, 'Statistik');
+    await pc.page.getByRole('button', {name: 'Gesamt mit aktueller Einteilung'}).click();
+    const standings = pc.page.locator('section.card').filter({has: pc.page.getByRole('heading', {name: 'Vereinsstatistik'})});
+    await visible(standings.locator('li').filter({hasText: 'EV Füssen'}).locator('img'));
     await admin.page.getByRole('button', {name: 'Systemstatus'}).click();
     await visible(admin.page.getByText('Privater Speicher', {exact: true}));
     await visible(admin.page.getByText('Kalenderabrufe (RefPro, pro UTC-Tag)', {exact: true}));

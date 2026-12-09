@@ -73,6 +73,12 @@ globalThis.RefProAddress = (() => {
       aliases: [name, ...aliases].map(norm).filter(alias => alias && !genericVenueNames.has(alias)), city: norm(row.city), address};
   }
 
+  const indexedVenues = new WeakMap();
+  function entriesFor(rows) {
+    if (!indexedVenues.has(rows)) indexedVenues.set(rows, rows.map(venueEntry).filter(entry => routeReady(entry.address)));
+    return indexedVenues.get(rows);
+  }
+
   const includes = (whole, part) => part && (' ' + whole + ' ').includes(' ' + part + ' ');
   function matchVenue(input, rows) {
     const names = [input.venue, input.calendarLocation].map(norm).filter(Boolean);
@@ -84,7 +90,7 @@ globalThis.RefProAddress = (() => {
       return !address.street || !entry.address.street || norm(address.street) === norm(entry.address.street) &&
         (!address.houseNumber || !entry.address.houseNumber || norm(address.houseNumber) === norm(entry.address.houseNumber));
     };
-    const pool = rows.map(venueEntry).filter(entry => routeReady(entry.address) && compatible(entry));
+    const pool = entriesFor(rows).filter(compatible);
     const exact = pool.filter(entry => names.some(text => entry.aliases.includes(text)));
     if (exact.length) return exact.length === 1 ? exact[0] : null;
     const named = pool.filter(entry => names.some(text => entry.aliases.some(alias => alias.length > 5 && includes(text, alias))));
@@ -188,8 +194,8 @@ globalThis.RefProAddress = (() => {
   function venueSuggestions(raw) {
     const term = norm(raw);
     if (term.length < 2) return [];
-    return currentVenues().map(venueEntry).filter(entry => entry.aliases.some(alias => alias.includes(term)) ||
-      entry.city.includes(term) || norm(format(entry.address)).includes(term)).filter(entry => routeReady(entry.address)).slice(0, 6);
+    return entriesFor(currentVenues()).filter(entry => entry.aliases.some(alias => alias.includes(term)) ||
+      entry.city.includes(term) || norm(format(entry.address)).includes(term)).slice(0, 6);
   }
   function selectVenue(box, venue) {
     box.closest('form').elements.venue.value = venue.name;

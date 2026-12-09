@@ -56,12 +56,19 @@ globalThis.RP17Trips = (() => {
       if (!destination) continue;
       const review = gameOrigin !== originKey;
       const known = routes.get(destination.id);
-      if (known && (!known.review || review)) continue;
       const trip = values({...game.route17, totalKm: game.km, minutes: estimateMinutes(game)});
       if (sum(trip.outboundKm, trip.inboundKm) !== round(trip.totalKm)) {
         trip.outboundKm = trip.inboundKm = null;
       }
-      routes.set(destination.id, {...destination, ...trip, originKey: gameOrigin, review, fromHistory: game.date});
+      const entry = {...destination, ...trip, originKey: gameOrigin, review, fromHistory: game.date, fromImport: Boolean(game.historyImport17)};
+      if (known && (!known.review || review)) {
+        if (gameOrigin === known.originKey && (entry.fromImport || known.fromImport) &&
+            ![known, ...(known.alternatives ?? [])].some(row => round(row.totalKm) === round(trip.totalKm))) {
+          (known.alternatives ??= []).push(entry);
+        }
+        continue;
+      }
+      routes.set(destination.id, entry);
     }
     return routes;
   }
@@ -136,6 +143,10 @@ globalThis.RP17Trips = (() => {
     }
     if (route?.review) {
       status.textContent = 'Die gespeicherte Strecke gehört zu einer früheren Heimatadresse. Prüfe sie im Profil oder trage die Fahrt für dieses Spiel ein.';
+      return;
+    }
+    if (route?.alternatives?.length) {
+      status.textContent = 'Für diese Eishalle gibt es unterschiedliche historische Kilometerangaben. Wähle im Profil eine Standardstrecke oder erfasse diese Fahrt.';
       return;
     }
     if (!route) {
@@ -260,17 +271,24 @@ globalThis.RP17Trips = (() => {
   }
 
   function profilePanel() {
-    const candidates = history();
-    for (const stored of db.personalRoutes17 ?? []) candidates.delete(stored.id);
-    const rows = [...(db.personalRoutes17 ?? []).filter(row => !row.ignored), ...candidates.values()];
+    const historical = history();
+    const stored = db.personalRoutes17 ?? [];
+    const rows = [...stored.filter(row => !row.ignored), ...[...historical.values()].filter(row => !stored.some(entry => entry.id === row.id))];
     return '<section class="card" id="rp17-personal-routes"><h2>Persönliche Strecken</h2>' +
       '<p>Standardstrecken zur Eishalle werden in neuen Spielen vorgeschlagen. Abweichende Fahrten kannst du direkt im Spiel eintragen.</p>' +
       (rows.length ? rows.sort((a, b) => a.name.localeCompare(b.name, 'de')).map(route => {
         const review = route.originKey !== homeKey(db.profile);
+        const history = historical.get(route.id);
+        const differing = [history, ...(history?.alternatives ?? [])].filter(row => row &&
+          row.originKey === route.originKey && round(row.totalKm) !== round(route.totalKm) && (row.fromImport || history.fromImport));
         return '<article class="rp17-personal-route"><h3>' + esc(route.name) + '</h3><p>' + esc(format(route.address)) + '</p><p>' +
           esc(route.totalKm.toLocaleString('de-DE') + ' km' + (route.minutes === null ? '' : ' · ' + minutesText(route.minutes))) + '</p>' +
           (review ? '<p><strong>Überprüfen · Heimatadresse geändert</strong></p>' :
             route.fromHistory ? '<p class="muted">Vorschlag aus einem früheren Spiel</p>' : '') +
+          (differing.length ? '<details><summary>Abweichende historische Strecken prüfen</summary>' + differing.map(row =>
+            '<div class="row"><span>' + esc(row.totalKm.toLocaleString('de-DE') + ' km · ' + row.fromHistory) +
+            '</span><button class="secondary" type="button" onclick="RP17Trips.editRoute(' + quote(route.id) + ',' + row.totalKm +
+            ')">Diesen Wert prüfen</button></div>').join('') + '</details>' : '') +
           '<div class="row"><button class="secondary" type="button" onclick="RP17Trips.editRoute(' + quote(route.id) + ')">' +
           (review ? 'Strecke überprüfen' : route.fromHistory ? 'Vorschlag bearbeiten' : 'Strecke bearbeiten') + '</button>' +
           '<button class="secondary" type="button" onclick="RP17Trips.removeRoute(' + quote(route.id) + ')">' +
@@ -278,8 +296,11 @@ globalThis.RP17Trips = (() => {
       }).join('') : '<p class="muted">Sobald du eine erste Fahrt als Standardstrecke speicherst, erscheint sie hier.</p>') + '</section>';
   }
 
-  function editRoute(id) {
-    const route = knownRoute(db, {id}, history());
+  function editRoute(id, distance) {
+    const historical = history();
+    const known = historical.get(id);
+    const route = distance === undefined ? knownRoute(db, {id}, historical) :
+      [known, ...(known?.alternatives ?? [])].find(row => row?.totalKm === distance);
     if (!route) return;
     show('<h2>' + (route.review ? 'Strecke überprüfen' : 'Persönliche Strecke bearbeiten') + '</h2><p>' +
       esc(route.name + ' · ' + format(route.address)) + '</p>' +

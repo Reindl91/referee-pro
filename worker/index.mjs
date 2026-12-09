@@ -188,12 +188,11 @@ function isReport(input) {
   const url = asHttps(input, debHost);
   return !!url && url.pathname.startsWith('/spielbericht/');
 }
-function verifiedRows(rows, logos) {
+function verifiedRows(rows) {
   if (!Array.isArray(rows)) return [];
   return rows.filter(row => row && typeof row.id === 'string' && isReport(row.source)).slice(0, 2500).map(row => {
-    const {id, source, date, time, home, away, hs, as, finish, periods, cells, status, league, tariff, homeLogo, awayLogo} = row;
-    return {id, source, date, time, home, away, hs, as, finish, periods, cells, status, league, tariff,
-      ...(logos ? {homeLogo, awayLogo} : {})};
+    const {id, source, date, time, home, away, hs, as, finish, periods, cells, status, league, tariff} = row;
+    return {id, source, date, time, home, away, hs, as, finish, periods, cells, status, league, tariff};
   });
 }
 async function legacyDeb(mode, target, env, user) {
@@ -234,7 +233,7 @@ async function legacyDeb(mode, target, env, user) {
 async function debFetch(url, mode, target, env, user, context) {
   const cacheKey = new URL('/__refpro_deb_cache/' + mode, url.origin);
   if (target) cacheKey.searchParams.set('url', target);
-  cacheKey.searchParams.set('logos', env.ENABLE_CLUB_LOGOS === 'true' ? '1' : '0');
+  cacheKey.searchParams.set('logos', '0');
   const cache = globalThis.caches?.default;
   const cached = await cache?.match(cacheKey.href);
   if (cached) {
@@ -257,11 +256,10 @@ async function debFetch(url, mode, target, env, user, context) {
         } else {
           data = await legacyDeb(mode, target, env, user);
         }
-        const logos = env.ENABLE_CLUB_LOGOS === 'true';
-        const games = verifiedRows(data.games, logos);
+        const games = verifiedRows(data.games);
         const catalog = Array.isArray(data[mode]) ? data[mode].filter(row => row && debTarget(row.url))
           .slice(0, 1000).map(({name, url, divisionId, tariff}) => ({name, url, divisionId, tariff})) : [];
-        const normalized = {success: true, games, [mode]: mode === 'feed' ? undefined : catalog, logos};
+        const normalized = {success: true, games, [mode]: mode === 'feed' ? undefined : catalog};
         if (cache) context.waitUntil(cache.put(key, response(normalized, 200, {'Cache-Control': 'public, max-age=' + ttlSeconds[mode]})).catch(() => {}));
         return normalized;
       } catch (error) {
@@ -367,7 +365,7 @@ export default {
         return response({
           deb: env.DEB_ACCESS_ENABLED === 'true' && Boolean(env.DEB_FEED_URL || env.DEB_UPSTREAM_TOKEN),
           browserRun: used.browserRun,
-          feed: env.DEB_ACCESS_ENABLED === 'true' && !!env.DEB_FEED_URL, logos: env.ENABLE_CLUB_LOGOS === 'true',
+          feed: env.DEB_ACCESS_ENABLED === 'true' && !!env.DEB_FEED_URL,
           quotas: Object.fromEntries(Object.keys(limits).map(name => [name, {used: used[name], limit: dailyLimit(env, name)}])),
           timezone: 'UTC'
         });

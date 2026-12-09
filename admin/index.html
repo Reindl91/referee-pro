@@ -35,6 +35,7 @@
           <label><span id="content-kind-label">Bereich</span><select id="kind" aria-labelledby="content-kind-label">
             <option value="fees">Gebührenordnungen</option>
             <option value="rules">Regelwerke und Durchführungsbestimmungen</option>
+            <option value="clubs">Mannschaften und Vereinslogos</option>
             <option value="venues">Eishallen</option>
             <option value="messages">Mitteilungen</option>
             <option value="leagues">Spielklassen</option>
@@ -44,6 +45,7 @@
           <button id="add" class="secondary">Eintrag hinzufügen</button>
         </div>
         <p id="content-details"></p>
+        <label id="club-logo-switch" hidden><input id="club-logos-enabled" type="checkbox"> Einzeln freigegebene Vereinslogos anzeigen</label>
         <div id="rows"></div>
         <div class="toolbar actions">
           <button id="publish">Veröffentlichen</button>
@@ -63,6 +65,8 @@
   <script src="../assets/config17.js"></script>
   <script src="../assets/data17.js"></script>
   <script src="../assets/auth17.js"></script>
+  <script src="../assets/clubs17-data.js"></script>
+  <script src="../assets/clubs17.js"></script>
   <script src="../assets/admin17.js"></script>
 </body>
 </html>

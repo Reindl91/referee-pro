@@ -162,6 +162,14 @@ const RP17Reports = (() => {
   const relationshipNS = 'http://schemas.openxmlformats.org/officeDocument/2006/relationships';
   const packageNS = 'http://schemas.openxmlformats.org/package/2006/relationships';
 
+  function excelColumn(index) {
+    let name = '';
+    for (let value = index + 1; value > 0; value = Math.floor((value - 1) / 26)) {
+      name = String.fromCharCode(65 + (value - 1) % 26) + name;
+    }
+    return name;
+  }
+
   function xlsx(reportData) {
     const files = {};
     const add = (path, text) => { files[path] = fflate.strToU8(declaration + text); };
@@ -186,7 +194,7 @@ const RP17Reports = (() => {
         '</cols><sheetData>' + [section.head, ...section.rows].map((row, rowIndex) => '<row r="' + (rowIndex + 1) + '">' +
           row.map((value, column) => {
             if (value === undefined || value === null) return '';
-            const cell = '<c r="' + String.fromCharCode(65 + column) + (rowIndex + 1) + '"';
+            const cell = '<c r="' + excelColumn(column) + (rowIndex + 1) + '"';
             return typeof value === 'number' && Number.isFinite(value) ? cell + '><v>' + value + '</v></c>' :
               cell + ' t="inlineStr"><is><t xml:space="preserve">' + xml(value) + '</t></is></c>';
           }).join('') + '</row>').join('') + '</sheetData></worksheet>');

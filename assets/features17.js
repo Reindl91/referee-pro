@@ -90,8 +90,8 @@ const RP17Features = (() => {
         const match = db.games.find(game => game.calendarUid === row.uid);
         if (!match) {
           if (row.status === 'Abgesagt') continue;
-          if (db.games.some(game => game.date === row.date && (game.excelId || game.time === row.time &&
-            normalized(game.home) === normalized(row.home) && normalized(game.away) === normalized(row.away)))) {
+          if (db.games.some(game => game.date === row.date && game.excelId) ||
+            RefProImport.duplicates(row, db.games, central15).length) {
             conflicts.push(row.uid);
             continue;
           }
@@ -136,7 +136,6 @@ const RP17Features = (() => {
   };
   const page = raw => safeDeb(raw, 'deb-online.live', '/liga/') || safeDeb(raw, 'deb-online.live', '/turniere/');
   const report = raw => safeDeb(raw, 'deb-online.live', '/spielbericht/');
-  const logo = raw => safeDeb(raw, 'api.hockeydata.net', '/img/');
   const validDate = date => /^\d{4}-\d{2}-\d{2}$/.test(date || '');
   const iso = raw => {
     const value = String(raw || '');
@@ -215,7 +214,7 @@ const RP17Features = (() => {
     return {id: row.id, status, hs, as, finish, periods, source: report(row.source)};
   }
 
-  function applyOfficial(game, row, mode, competition, permittedLogos) {
+  function applyOfficial(game, row, mode, competition) {
     const value = finishedRow(row, mode);
     if (!value || game.officialId15 && game.officialId15 !== row.id) return false;
     let changed = false;
@@ -227,8 +226,7 @@ const RP17Features = (() => {
       refreshFees15();
       changed = true;
     }
-    const metadata = {source: value.source,
-      homeLogo: permittedLogos ? logo(row.homeLogo) : '', awayLogo: permittedLogos ? logo(row.awayLogo) : ''};
+    const metadata = {source: value.source};
     if (!RefProData.equal(metadata, {...game.deb16, checked: undefined}) &&
         Object.keys(metadata).some(key => metadata[key] !== game.deb16?.[key])) {
       game.deb16 = metadata;
@@ -297,13 +295,13 @@ const RP17Features = (() => {
       let feed;
       try { feed = await fetchDeb('feed', '', budget); }
       catch (error) { if (error.status === 429) throw error; }
-      function inspect(task, rows, mode, competition, permitted) {
+      function inspect(task, rows, mode, competition) {
         for (const row of rows ?? []) {
           if (!rowMatch(task.game, row, mode)) continue;
-          task.matches.set(row.id, {row, mode, competition, permitted});
+          task.matches.set(row.id, {row, mode, competition});
         }
       }
-      if (feed) for (const task of work) inspect(task, feed.games, 'feed', null, feed.logos);
+      if (feed) for (const task of work) inspect(task, feed.games, 'feed', null);
       const unmatched = work.filter(task => task.matches.size === 0);
       if (unmatched.length) {
         try {
@@ -353,7 +351,7 @@ const RP17Features = (() => {
             try {
               const data = await fetchDeb(group.mode, group.url, budget);
               if (!data) { for (const task of group.tasks) task.pending++; continue; }
-              for (const task of group.tasks) inspect(task, data.games, group.mode, group.entry, data.logos);
+              for (const task of group.tasks) inspect(task, data.games, group.mode, group.entry);
               cursor++;
             } catch (error) {
               problem ||= error.message;
@@ -378,7 +376,7 @@ const RP17Features = (() => {
         const match = choices[0];
         const game = db.games.find(value => value.id === task.game.id);
         if (!match || !game || !RP17.active() || [game.date, game.home, game.away, game.time].join('|') !== current.get(game.id)) continue;
-        if (applyOfficial(game, match.row, match.mode, match.competition, match.permitted)) count++;
+        if (applyOfficial(game, match.row, match.mode, match.competition)) count++;
         if (specificId) feeChecked = {id: game.id, league: game.officialLeague17, row: match.row};
       }
       if (count) save();
@@ -437,13 +435,9 @@ const RP17Features = (() => {
 
   function officialCard(game) {
     const row = game.result15, metadata = game.deb16;
-    const markup = (value, label) => logo(value) ? '<img loading="lazy" referrerpolicy="no-referrer" alt="' + esc(label) +
-      '" src="' + esc(logo(value)) + '">' : '';
     return '<div class="rp17-official">' +
       (game.officialLeague17 ? '<small>Offizielle Spielklasse · ' + esc(game.officialLeague17) + '</small>' : '') +
       (row?.periods ? '<small>Drittel · ' + esc(row.periods) + '</small>' : '') +
-      (metadata?.homeLogo || metadata?.awayLogo ? '<div class="rp17-logos">' +
-        markup(metadata.homeLogo, game.home) + markup(metadata.awayLogo, game.away) + '</div>' : '') +
       (report(metadata?.source) && !report(row?.source) ? '<a target="_blank" rel="noopener noreferrer" href="' +
         esc(report(metadata.source)) + '">Offizieller Spielbericht</a>' : '') + '</div>';
   }
@@ -518,5 +512,4 @@ render = () => {
 const score17Base = score15;
 score15 = game => score17Base(game) + RP17Features.officialCard(game) + RP17Reports.perGame(game);
 fetchCalendar = RP17Features.fetchCalendarForm;
-fillRoutes13 = () => RP17Features.fillRoutes(true);
 lookupMatch = RP17Features.feeLookup;

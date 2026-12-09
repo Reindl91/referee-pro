@@ -623,7 +623,7 @@ const RP17 = (() => {
   }
 
   function install(data) {
-    if (!validateContent15(data)) throw Error('Ungültige zentrale Inhalte.');
+    if (!validateContent15(data) || !RefProClubs.validate(data)) throw Error('Ungültige zentrale Inhalte.');
     if (RefProData.equal(data, central15)) return;
     for (const name of Object.keys(tariffs)) delete tariffs[name];
     for (const name of contentFiles) if (!Array.isArray(data[name])) throw Error('Ungültige zentrale Inhalte.');

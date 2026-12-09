@@ -1,6 +1,6 @@
 /* Shared validation, synchronization and reporting rules. */
 globalThis.RefProData = (() => {
-  const collections = ['games', 'receipts', 'expenses', 'rules', 'coaches', 'personalRates15', 'venues', 'personalRoutes17'];
+  const collections = ['games', 'receipts', 'expenses', 'rules', 'coaches', 'personalRates15', 'venues', 'personalRoutes17', 'historyImports17'];
   const forbidden = new Set(['__proto__', 'constructor', 'prototype']);
   const plain = value => value !== null && typeof value === 'object' && Object.getPrototypeOf(value) === Object.prototype;
   const own = (value, key) => Object.hasOwn(value, key);
@@ -118,7 +118,7 @@ globalThis.RefProData = (() => {
       if (equal(there, before)) return here;
       const name = path.at(-1);
       const atomic = path[0] === 'files' && path.length === 2 ||
-        path[1] === 'personalRoutes17' && path.length === 3 ||
+        ['personalRoutes17', 'historyImports17'].includes(path[1]) && path.length === 3 ||
         ['result15', 'deb16', 'route17', 'profileRoute17'].includes(name);
       const isExistingRecord = path.length >= 3 && collections.includes(path[1]);
       if (!atomic && plain(here) && plain(there) && (plain(before) || before === undefined && !isExistingRecord)) {
@@ -164,8 +164,9 @@ globalThis.RefProData = (() => {
   function gameFinance(game, defaultRate = 0.30) {
     const km = number(game.km);
     const gross = number(game.fee);
-    const rate = number(game.cost) ?? number(defaultRate) ?? 0.30;
-    const travel = km === null ? null : round(km * rate);
+    const recordedTravel = number(game.actualTravel17);
+    const rate = number(game.cost) ?? (recordedTravel === null ? number(defaultRate) ?? 0.30 : null);
+    const travel = recordedTravel ?? (km === null ? null : round(km * rate));
     const other = round(number(game.actualExtra) ?? 0);
     const minutes = estimateMinutes(game);
     const explicitHours = number(game.hours);
