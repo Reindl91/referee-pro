@@ -148,7 +148,12 @@ async function login(page, url, label) {
   await page.locator('#rp17-auth-form').getByRole('button', {name: 'Anmelden', exact: true}).click();
 }
 async function waitSynced(page) {
-  await page.waitForFunction(() => /Abgeglichen/.test(document.querySelector('#rp17-sync-status')?.textContent || ''), {timeout: 15_000});
+  try {
+    await page.waitForFunction(() => /Abgeglichen/.test(document.querySelector('#rp17-sync-status')?.textContent || ''), null, {timeout: 15_000});
+  } catch (error) {
+    const status = await page.locator('#rp17-sync-status').textContent();
+    throw new Error('Synchronisierung im Browsertest · ' + status, {cause: error});
+  }
 }
 
 test('mobile and desktop app migrate, synchronize, resolve conflicts and export real files', {timeout: 120_000}, async () => {
@@ -180,7 +185,8 @@ test('mobile and desktop app migrate, synchronize, resolve conflicts and export 
       }]}}); }
       if (endpoint.endsWith('/calendar')) return route.fulfill({json: {ics: [
         'BEGIN:VCALENDAR', 'VERSION:2.0', 'BEGIN:VEVENT', 'UID:fixture-ics@example.invalid',
-        'DTSTART:20270108T193000', 'SUMMARY:Kalender Heim – Kalender Gast',
+        'DTSTART:20270108T193000', 'SUMMARY:Kalender Heim – Kalender Gast', 'X-EASYREF-LEAGUE:DEB Oberliga Süd',
+        'X-EASYREF-ROLE:HSR', 'X-EASYREF-SYSTEM:4',
         'LOCATION:Eisstadion Bad Tölz', 'END:VEVENT', 'BEGIN:VEVENT', 'UID:club-fixture@example.invalid',
         'DTSTART:20270109T193000', 'SUMMARY:Tölzer Löwen U20 – EV Füssen', 'END:VEVENT', 'END:VCALENDAR'
       ].join('\r\n')}});
@@ -232,15 +238,26 @@ test('mobile and desktop app migrate, synchronize, resolve conflicts and export 
     await visible(page.getByText('Bitte füge einen gültigen EasyRef-Kalenderlink', {exact: false}));
     await page.getByLabel('Kalenderadresse', {exact: true}).fill('https://easyref.gamepitch.net/fixture.ics');
     await page.getByRole('button', {name: 'Jetzt abrufen'}).click();
-    await visible(page.getByRole('heading', {name: 'Import prüfen'}));
-    await page.getByRole('button', {name: 'Auswahl importieren'}).click();
+    await visible(page.getByRole('heading', {name: 'EasyRef-Einteilungen prüfen'}));
+    await visible(page.getByText('2 neu · 0 vorhanden · 0 geändert'));
+    const secondAssignment = page.getByRole('checkbox', {name: 'Tölzer Löwen U20 – EV Füssen übernehmen'});
+    await secondAssignment.uncheck();
+    await visible(page.getByRole('button', {name: 'Auswahl übernehmen'}));
+    await secondAssignment.check();
+    await page.getByRole('button', {name: 'Alle übernehmen'}).click();
     await page.waitForFunction(() => db.games.some(game => game.calendarUid === 'fixture-ics@example.invalid' &&
-      game.address17?.postalCode === '83646' && game.address17?.houseNumber === '2'));
+      game.address17?.postalCode === '83646' && game.address17?.houseNumber === '2' && game.fee === 315));
     await page.getByRole('button', {name: 'Einteilung', exact: true}).click();
     const knownClubs = page.locator('#glist .card').filter({hasText: 'Tölzer Löwen U20'});
     await visible(knownClubs);
     assert.equal(await knownClubs.locator('.rp17-club-placeholder').count(), 2);
     assert.equal(await knownClubs.locator('img').count(), 0);
+    await knownClubs.getByRole('button', {name: 'Bearbeiten'}).click();
+    const appleDirections = page.getByRole('link', {name: 'Route mit Apple Karten'});
+    await visible(appleDirections);
+    assert.ok(new URL(await appleDirections.getAttribute('href')).searchParams.get('daddr').includes('83646 Bad Tölz'));
+    assert.equal(await appleDirections.getAttribute('class'), 'btn');
+    await page.evaluate(() => closeModal());
     assert.deepEqual(await page.evaluate(() => {
       const row = db.games.find(g => g.calendarUid === 'club-fixture@example.invalid');
       return [row.homeClub17, row.awayClub17, row.address17.postalCode, row.result15 ?? null];
@@ -631,7 +648,7 @@ test('mobile and desktop app migrate, synchronize, resolve conflicts and export 
     await visible(page.getByRole('heading', {name: 'Konto gesperrt'}));
 
     await admin.page.getByRole('button', {name: 'Zentrale Inhalte'}).click();
-    await visible(admin.page.getByText('Quellenprüfung ausstehend', {exact: false}).first());
+    await visible(admin.page.getByText('DEB Oberliga Hauptrunde · 2026/27 · 4er-System', {exact: true}).first());
     await admin.page.getByLabel('Bereich', {exact: true}).selectOption('messages');
     await admin.page.getByRole('button', {name: 'Eintrag hinzufügen'}).click();
     await admin.page.getByLabel('Titel', {exact: true}).fill('Fiktive Testmitteilung');
@@ -639,10 +656,12 @@ test('mobile and desktop app migrate, synchronize, resolve conflicts and export 
     await admin.page.getByRole('button', {name: 'Veröffentlichen', exact: true}).click();
     await visible(admin.page.getByText('Inhalte veröffentlicht.', {exact: false}));
     await admin.page.getByLabel('Bereich', {exact: true}).selectOption('clubs');
-    const club = admin.page.locator('details.content-row').filter({has: admin.page.locator('summary', {hasText: /^EV Füssen$/})});
-    await club.locator('summary').click();
+    await admin.page.getByLabel('In diesem Bereich suchen').fill('EV Füssen');
+    const club = admin.page.locator('details.content-row').filter({has: admin.page.locator('summary', {hasText: /^EV Füssen ·/})});
+    await club.locator('summary').first().click();
     await club.getByLabel('Logo hochladen', {exact: false}).setInputFiles(path.join(root, 'icon.png'));
     await visible(club.getByText('Logo hinterlegt. Bitte Nutzungsrecht dokumentieren und bestätigen.'));
+    await club.getByLabel('Offizielle Logoquelle').fill('https://example.invalid/logoquelle');
     await club.getByLabel('Nachweis der Nutzungsberechtigung').fill('Schriftliche Testfreigabe');
     await club.getByLabel('Nutzung dieses Logos ist geklärt').check();
     await admin.page.getByLabel('Einzeln freigegebene Vereinslogos anzeigen').check();

@@ -54,3 +54,20 @@ button:focus-visible, .btn:focus-visible, a:focus-visible, summary:focus-visible
 .rp17-import-review { padding: .65rem 0; border-top: 1px solid var(--line); }
 .rp17-import-review :is(h3, p) { margin: .35rem 0; }
 #modal :is([data-import-review], [data-import-advanced]) { margin-block: .8rem; }
+.rp17-club-badge { flex-basis: var(--rp17-logo-size, 34px); width: var(--rp17-logo-size, 34px); height: var(--rp17-logo-size, 34px); }
+.rp17-club-detail { --rp17-logo-size: clamp(42px, 11vw, 58px); }
+.rp17-match-result { --rp17-logo-size: clamp(44px, 12vw, 66px); display: grid; grid-template-columns: minmax(0, 1fr) auto minmax(0, 1fr); align-items: center; gap: .6rem; padding: .5rem 0; }
+.rp17-match-result .metric { white-space: nowrap; text-align: center; }
+.rp17-score-team { display: grid; justify-items: center; align-content: start; gap: .35rem; min-width: 0; text-align: center; overflow-wrap: anywhere; }
+.rp17-navigation { padding: .75rem; margin-block: .85rem; border: 1px solid var(--line); border-radius: 12px; }
+.rp17-navigation h3 { margin: 0 0 .4rem; }
+.rp17-navigation address { font-style: normal; }
+.rp17-navigation a, .rp17-easyref-actions button { min-height: 44px; }
+.rp17-easyref-list { display: grid; gap: .6rem; margin-bottom: .75rem; }
+.rp17-easyref-row { border: 1px solid var(--line); border-radius: 12px; padding: .65rem; }
+.rp17-easyref-row > label { display: flex; align-items: center; gap: .65rem; margin: 0; color: var(--ink); }
+.rp17-easyref-row > label > input { flex: 0 0 auto; width: auto; margin: 0; }
+.rp17-easyref-row > label > span:nth-last-child(2) { flex: 1; min-width: 0; overflow-wrap: anywhere; }
+.rp17-easyref-row strong { display: flex; flex-wrap: wrap; align-items: center; gap: .4rem; }
+.rp17-easyref-row small { display: block; margin-top: .3rem; }
+.rp17-easyref-actions { position: sticky; bottom: -.25rem; padding: .45rem 0; background: var(--panel); }

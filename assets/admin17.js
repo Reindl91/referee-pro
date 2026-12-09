@@ -10,17 +10,19 @@
     title: 'Titel', org: 'Verband', season: 'Saison', category: 'Kategorie', language: 'Sprache', version: 'Dokumentversion',
     published: 'Veröffentlicht am', from: 'Gültig ab', to: 'Gültig bis', url: 'Offizielle Dokumentadresse',
     label: 'Wettbewerb / Runde', system: 'Schiedsrichtersystem', h: 'Hauptschiedsrichter €', l: 'Linienrichter €',
-    source: 'Offizielle Quelle', verified: 'Satz anhand der angegebenen offiziellen Quelle geprüft', city: 'Ort',
+    source: 'Offizielle Quelle', sourceNote: 'Dokumentabschnitt und Seite', phase: 'Wettbewerbsphase', verified: 'Satz anhand der angegebenen offiziellen Quelle geprüft', city: 'Ort',
     address: 'Vollständige Adresse', name: 'Name', aliases: 'Alternative Namen', text: 'Nachricht', id: 'Spiel-ID', clubId: 'Stabile Vereinskennung', leagues: 'Spielklassen (mit Komma trennen)', arena: 'Eishalle',
-    rights: 'Nachweis der Nutzungsberechtigung', logoApproved: 'Nutzung dieses Logos ist geklärt',
+    rights: 'Nachweis der Nutzungsberechtigung', logoApproved: 'Nutzung dieses Logos ist geklärt', logoSource: 'Offizielle Logoquelle',
+    excludedAliases: 'Beim Abgleich ignorierte Mannschaftsnamen (mit Komma trennen)', arenaIds: 'Hallenkennungen (mit Komma trennen)',
+    venueId: 'Stabile Hallenkennung', venueSource: 'Offizieller Beleg für die Spielstätte', addressVerified: 'Hallenadresse mit offizieller Quelle geprüft',
     date: 'Spieldatum', time: 'Uhrzeit', league: 'Spielklasse', home: 'Heimteam', away: 'Gastteam',
     hs: 'Tore Heim', as: 'Tore Gast', status: 'Spielstatus', finish: 'Entscheidung', periods: 'Drittelergebnisse'
   };
   const fields = {
-    fees: ['label', 'season', 'system', 'h', 'l', 'from', 'to', 'source', 'verified'],
+    fees: ['label', 'season', 'phase', 'system', 'h', 'l', 'from', 'to', 'version', 'source', 'sourceNote', 'verified'],
     rules: ['title', 'org', 'season', 'category', 'language', 'version', 'published', 'from', 'to', 'url'],
-    clubs: ['clubId', 'name', 'aliases', 'leagues', 'city', 'arena', 'address', 'source', 'rights', 'logoApproved'],
-    venues: ['city', 'address', 'name', 'aliases'],
+    clubs: ['clubId', 'name', 'aliases', 'excludedAliases', 'leagues', 'city', 'arenaIds', 'arena', 'address', 'source', 'logoSource', 'rights', 'logoApproved'],
+    venues: ['venueId', 'city', 'address', 'name', 'aliases', 'venueSource', 'source', 'addressVerified'],
     messages: ['title', 'text'],
     leagues: ['name'],
     results: ['id', 'date', 'time', 'league', 'home', 'away', 'hs', 'as', 'status', 'finish', 'periods', 'source']
@@ -28,7 +30,7 @@
   const types = {
     system: 'number', h: 'number', l: 'number', hs: 'number', as: 'number',
     published: 'date', from: 'date', to: 'date', date: 'date', time: 'time',
-    url: 'url', source: 'url', verified: 'checkbox', logoApproved: 'checkbox', text: 'textarea'
+    url: 'url', source: 'url', venueSource: 'url', logoSource: 'url', verified: 'checkbox', logoApproved: 'checkbox', text: 'textarea'
   };
   const call = RefProAuth.request;
   let section = 'users', ready = false, users = [], hasMore = false, listBusy = false, changed = false;
@@ -116,6 +118,7 @@
         !RefProClubs.validate(value)) {
       throw Error('Ungültige RefPro-Inhaltsdatei.');
     }
+    value = RefProClubs.withDefaults(RefProFees.withDefaults(value));
     const error = (kind, position, reason) => { throw Error(kind + ', Eintrag ' + (position + 1) + ' · ' + reason); };
     const text = value => typeof value === 'string' && value.trim().length > 0;
     const validDate = value => !value || /^\d{4}-\d{2}-\d{2}$/.test(value);
@@ -129,14 +132,27 @@
     'Wettbewerb, Saison, System, Betrag und gültige HTTPS-Quelle ergänzen.');
     for (const [index, a] of value.fees.entries()) {
       if (a.verified !== true) continue;
+      if (!a.from || !a.to || !text(a.version) || !text(a.sourceNote)) {
+        error('Gebühren', index, 'Für geprüfte Sätze Gültigkeitszeitraum, Versionsstand und Dokumentabschnitt ergänzen.');
+      }
       if (value.fees.slice(0, index).some(b => b.verified === true && a.label.trim() === b.label.trim() &&
-        a.season === b.season && +a.system === +b.system && (a.from || '') <= (b.to || '9999') && (b.from || '') <= (a.to || '9999'))) {
+        a.season === b.season && (a.phase || '') === (b.phase || '') && +a.system === +b.system && (a.from || '') <= (b.to || '9999') && (b.from || '') <= (a.to || '9999'))) {
         error('Gebühren', index, 'Die Gültigkeit überschneidet sich mit einem bestätigten Satz für dasselbe System.');
       }
     }
     each('rules', 'Regelwerke', row => text(row.title) && baseUrl(row.url), 'Titel und HTTPS-Dokumentadresse ergänzen.');
-    each('venues', 'Eishallen', row => text(row.city) && text(row.address) && !['km', 'travelTime', 'departure'].some(key => key in row),
-      'Ort und öffentliche Hallenadresse ergänzen.');
+    const arenaIds = new Set();
+    each('venues', 'Eishallen', row => {
+      if (!text(row.city) || !text(row.address) && !(row.id && text(row.name) && baseUrl(row.venueSource)) ||
+          ['km', 'travelTime', 'departure'].some(key => key in row) ||
+          row.id && (!/^[a-z0-9][a-z0-9-]{0,62}$/.test(row.id) || arenaIds.has(row.id)) ||
+          row.verified === true && (!text(row.address) || !baseUrl(row.source))) return false;
+      if (row.id) arenaIds.add(row.id);
+      return true;
+    }, 'Ort, öffentliche Adresse und eindeutige Hallenkennung prüfen. Eine bestätigte Adresse benötigt eine HTTPS-Quelle.');
+    each('clubs', 'Vereine', row => (row.arenaIds ?? []).every(id => arenaIds.has(id)) &&
+      (row.logoApproved !== true || RefProClubs.logoSource(row.logoSource)),
+    'Verknüpfte Hallenkennungen und für die Logofreigabe eine offizielle HTTPS-Logoquelle prüfen.');
     each('messages', 'Mitteilungen', row => text(row.title) && text(row.text), 'Titel und Nachricht ergänzen.');
     each('leagues', 'Spielklassen', text, 'Namen ergänzen.');
     each('results', 'Ergebnisse', row => row.date && validDate(row.date) && baseUrl(row.source) && [row.league, row.home, row.away].every(text) &&
@@ -154,11 +170,13 @@
       item.title || item.label || item.name || item.city || [item.home, item.away].filter(Boolean).join(' – ')) || 'Neuer Eintrag');
     if (kind === 'fees' && item.label) title.textContent += ' · ' + item.season + ' · ' + item.system + 'er-System' +
       (item.verified ? '' : ' · Quellenprüfung ausstehend');
+    if (kind === 'venues' && item.city) title.textContent += ' · ' + (item.verified ? 'Adresse geprüft' : item.address ? 'Quellenprüfung ausstehend' : 'Adresse fehlt');
+    if (kind === 'clubs' && item.name) title.textContent += item.officialTeams?.length ? ' · ' + item.officialTeams.length + ' bestätigte Meldungen' : ' · Saisonmeldung offen';
     box.open = expand === index;
     box.append(title);
     const group = el('div', undefined, 'fields');
     for (const labelKey of fields[kind]) {
-      const key = labelKey === 'clubId' ? 'id' : labelKey;
+      const key = ['clubId', 'venueId'].includes(labelKey) ? 'id' : labelKey === 'addressVerified' ? 'verified' : labelKey;
       const type = types[key] || 'text';
       const label = el('label', labels[labelKey], key === 'text' || ['source', 'url', 'address'].includes(key) ? 'wide' : '');
       const input = el(type === 'textarea' ? 'textarea' : 'input');
@@ -169,15 +187,19 @@
       else input.value = Array.isArray(value) ? value.join(', ') : value ?? '';
       input.oninput = () => {
         const entered = type === 'checkbox' ? input.checked : type === 'number' ? (input.value ? Number(input.value) : null) :
-          ['aliases', 'leagues'].includes(key) ? input.value.split(',').map(value => value.trim()).filter(Boolean) : input.value;
+          ['aliases', 'excludedAliases', 'leagues', 'arenaIds'].includes(key) ? input.value.split(',').map(value => value.trim()).filter(Boolean) : input.value;
         if (kind === 'leagues') content.leagues[index] = entered;
         else {
           item[key] = entered;
-          if (kind === 'clubs' && key === 'rights') {
+          if (kind === 'clubs' && ['rights', 'logoSource'].includes(key)) {
             item.logoApproved = false;
             group.querySelector('input[type=checkbox]').checked = false;
           }
-          if (kind === 'fees' && ['label', 'season', 'system', 'h', 'l', 'from', 'to', 'source'].includes(key)) {
+          if (kind === 'fees' && ['label', 'season', 'phase', 'system', 'h', 'l', 'from', 'to', 'source', 'version', 'sourceNote'].includes(key)) {
+            item.verified = false;
+            group.querySelector('input[type=checkbox]').checked = false;
+          }
+          if (kind === 'venues' && ['city', 'address', 'name', 'source'].includes(key)) {
             item.verified = false;
             group.querySelector('input[type=checkbox]').checked = false;
           }
@@ -186,6 +208,23 @@
       };
       label.append(input);
       group.append(label);
+    }
+    if (kind === 'clubs' && item.officialTeams?.length) {
+      const notes = el('details', undefined, 'wide');
+      const list = el('ul');
+      for (const team of item.officialTeams) {
+        const line = el('li', [team.name, team.alias, team.league, team.season].filter(Boolean).join(' · ') + ' ');
+        if (baseUrl(team.source)) {
+          const link = el('a', 'Quelle');
+          link.href = team.source;
+          link.target = '_blank';
+          link.rel = 'noopener noreferrer';
+          line.append(link);
+        }
+        list.append(line);
+      }
+      notes.append(el('summary', 'Offizielle Mannschaftsmeldungen'), list);
+      group.append(notes);
     }
     const remove = el('button', 'Eintrag entfernen', 'secondary');
     remove.onclick = () => {
@@ -249,7 +288,12 @@
     $('content-details').textContent = (revision ? 'Cloud-Revision ' + revision : 'Ausgangsdaten aus dem Projekt') +
       ' · ' + content[kind].length + ' Einträge' +
       (kind === 'fees' ? '. Automatische Vorschläge verwenden bestätigte Sätze.' : '.');
-    $('rows').replaceChildren(...content[kind].map((row, index) => rowFor(kind, row, index, expand)));
+    const query = RefProClubs.norm($('content-filter').value);
+    const rows = content[kind].map((row, index) => ({row, index})).filter(({row, index}) => index === expand ||
+      !query || RefProClubs.norm(typeof row === 'string' ? row : [row.name, row.id, row.title, row.city, row.address,
+        row.label, row.season, row.home, row.away, ...(Array.isArray(row.aliases) ? row.aliases : []), ...(row.leagues ?? []),
+        ...(row.officialTeams ?? []).flatMap(team => [team.name, team.alias])].join(' ')).includes(query));
+    $('rows').replaceChildren(...(rows.length ? rows.map(({row, index}) => rowFor(kind, row, index, expand)) : [el('p', 'Keine passenden Einträge.')]));
   }
 
   async function loadContent(force = false) {
@@ -351,7 +395,8 @@
   $('more').onclick = () => loadUsers(true);
   $('refresh-status').onclick = loadStatus;
   $('club-logos-enabled').onchange = e => { content.clubLogosEnabled = e.target.checked; changed = true; };
-  $('kind').onchange = () => { if (content) drawContent(); };
+  $('kind').onchange = () => { $('content-filter').value = ''; if (content) drawContent(); };
+  $('content-filter').oninput = () => { if (content) drawContent(); };
   $('version').oninput = () => { if (content) { content.version = $('version').value.trim(); changed = true; } };
   $('reload').onclick = () => loadContent(true);
   $('publish').onclick = publish;
@@ -361,7 +406,7 @@
     content[kind].push(kind === 'leagues' ? '' : kind === 'fees' ? {h: null, l: null, verified: false} : kind === 'clubs' ? {id: '', name: '', aliases: [], leagues: []} : {});
     changed = true;
     drawContent(content[kind].length - 1);
-    $('rows').lastElementChild.querySelector('input')?.focus();
+    $('rows').querySelector('details[open] input')?.focus();
   };
   $('export').onclick = () => {
     if (!content) return;

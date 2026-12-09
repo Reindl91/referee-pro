@@ -3,7 +3,7 @@ const RP17Features = (() => {
   const settings = () => db.ui17 ??= {};
   const timeZone = 'Europe/Berlin';
   const debCache = new Map(), debBackoff = new Map();
-  let calendarBusy = false, debBusy = false, debMessage = '', feeChecked = null;
+  let calendarBusy = false, calendarSummary = '', debBusy = false, debMessage = '', feeChecked = null;
   let nextCalendar = 0, nextDeb = 0;
   let cursor = 0;
   const normalized = value => String(value || '').normalize('NFKD').replace(/\p{M}/gu, '').toLowerCase().replace(/ß/g, 'ss').replace(/[^a-z0-9]/g, '');
@@ -33,16 +33,12 @@ const RP17Features = (() => {
       (db.backupAlternatives17?.length ? '<button class="secondary" onclick="RP17.backupReview()">Abweichungen aus Datensicherung prüfen</button>' : '') + '</div>';
   }
 
-  function calImportMark(game) {
-    return {date: game.date, time: game.time, venue: game.venue, calendarLocation: game.calendarLocation, status: game.status, address: game.address};
+  function setCalendarSummary(count, pending) {
+    calendarSummary = count.added + ' neu übernommen · ' + count.changed + ' Einteilungen aktualisiert' +
+      (count.linked ? ' · ' + count.linked + ' vorhandene Spiele verknüpft' : '') +
+      (pending ? ' · ' + pending + ' zur Prüfung' : '');
   }
-  function applyCalendarVenue(game, incoming) {
-    if (!incoming.address17 || game.status === 'Absolviert' || game.feeLocked ||
-        game.address && game.address !== game.calendar17Original?.address) return;
-    game.address = incoming.address;
-    game.address17 = incoming.address17;
-    game.city = incoming.address17.city || game.city;
-  }
+
   async function readCalendarOnline(link) {
     if (RP17.active()) return (await RefProAuth.service('calendar', {url: link})).ics;
     try {
@@ -82,47 +78,8 @@ const RP17Features = (() => {
     try {
       const incoming = calendarRows17(await readCalendarOnline(link));
       if (RP17.calendarLink() !== link || !RP17.active()) return;
-      const before = structuredClone(db.games);
-      const identities = new Map();
-      for (const row of incoming) identities.set(row.uid, (identities.get(row.uid) || 0) + 1);
-      const conflicts = [];
-      for (const row of incoming.filter(item => item.date >= today() && identities.get(item.uid) === 1)) {
-        const match = db.games.find(game => game.calendarUid === row.uid);
-        if (!match) {
-          if (row.status === 'Abgesagt') continue;
-          if (db.games.some(game => game.date === row.date && game.excelId) ||
-            RefProImport.duplicates(row, db.games, central15).length) {
-            conflicts.push(row.uid);
-            continue;
-          }
-          const draft = {...row, id: id(), calendarUid: row.uid, calendar17Original: calImportMark(row),
-            personalStatus15: 'pending', ...autoFee(row), cost: db.profile.cost, km: null,
-            actualExtra: baseCosts12(), ...venueDefaults12(row)};
-          delete draft.uid;
-          db.games.push(draft);
-          continue;
-        }
-        if (match.status === 'Absolviert' || match.feeLocked) continue;
-        const previous = match.calendar17Original;
-        if (!previous) {
-          if (match.date === row.date && match.time === row.time && match.calendarLocation === row.calendarLocation &&
-              (row.status !== 'Abgesagt' || match.status === 'Abgesagt')) match.calendar17Original = calImportMark(row);
-          else conflicts.push(row.uid);
-          continue;
-        }
-        for (const key of ['date', 'time', 'venue', 'calendarLocation']) {
-          if (match[key] === previous[key] || match[key] === row[key]) match[key] = row[key];
-          else if (row[key] !== previous[key]) conflicts.push(row.uid);
-        }
-        if (row.status === 'Abgesagt') match.status = 'Abgesagt';
-        else if (previous.status === 'Abgesagt' && match.status === 'Abgesagt') match.status = 'Eingeteilt';
-        applyCalendarVenue(match, row);
-        match.calendar17Original = calImportMark(row);
-      }
-      if (!RefProData.equal(before, db.games) || !RefProData.equal(db.calendar17Conflicts || [], conflicts)) {
-        db.calendar17Conflicts = [...new Set(conflicts)];
-        if (save() && tab === 'Spiele' && !$('#modal').open) render();
-      }
+      RefProEasyRef.sync(incoming.filter(item => item.date >= today()));
+      if (tab === 'Spiele' && !$('#modal').open) render();
     } catch (error) { nextCalendar = Date.now() + Math.max(msHour, (error.retryAfter || 0) * 1000); }
     finally { calendarBusy = false; }
   }
@@ -429,6 +386,7 @@ const RP17Features = (() => {
     return '<div class="card"><h2>Spielergebnisse</h2><p id="rp17-deb-message" class="muted" role="status">' + esc(debMessage) + '</p>' +
       (RP17.active() ? '<button class="secondary" onclick="RP17Features.manualDeb(this)">Mit DEB LIVE abgleichen</button>' :
         '<p>Melde dich für den automatischen Ergebnisabgleich an.</p>') +
+      (calendarSummary ? '<p role="status">EasyRef · ' + esc(calendarSummary) + '</p>' : '') +
       (db.calendar17Conflicts?.length ? '<p>' + db.calendar17Conflicts.length +
         ' EasyRef-Einteilungen benötigen eine manuelle Prüfung. <button class="secondary" onclick="calendarImport()">EasyRef öffnen</button></p>' : '') + '</div>';
   }
@@ -490,7 +448,7 @@ const RP17Features = (() => {
     debSync();
   };
 
-  return {featuresPanel, changeSetting, calImportMark, applyCalendarVenue, fetchCalendarForm, background,
+  return {featuresPanel, changeSetting, setCalendarSummary, fetchCalendarForm, background,
     manualDeb, feeLookup, gamesPanel, officialCard, archivedReceipts, expenses, pickSeason, pickView, refreshResult};
 })();
 

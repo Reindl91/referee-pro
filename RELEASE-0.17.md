@@ -28,7 +28,7 @@ Der produktive DEB-Worker ist erreichbar. Unauthentifizierte GET-Anfragen liefer
 
 ## Adressen und Routen
 
-RefPro prüft Postleitzahlen für Deutschland, Österreich und die Schweiz aus der mitgelieferten Ortsliste. Eindeutige Hallen aus dem zentralen Verzeichnis werden beim EasyRef-Import mit Adresse übernommen. Bestehende Adressen lassen sich in den neuen Feldern weiterbearbeiten.
+RefPro prüft Postleitzahlen für Deutschland, Österreich und die Schweiz aus der mitgelieferten Ortsliste. Eindeutige Hallen aus dem zentralen Verzeichnis werden beim EasyRef- und Tabellenimport mit Adresse übernommen. Bestehende Adressen lassen sich in den neuen Feldern weiterbearbeiten. In den Spieldetails führen Apple Karten und Google Maps zur Stadionadresse. Auf dem iPhone erscheint Apple Karten zuerst. Unter **Profil** lässt sich die Reihenfolge ändern.
 
 Persönliche Strecken speichern Hin- und Rückfahrt sowie optional die Fahrzeit. Ein früheres Spiel kann auch dann als Vorschlag dienen, wenn nur die Gesamtkilometer bekannt sind. Die Strecken werden im bestehenden privaten Konto-Datensatz synchronisiert. Die bestehende Migration deckt dieses Datenformat ab. Nach einem Wechsel der Heimatadresse zeigt das Profil die betroffenen Strecken zur Überprüfung an. Bestehende Spielkilometer bleiben erhalten. Google Maps erhält Start und Ziel erst beim Öffnen des Links.
 
@@ -36,9 +36,11 @@ Die [PLZ-Daten](data/postcodes17.json) stammen von [GeoNames](https://www.geonam
 
 ## Gebühren 2026/27
 
-Die im Projekt vorhandenen DEB- und BEV-Sätze bleiben als Ausgangsdaten im Administrationsbereich. Ihre offiziellen Dokumente konnten in der Entwicklungsumgebung nicht abgerufen werden. RefPro verwendet für automatische Standardvorschläge nur Sätze, die anhand einer offiziellen Quelle geprüft wurden. Das Bearbeiten eines geprüften Satzes setzt seine Freigabe bis zur erneuten Prüfung zurück. Persönliche Sätze und manuelle Sonderfälle bleiben möglich. In der Administration je Saison, Spielklasse, Runde und System den offiziellen Beleg eintragen, den Satz prüfen und die Inhalte veröffentlichen. Fertige Abrechnungen behalten ihren damaligen Betrag.
+Die regulären Sätze aus der DEB-Gebührenordnung und aus Anlage E der BEV-Durchführungsbestimmungen sind standardmäßig verfügbar. Der Betrag folgt aus der Liga, Wettbewerbsphase, Funktion und Besetzung. Die Pauschale enthält den Fahrtkostenanteil des Verbands. Persönliche Kilometerkosten fließen in die eigene Finanzstatistik und den Steuerbericht ein. Sonderfälle wie früher Spielbeginn oder der Ausfall eines Kollegen werden bei Bedarf manuell erfasst. Alte und bestätigte Honorare bleiben erhalten. Bei einer Änderung in der Administration muss der Satz mit Quelle, Fundstelle, Version und Gültigkeit erneut bestätigt werden. [Quellen und Abdeckung](QUELLEN-0.17.md)
 
-Offizielle Portale [DEB-Downloadportal](https://www.deb-online.de/downloadportal/) · [BEV](https://www.bev-eissport.de/)
+## EasyRef-Einteilungen
+
+**Alle übernehmen** speichert alle vorausgewählten neuen Einteilungen und konfliktfreien Änderungen auf einmal. Einzelne Spiele können abgewählt werden. Die Vorschau zählt neue, vorhandene und geänderte Einteilungen und zeigt offene Konflikte. Der automatische EasyRef-Abgleich übernimmt nach Aktivierung neue zukünftige Einteilungen. Persönliche Notizen, Kilometer und bestätigte Honorare bleiben erhalten. Bereits vorhandene eindeutige Spiele lassen sich verknüpfen, damit sie bei weiteren Abrufen als dieselbe Einteilung erkannt werden.
 
 ## Freigabeprüfung
 
@@ -46,11 +48,11 @@ Die Tests verwenden fiktive Daten in einem isolierten Datenbank- und Browseraufb
 
 ## Zentrale Mannschaften und Vereinslogos
 
-RefPro bringt einen redaktionellen Startkatalog mit 98 Vereinen aus den DEB-, BEV- und benachbarten Wettbewerben mit. Dazu gehören die im Projekt vorhandenen Nachwuchs- und Oberliga-Namen sowie ergänzte Vereinsnamen und Aliasbegriffe. Die Ligazuordnungen dienen dem Namensabgleich und können sich zwischen Spielzeiten ändern. Für den saisonaktuellen Abgleich dienen die öffentlich einsehbaren Wettbewerbsübersichten. Der Startkatalog deckt keine vollständige Saisonmeldung ab. [DEB LIVE](https://deb-online.live/) · [BEV](https://www.bev-eissport.de/)
+RefPro ergänzt den bisherigen Katalog mit offiziellen Mannschaftsnamen, Kürzeln und Ligameldungen aus den öffentlich einsehbaren Wettbewerbsübersichten. Die Liga dient dazu, gleiche Kürzel zu unterscheiden. Eindeutige Nachwuchs- und Reserveteams verwenden dieselbe Vereinskennung wie der Stammverein. Eine Spielgemeinschaft erhält eine eigene Kennung. Offene Saisonmeldungen und Hallenadressen sind in der Quellenübersicht ausgewiesen. [Quellen und Abdeckung](QUELLEN-0.17.md)
 
-Unter **Administration → Zentrale Inhalte → Mannschaften und Vereinslogos** lassen sich Kennungen, Namen, Aliasse, Spielklassen, öffentliche Hallenanschriften und Quellen korrigieren. Veröffentlichte Katalogdaten haben Vorrang vor den mitgelieferten Daten. Eine Kennung sollte nach ihrer Vergabe stabil bleiben. Der Abgleich verwendet Namen und Aliasse. Mehrdeutige Einträge zeigen einen neutralen Platzhalter.
+Unter **Administration → Zentrale Inhalte** lassen sich Namen, Aliasse, Spielklassen, verknüpfte Hallen und Quellen korrigieren. Mehrere Hallen können einem Verein zugeordnet werden. Eine konkrete Adresse wird dann aus dem Spiel übernommen oder anhand der angegebenen Halle oder des Orts eindeutig aufgelöst. Veröffentlichte Korrekturen haben Vorrang. Vereins- und Hallenkennungen sollten nach ihrer Vergabe stabil bleiben.
 
-RefPro bringt keine Vereinswappen mit. Berechtigte Administratoren können ein Rasterbild hinterlegen, die Nutzungsberechtigung dokumentieren und das Logo für den einzelnen Verein bestätigen. Erst mit aktivierter zentraler Logoanzeige werden bestätigte Bilder angezeigt. Die App speichert verkleinerte Bilder im vorhandenen zentralen Inhaltsdatensatz. Für Bilder und übrige zentrale Inhalte gilt zusammen das vorhandene Limit von 1 MB. Logoanzeige und EasyRef-Zuordnung benötigen keine Browser-Run- oder Ergebnisanfrage.
+Auf der Startseite, in Spielen, Spieldetails, Ergebnissen und Vereinsstatistik zeigt RefPro ein freigegebenes Logo oder einen neutralen Platzhalter. Teams werden beim EasyRef- und Tabellenimport sowie bei manueller Eingabe erkannt. Bestehende Spiele werden bei der Anzeige lokal zugeordnet. Administratoren können ein PNG-, JPEG- oder WebP-Bild hinterlegen, die offizielle Quelle und den Nutzungsnachweis ergänzen und das einzelne Logo bestätigen. Die Anzeige setzt zusätzlich den zentralen Schalter voraus. Die verkleinerten Bilder werden zusammen mit den zentralen Inhalten gespeichert und stehen nach dem Abruf offline zur Verfügung. Für diesen Datensatz gilt ein Limit von 1 MB. Die Zuordnung benötigt keine Browser-Run- oder Ergebnisabfrage.
 
 ## Historische Spiele aus Tabellen übernehmen
 

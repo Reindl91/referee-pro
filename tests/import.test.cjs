@@ -34,11 +34,13 @@ test('maps future EasyRef clubs locally and gates each raster logo by documented
   assert.equal(future.address17.postalCode, '83646');
   assert.equal(future.result15, undefined);
   assert.equal(associate({...future, away: 'Unbekannter Club'}, content).awayClub17, undefined);
-  const vetted = {...resolve('EVF', '', content), logo: demoLogo, rights: 'Fiktive schriftliche Freigabe', logoApproved: true};
+  const vetted = {...resolve('EVF', '', content), logo: demoLogo, logoSource: 'https://example.invalid/logo-nachweis',
+    rights: 'Fiktive schriftliche Freigabe', logoApproved: true};
   assert.ok(validate({clubs: [vetted], clubLogosEnabled: true}));
   assert.ok(!validate({clubs: [vetted, vetted]}));
   assert.equal(permittedLogo(vetted, {}), '');
   assert.equal(permittedLogo({...vetted, rights: ''}, {clubLogosEnabled: true}), '');
+  assert.equal(permittedLogo({...vetted, logoSource: ''}, {clubLogosEnabled: true}), '');
   assert.equal(permittedLogo(vetted, {clubLogosEnabled: true}), demoLogo);
   assert.equal(safeLogo('https://api.example.invalid/club.png'), '');
   assert.equal(safeLogo('data:image/svg+xml;base64,PHN2Zz4='), '');

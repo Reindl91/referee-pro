@@ -2,11 +2,37 @@ globalThis.RefProClubs = (() => {
   const clean = value => String(value ?? '').trim();
   const norm = value => clean(value).toLowerCase().replace(/ß/g, 'ss').normalize('NFD')
     .replace(/\p{M}/gu, '').replace(/[^a-z0-9]+/g, ' ').trim();
-  const withoutAge = value => norm(value).replace(/\b(?:u\s?(?:7|9|11|13|15|17|20|23)|nachwuchs)\b/g, ' ')
-    .replace(/\b(?:ii|iii|iv|1b|2b)\s*$/, '').replace(/ +/g, ' ').trim();
-  const inferDivision = value => norm(value).replace(/\boberliga\s+(?:nord|sud)\b/g, 'oberliga')
-    .replace(/\b(?:dnl|u 20)\b/g, 'u20').replace(/\bu 17\b/g, 'u17');
-  const list = content => content?.clubs ?? RefProClubSeed;
+  const withoutAge = value => norm(value).replace(/\b(?:u\s?(?:7|9|11|13|15|17|20|23)|nachwuchs|junioren)\b/g, ' ')
+    .replace(/\b(?:i|ii|iii|iv|1b|2b)\s*$/, '').replace(/ +/g, ' ').trim();
+  const inferDivision = value => norm(value).replace(/\bu (\d+)\b/g, 'u$1');
+  const groupScore = (league, declared) => {
+    const left = inferDivision(league), right = inferDivision(declared);
+    if (!left || !right) return 0;
+    if (left === right) return 3;
+    if ((' ' + left + ' ').includes(' ' + right + ' ') || (' ' + right + ' ').includes(' ' + left + ' ')) return 2;
+    const context = globalThis.RefProFees?.classification(league), candidate = globalThis.RefProFees?.classification(declared);
+    return context && candidate?.competition === context.competition ? 1 : 0;
+  };
+  const list = content => content?.clubs ?? globalThis.RefProCatalog?.clubs ?? RefProClubSeed;
+  function withDefaults(content) {
+    const bundle = globalThis.RefProCatalog;
+    if (!bundle || content.clubEdition17 === bundle.edition) return content;
+    const combined = new Map(bundle.clubs.map(club => [club.id, club]));
+    for (const local of content.clubs ?? []) {
+      const current = combined.get(local.id);
+      if (!current) combined.set(local.id, local);
+      else combined.set(local.id, {...current, ...local,
+        aliases: [...new Set([...current.aliases, ...local.aliases])],
+        leagues: [...new Set([...current.leagues, ...local.leagues])]});
+    }
+    const venues = (content.venues ?? []).map(row => {
+      const baseline = bundle.arenas.find(entry => entry.id === row.id || !row.id && norm(row.address) && norm(entry.address) === norm(row.address));
+      const aliases = Array.isArray(row.aliases) ? row.aliases : String(row.aliases || '').split(',').map(clean).filter(Boolean);
+      return baseline ? {...baseline, ...row, aliases: [...new Set([...(baseline.aliases ?? []), ...aliases])]} : row;
+    });
+    for (const arena of bundle.arenas) if (!venues.some(row => row.id === arena.id)) venues.push(arena);
+    return {...content, clubs: [...combined.values()], venues, clubEdition17: bundle.edition};
+  }
   const byContent = new WeakMap();
   const noVenues = [];
 
@@ -16,9 +42,10 @@ globalThis.RefProClubs = (() => {
     const aliases = new Map(), ids = new Map();
     for (const club of rows) {
       ids.set(club.id, club);
-      for (const name of [club.name, ...club.aliases]) {
+      const excluded = new Set((club.excludedAliases ?? []).map(norm));
+      for (const name of [club.name, ...club.aliases, ...(club.officialTeams ?? []).flatMap(team => [team.name, team.alias])]) {
         const key = norm(name);
-        if (!key) continue;
+        if (!key || excluded.has(key)) continue;
         if (!aliases.has(key)) aliases.set(key, new Set());
         aliases.get(key).add(club);
       }
@@ -32,12 +59,12 @@ globalThis.RefProClubs = (() => {
     const aliases = index(content).aliases;
     const matches = [...(aliases.get(norm(name)) ?? aliases.get(withoutAge(name)) ?? [])];
     if (matches.length <= 1) return matches[0] ?? null;
-    const context = inferDivision(league);
-    if (!context) return null;
-    const byLeague = matches.filter(club => club.leagues.some(value => {
-      const division = inferDivision(value);
-      return division && (' ' + context + ' ').includes(' ' + division + ' ');
-    }));
+    if (!clean(league)) return null;
+    const score = club => Math.max(0, ...club.leagues.map(value => groupScore(league, value)),
+      ...(club.officialTeams ?? []).filter(team => [team.name, team.alias].some(value => norm(value) === norm(name)))
+        .map(team => groupScore(league, team.league) + (groupScore(league, team.league) ? 2 : 0)));
+    const best = Math.max(...matches.map(score));
+    const byLeague = matches.filter(club => best && score(club) === best);
     return byLeague.length === 1 ? byLeague[0] : null;
   }
 
@@ -54,16 +81,42 @@ globalThis.RefProClubs = (() => {
 
   function importVenue(game, content) {
     const venues = content?.venues ?? noVenues;
-    const recognised = RefProAddress.importedVenue(associate(game, content), venues);
-    if (recognised.address || clean(recognised.venue) || clean(recognised.calendarLocation)) return recognised;
-    const club = index(content).ids.get(recognised.homeClub17);
-    if (!club || !club.arena) return recognised;
+    const identified = associate(game, content);
+    const supplied = RefProAddress.fromGame(game);
+    if (supplied.postalCode && RefProAddress.routeReady(supplied)) {
+      if (!game.address17 && !game.address) Object.assign(identified, {address17:supplied, address:RefProAddress.format(supplied), city:supplied.city});
+      const matching = RefProAddress.matchVenue(game, venues);
+      if (matching?.id) return {...identified, arenaId17: matching.id};
+      delete identified.arenaId17;
+      return identified;
+    }
+    const club = index(content).ids.get(identified.homeClub17);
+    const linked = club?.arenaIds?.length ? venues.filter(row => club.arenaIds.includes(row.id)) : [];
+    const given = Boolean(clean(game.calendarLocation) || clean(game.venue) || clean(game.city));
+    if (given) {
+      // An explicit venue name, city or address is evidence even for an away or neutral game.
+      const linkedMatch = linked.length && RefProAddress.matchVenue(game, linked, false);
+      if (linkedMatch) return identifiedVenue(identified, venues, linkedMatch);
+      const explicit = RefProAddress.matchVenue(game, venues, false);
+      if (explicit) return identifiedVenue(identified, venues, explicit);
+      return RefProAddress.importedVenue(identified, noVenues);
+    }
+    if (linked.length === 1 && club.arenaIds.length === 1) {
+      const entry = RefProAddress.venueEntry(linked[0]);
+      return identifiedVenue(identified, venues, entry);
+    }
+    if (club?.arenaIds?.length || !club?.arena) return identified;
     if (club.address) {
       const address17 = RefProAddress.parse(club.address);
-      if (RefProAddress.routeReady(address17)) return {...recognised, venue: club.arena, address17,
+      if (RefProAddress.routeReady(address17)) return {...identified, venue: club.arena, address17,
         address: RefProAddress.format(address17), city: address17.city};
     }
-    return RefProAddress.importedVenue({...recognised, venue: club.arena}, venues);
+    return RefProAddress.importedVenue({...identified, venue: club.arena}, venues);
+  }
+
+  function identifiedVenue(game, venues, entry) {
+    const fields = {...game, ...(entry.id ? {arenaId17:entry.id} : {}), venue:game.venue || entry.name};
+    return RefProAddress.importedVenue(fields, venues, entry);
   }
 
   function safeLogo(value) {
@@ -90,7 +143,12 @@ globalThis.RefProClubs = (() => {
     return rows.every(row => {
       if (!row || typeof row.id !== 'string' || !/^[a-z0-9][a-z0-9-]{0,62}$/.test(row.id) || ids.has(row.id) ||
         !isText(row.name) || !row.name.trim() || !isList(row.aliases) || !isList(row.leagues) ||
-        ['city', 'arena', 'address', 'rights', 'source'].some(key => row[key] != null && !isText(row[key])) ||
+        row.excludedAliases !== undefined && !isList(row.excludedAliases) ||
+        (row.arenaIds !== undefined && (!isList(row.arenaIds) || row.arenaIds.some(id => !/^[a-z0-9][a-z0-9-]{0,62}$/.test(id)))) ||
+        row.officialTeams !== undefined && (!Array.isArray(row.officialTeams) || row.officialTeams.length > 150 ||
+          row.officialTeams.some(team => !team || ![team.name, team.league, team.source].every(value => isText(value) && value.trim()) ||
+            team.alias != null && !isText(team.alias))) ||
+        ['city', 'arena', 'address', 'rights', 'source', 'logoSource'].some(key => row[key] != null && !isText(row[key])) ||
         row.logo && !safeLogo(row.logo) || row.logoApproved != null && typeof row.logoApproved !== 'boolean' ||
         row.logoApproved && (!row.logo || !clean(row.rights))) return false;
       ids.add(row.id);
@@ -98,8 +156,15 @@ globalThis.RefProClubs = (() => {
     });
   }
 
+  function logoSource(value) {
+    try {
+      const url = new URL(value);
+      return url.protocol === 'https:' && !url.username && !url.password && !url.port;
+    } catch { return false; }
+  }
+
   function permittedLogo(club, content) {
-    return content?.clubLogosEnabled === true && club?.logoApproved === true && clean(club.rights) ?
+    return content?.clubLogosEnabled === true && club?.logoApproved === true && clean(club.rights) && logoSource(club.logoSource) ?
       safeLogo(club.logo) : '';
   }
 
@@ -116,6 +181,15 @@ globalThis.RefProClubs = (() => {
       '<span>' + esc(name) + '</span></span>';
     return team(game.home || game.away && 'Heimteam' || 'Spiel') + (game.away ?
       '<span class="rp17-club-vs" aria-hidden="true">–</span>' + team(game.away) : '');
+  }
+
+  function scoreboard(game, content) {
+    const result = game.result15;
+    if (!result || !Number.isInteger(result.hs) || !Number.isInteger(result.as)) return '';
+    const team = side => '<span class="rp17-score-team">' + badge(resolve(game[side], game.league, content), content) +
+      '<span>' + esc(game[side] || (side === 'home' ? 'Heimteam' : 'Gastteam')) + '</span></span>';
+    return '<div class="rp17-match-result">' + team('home') + '<div class="metric" aria-label="Ergebnis">' +
+      result.hs + ' : ' + result.as + '</div>' + team('away') + '</div>';
   }
 
   function statistics(games, content) {
@@ -138,5 +212,5 @@ globalThis.RefProClubs = (() => {
           row.count + '</strong></li>').join('') + '</ul>' : '<p class="muted">In dieser Auswahl sind keine Mannschaften erfasst.</p>') + '</section>';
   }
 
-  return {list, norm, resolve, associate, importVenue, safeLogo, validate, permittedLogo, badge, title, statistics};
+  return {list, norm, resolve, associate, importVenue, safeLogo, logoSource, validate, permittedLogo, badge, title, scoreboard, statistics, withDefaults};
 })();

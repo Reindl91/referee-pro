@@ -1,0 +1,31 @@
+# RefPro 0.17 · Quellenstand 9. Dezember 2026
+
+## Schiedsrichterpauschalen 2026/27
+
+| Verband | Geprüfte Fassung | Erfasste reguläre Sätze |
+| --- | --- | --- |
+| DEB | *Richtlinien Schiedsrichtergebühren*, Stand Juli 2026, bereitgestelltes PDF. Abschnitte 2.1, 3.1, 3.5, 4.1 und 4.5, S. 4–7. | 20 Kombinationen aus Wettbewerb, Phase und System. Oberliga in Hauptrunde, Pre-Playoffs und Playoffs, DFEL, DNL Division 1–3, U17 einschließlich Meisterrunde ab Halbfinale und U15-Endturnier. |
+| BEV | *Durchführungsbestimmungen 2026/2027*, finale Fassung vom 28.10.2026, bereitgestelltes PDF. Anlage E vom 12.09.2026, S. 1, und § 3.3.3, S. 41, für die Systemzuordnung. | 32 Kombinationen. Bayernliga und Landesliga der Senioren und Frauen, Bezirksliga einschließlich Pokal sowie Nachwuchs U20, U17, U15, U13 und U11. Abweichende Sätze für Abstiegsrunde, Pre-Playoffs, Playoffs, Playdowns und Meisterrunde stehen beim jeweiligen Wettbewerb. |
+
+RefPro ordnet die Saison dem Zeitraum 1. Juli 2026 bis 30. Juni 2027 zu. Die Gebührenverzeichnisse geben die Saison 2026/27 an. Die App schlägt bei eindeutiger Einteilung die normale Pauschale für die jeweilige Phase vor. Unklare Angaben wie fehlende Besetzung oder eine unbekannte DNL-Division bleiben offen. Frühbeginn, Ausfall, Alleinleitung und sonstige Sonderfälle lassen sich manuell erfassen. Persönliche Fahrtkosten werden in den persönlichen Auswertungen erfasst. [DEB-Downloadportal](https://www.deb-online.de/downloadportal/) · [BEV](https://www.bev-eissport.de/) · [Katalog der Gebührensätze](assets/fees17-data.js)
+
+## Mannschaften 2026/27
+
+| Bestätigter Bereich | Öffentlich eingesehene Wettbewerbe |
+| --- | --- |
+| DEB Senioren | Oberliga Nord und Süd |
+| DEB Nachwuchs | DNL Top Division, Division 2 und 3 sowie veröffentlichte Findungs- und Qualifikationsgruppen. U17 Division 1 und 2 einschließlich veröffentlichter Meister- und Qualifikationsgruppen. |
+| DEB Frauen | DFEL Hauptrunde |
+| BEV Senioren | Bayernliga Vorrunde, Landesliga A/B, Bezirksliga A–D |
+| BEV Frauen | Bayernliga und Landesliga A/B |
+| BEV Nachwuchs | Veröffentlichte Gruppen U13, U15, U17 und U20 |
+
+Der Katalog enthält 174 Vereins- und Spielgemeinschaftskennungen. Für 154 davon gibt es zusammen 527 dokumentierte Mannschafts- und Gruppenmeldungen. Eine Mannschaft kann in mehreren Phasen erscheinen. Die Quellenangabe pro Meldung verweist auf die jeweilige öffentliche Tabelle. Die eingesehene DEB-U15-Übersicht zeigte Spiele aus März 2026. Für DEB U15 und BEV U11 fehlt eine belegte Mannschaftsliste der Saison 2026/27. Altbestände ohne aktuelle Meldung bleiben als Abgleichshilfe verfügbar und werden in der Administration als offen gekennzeichnet. [Oberliga Nord](https://deb-online.live/liga/herren/oberliga-nord/) · [Oberliga Süd](https://deb-online.live/liga/herren/oberliga-sued/) · [DNL](https://deb-online.live/liga/herren/u20-dnl/) · [DEB U17](https://deb-online.live/liga/herren/u17/) · [DEB U15](https://deb-online.live/liga/herren/u15/) · [DFEL](https://deb-online.live/liga/damen/bundesliga/) · [BEV Senioren](https://deb-online.live/liga/lev/bev/senioren/) · [BEV Frauen](https://deb-online.live/liga/lev/bev/frauen/) · [BEV U13](https://deb-online.live/liga/lev/bev/u13/) · [BEV U15](https://deb-online.live/liga/lev/bev/u15/) · [BEV U17](https://deb-online.live/liga/lev/bev/u17/) · [BEV U20](https://deb-online.live/liga/lev/bev/u20/)
+
+## Eishallen
+
+Der Katalog enthält 82 Spielstätten. Für 81 davon ist die Bezeichnung in einem öffentlichen Spielplan belegt. Für 76 Vereinskennungen sind Spielstätten hinterlegt. Die 19 vorhandenen Straßenanschriften bleiben mit einem Prüfhinweis verfügbar, da die Spielpläne nur den Hallennamen ausweisen und die Betreiberquellen nicht erreichbar waren. Für die neu erfassten Spielstätten bleibt die Anschrift offen. Bei mehreren Hallen eines Vereins wird eine Adresse erst verwendet, wenn der konkrete Spielort eindeutig ist. Unter **Administration → Zentrale Inhalte → Eishallen** können Anschriften, Aliasnamen und Belege ergänzt werden. Die persönliche Streckendatenbank verwendet weiterhin die vollständige Spieladresse oder den eindeutig erkannten Halleneintrag. [Öffentliche Spielpläne bei DEB LIVE](https://deb-online.live/)
+
+## Vereinslogos
+
+Die öffentlichen DEB-LIVE-Wettbewerbsübersichten zeigen Logos neben den jeweiligen Mannschaften. Als Logoquelle kommen außerdem die offiziellen Vereins- oder Medienseiten infrage. Für die Bereitstellung von Vereinswappen in RefPro liegt derzeit keine dokumentierte Freigabe vor. Der Katalog enthält daher keine Vereinswappen und die zentrale Anzeige ist standardmäßig deaktiviert. Pro Verein können Administratoren eine offizielle HTTPS-Quelle, einen Nutzungsnachweis und ein freigegebenes Rasterbild hinterlegen. Die App verwendet dasselbe Bild für alle eindeutig zugeordneten Spiele und zeigt andernfalls einen Platzhalter. [DEB LIVE](https://deb-online.live/)

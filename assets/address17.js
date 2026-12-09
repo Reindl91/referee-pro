@@ -69,18 +69,18 @@ globalThis.RefProAddress = (() => {
     const prefix = parsed && head.endsWith(parsed) ? head.slice(0, -parsed.length).trim() : head;
     const name = clean(row.name) || (prefix && norm(prefix) !== norm(parsed) ? prefix : '') || row.city || '';
     const aliases = Array.isArray(row.aliases) ? row.aliases : String(row.aliases || '').split(',');
-    return {name: genericVenueNames.has(norm(name)) && row.city ? name + ' ' + row.city : name,
+    return {id: row.id || '', name: genericVenueNames.has(norm(name)) && row.city ? name + ' ' + row.city : name,
       aliases: [name, ...aliases].map(norm).filter(alias => alias && !genericVenueNames.has(alias)), city: norm(row.city), address};
   }
 
   const indexedVenues = new WeakMap();
   function entriesFor(rows) {
-    if (!indexedVenues.has(rows)) indexedVenues.set(rows, rows.map(venueEntry).filter(entry => routeReady(entry.address)));
+    if (!indexedVenues.has(rows)) indexedVenues.set(rows, rows.map(venueEntry));
     return indexedVenues.get(rows);
   }
 
   const includes = (whole, part) => part && (' ' + whole + ' ').includes(' ' + part + ' ');
-  function matchVenue(input, rows) {
+  function matchVenue(input, rows, requireAddress = true) {
     const names = [input.venue, input.calendarLocation].map(norm).filter(Boolean);
     const address = fromGame(input);
     const explicit = input.address17 || input.address || (/\d{4,5}/.test(input.calendarLocation || '') ? input.calendarLocation : '');
@@ -90,7 +90,7 @@ globalThis.RefProAddress = (() => {
       return !address.street || !entry.address.street || norm(address.street) === norm(entry.address.street) &&
         (!address.houseNumber || !entry.address.houseNumber || norm(address.houseNumber) === norm(entry.address.houseNumber));
     };
-    const pool = entriesFor(rows).filter(compatible);
+    const pool = entriesFor(rows).filter(entry => (!requireAddress || routeReady(entry.address)) && compatible(entry));
     const exact = pool.filter(entry => names.some(text => entry.aliases.includes(text)));
     if (exact.length) return exact.length === 1 ? exact[0] : null;
     const named = pool.filter(entry => names.some(text => entry.aliases.some(alias => alias.length > 5 && includes(text, alias))));
@@ -104,16 +104,15 @@ globalThis.RefProAddress = (() => {
     return partial.length === 1 ? partial[0] : null;
   }
 
-  function importedVenue(game, rows) {
-    const entry = matchVenue(game, rows);
+  function importedVenue(game, rows, entry = matchVenue(game, rows)) {
     const address = entry?.address ?? fromGame(game);
     if (!routeReady(address)) return game;
     const preserveLabel = game.venue && norm(game.venue) !== norm(game.calendarLocation);
     return {...game, venue: preserveLabel ? game.venue : entry?.name || game.venue,
-      city: address.city || game.city, address17: address, address: format(address)};
+      city: address.city || game.city, address17: address, address: format(address), ...(entry?.id ? {arenaId17: entry.id} : {})};
   }
 
-  const api = {cleanAddress, norm, format, locality, streetPart, routeReady, fromGame, fromProfile, countryCode, parse, matchVenue, importedVenue};
+  const api = {cleanAddress, norm, format, locality, streetPart, routeReady, fromGame, fromProfile, countryCode, parse, venueEntry, matchVenue, importedVenue};
   if (typeof document === 'undefined') return api;
   let postalData;
   const inputNames = {street: 'Straße', houseNumber: 'Hausnummer', postalCode: 'PLZ', city: 'Ort', country: 'Land'};
