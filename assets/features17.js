@@ -2,22 +2,14 @@ const RP17Features = (() => {
   const msHour = 3_600_000;
   const settings = () => db.ui17 ??= {};
   const timeZone = 'Europe/Berlin';
-  const debCache = new Map(), debBackoff = new Map(), routeBusy = new Set(), routeRetry = new Map();
-  let routeCycle = false, calendarBusy = false, debBusy = false, debMessage = '', feeChecked = null;
-  let nextCalendar = 0, nextDeb = 0, nextRoute = 0;
+  const debCache = new Map(), debBackoff = new Map();
+  let calendarBusy = false, debBusy = false, debMessage = '', feeChecked = null;
+  let nextCalendar = 0, nextDeb = 0;
   let cursor = 0;
-  const safeOrigin = () => RefProAddress.format(RefProAddress.fromProfile(db.profile));
-  const number = RefProData.number;
-  const round = RefProData.round;
   const normalized = value => String(value || '').normalize('NFKD').replace(/\p{M}/gu, '').toLowerCase().replace(/ß/g, 'ss').replace(/[^a-z0-9]/g, '');
   const quote = value => esc(JSON.stringify(value));
 
   function changeSetting(name, value) {
-    if (name === 'routing' && value &&
-        !confirm('Start- und Zieladresse werden zur Straßenberechnung an HeiGIT übermittelt. Automatische Fahrtberechnung aktivieren?')) {
-      render();
-      return;
-    }
     if (name === 'autoCalendar' && value &&
         !confirm('Der RefPro-Dienst ruft den privaten EasyRef-Link regelmäßig für deine Einteilungen ab. Automatischen Abruf aktivieren?')) {
       render();
@@ -25,7 +17,7 @@ const RP17Features = (() => {
     }
     settings()[name] = value;
     save();
-    if (name !== 'routingReuse') render();
+    render();
     if (value) background();
   }
 
@@ -35,187 +27,10 @@ const RP17Features = (() => {
   }
 
   function featuresPanel() {
-    return '<div class="card"><h2>Fahrten und EasyRef</h2>' +
-      (RP17.active() ? setting('Fehlende Fahrtstrecken automatisch ergänzen', 'routing', settings().routing) +
-        setting('Berechnete Strecken für gleiche Adressen wiederverwenden', 'routingReuse', settings().routingReuse !== false) +
-        setting('EasyRef-Einteilungen automatisch übernehmen', 'autoCalendar', settings().autoCalendar) :
-        '<p>Automatische Fahrtberechnung und EasyRef-Abruf stehen nach der Anmeldung zur Verfügung.</p>') +
-      '<p class="muted">Dein persönlicher Kilometersatz fließt in Statistik und Steuerbericht ein.</p>' +
+    return '<div class="card"><h2>EasyRef</h2>' +
+      (RP17.active() ? setting('EasyRef-Einteilungen automatisch übernehmen', 'autoCalendar', settings().autoCalendar) :
+        '<p>Der automatische EasyRef-Abruf steht nach der Anmeldung zur Verfügung.</p>') +
       (db.backupAlternatives17?.length ? '<button class="secondary" onclick="RP17.backupReview()">Abweichungen aus Datensicherung prüfen</button>' : '') + '</div>';
-  }
-
-  function destinationAddress(game) {
-    const given = RefProAddress.fromGame(game);
-    if (RefProAddress.routeReady(given)) return given;
-    return RefProAddress.matchVenue(game, central15?.venues ?? [])?.address ?? given;
-  }
-
-  function destination(game) {
-    const address = destinationAddress(game);
-    return RefProAddress.routeReady(address) ? RefProAddress.format(address) : '';
-  }
-
-  async function route(game) {
-    const originAddress = RefProAddress.fromProfile(db.profile), targetAddress = destinationAddress(game);
-    const origin = RefProAddress.format(originAddress), target = RefProAddress.format(targetAddress);
-    if (!RefProAddress.routeReady(originAddress) || !RefProAddress.routeReady(targetAddress)) throw Error('Bitte ergänze deine Anschrift im Profil und die Adresse der Eishalle.');
-    const signature = await RefProSync.hash(new TextEncoder().encode(origin.toLowerCase() + '\n' + target.toLowerCase()));
-    const reusable = settings().routingReuse !== false;
-    const known = reusable && (db.routeCache17?.[signature] || db.games.find(g => g.route17?.signature === signature)?.route17);
-    if (known) return {...known, destination: target};
-    if (!RP17.active()) {
-      const local = venue12(game);
-      if (local && number(local.km) !== null && local.departure && cityKey12(local.departure) === cityKey12(origin)) {
-        return {totalKm: +local.km, minutes: RefProData.gameFinance(local).minutes, destination: target, provider: 'Persönliche Hallendatenbank'};
-      }
-      throw Error('Für die automatische Straßenroute melde dich bei RefPro an.');
-    }
-    const result = await RefProAuth.service('route', {origin, destination: target,
-      originCountry: RefProAddress.countryCode(originAddress.country),
-      destinationCountry: RefProAddress.countryCode(targetAddress.country)});
-    const {outbound, inbound} = result;
-    if (![outbound?.meters, outbound?.seconds, inbound?.meters, inbound?.seconds].every(value => Number.isFinite(value) && value >= 0)) {
-      throw Error('Der Dienst hat keine vollständige Hin- und Rückfahrt geliefert.');
-    }
-    const km = meters => round(meters / 1000);
-    const minutes = seconds => round(seconds / 60);
-    return {
-      ...(reusable ? {signature} : {}), destination: target, provider: result.provider || 'HeiGIT / OpenStreetMap',
-      outboundKm: km(outbound.meters), inboundKm: km(inbound.meters), totalKm: km(outbound.meters + inbound.meters),
-      outboundMinutes: minutes(outbound.seconds), inboundMinutes: minutes(inbound.seconds), minutes: minutes(outbound.seconds + inbound.seconds)
-    };
-  }
-
-  function cacheRoute(result) {
-    if (!result.signature || settings().routingReuse === false) return;
-    const cache = db.routeCache17 ??= {};
-    cache[result.signature] = result;
-    const keys = Object.keys(cache);
-    for (const key of keys.slice(0, Math.max(0, keys.length - 100))) delete cache[key];
-  }
-
-  function storeRoute(game, result) {
-    game.route17 = result;
-    game.km = result.totalKm;
-    game.travelTime = result.minutes === null ? '' : result.minutes + ' Minuten';
-    game.routeSource = result.provider;
-    game.departure = safeOrigin();
-    game.cost = number(game.cost) ?? number(db.profile.cost) ?? .30;
-    cacheRoute(result);
-  }
-
-  const routeFields = [
-    ['outboundKm', 'Hinfahrt km', '0.01'], ['inboundKm', 'Rückfahrt km', '0.01'],
-    ['outboundMinutes', 'Fahrzeit hin (Min.)', '0.01'], ['inboundMinutes', 'Fahrzeit zurück (Min.)', '0.01']
-  ];
-
-  function routePanel(game = {}) {
-    const result = game.route17 ?? {};
-    return '<details class="rp17-route"><summary>Fahrt im Detail</summary><div class="rp17-fields">' +
-      routeFields.map(([key, title, step]) => field(title, 'route_' + key, result[key], 'number', 'min="0" step="' + step + '"')).join('') +
-      '</div>' + (result.provider?.includes('OpenStreetMap') ? '<p class="muted">Straßendaten <a href="https://www.openstreetmap.org/copyright" target="_blank" rel="noopener">© OpenStreetMap-Mitwirkende</a></p>' : '') +
-      '</details><p id="rp17-route-status" class="muted" role="status"></p><button class="secondary" type="button" onclick="RP17Features.proposeRoute(this)">Straßenroute berechnen</button>';
-  }
-
-  async function proposeRoute(button) {
-    const form = button.form;
-    const previous = db.games.find(game => game.id === form.dataset.gameId);
-    const values = {...previous, ...Object.fromEntries(new FormData(form))};
-    RefProAddress.applyFields(form, values, {always: true});
-    const status = form.querySelector('#rp17-route-status');
-    if (!settings().routing && RP17.active() && !confirm('Start- und Zieladresse für diese Berechnung an HeiGIT senden?')) return;
-    button.disabled = true;
-    status.textContent = 'Straßenroute wird berechnet …';
-    try {
-      const result = await route(values);
-      if (!form.isConnected) return;
-      for (const [key] of routeFields) form.elements['route_' + key].value = result[key] ?? '';
-      form.elements.km.value = result.totalKm;
-      form.elements.travelTime.value = result.minutes == null ? '' : result.minutes + ' Minuten';
-      form.rp17Route = result;
-      status.textContent = 'Vorschlag · ' + result.totalKm + ' km · ' + (result.minutes ?? '–') + ' Min. · ' + result.provider + '.';
-      form.querySelector('.rp17-route').open = true;
-    } catch (error) { if (status.isConnected) status.textContent = error.message; }
-    finally { button.disabled = false; }
-  }
-
-  function routeFromForm(game, form, previous) {
-    const submitted = Object.fromEntries(routeFields.map(([key]) => {
-      const value = number(new FormData(form).get('route_' + key));
-      delete game['route_' + key];
-      return [key, value];
-    }));
-    const proposal = form.rp17Route;
-    const old = previous?.route17;
-    const original = proposal ?? old;
-    const sameLegs = original && routeFields.every(([key]) => (original[key] ?? null) === submitted[key]);
-    const addressChanged = proposal ? proposal.destination !== destination(game) : previous && destination(previous) !== destination(game);
-    if (addressChanged && (old || proposal)) {
-      delete game.route17;
-      game.routeSource = 'Manuell · Spielort geändert';
-      return;
-    }
-    const minutes = RefProData.gameFinance({...game, route17: undefined}).minutes;
-    if (sameLegs && number(game.km) === original.totalKm && minutes === original.minutes) {
-      storeRoute(game, original);
-      return;
-    }
-    if (!Object.values(submitted).some(value => value !== null) && !old && !proposal) return;
-    const distanceEdited = previous && number(game.km) !== number(previous.km) && !proposal;
-    const durationEdited = previous && String(game.travelTime || '') !== String(previous.travelTime || '') && !proposal;
-    if (distanceEdited && sameLegs) { submitted.outboundKm = null; submitted.inboundKm = null; }
-    if (durationEdited && sameLegs) { submitted.outboundMinutes = null; submitted.inboundMinutes = null; }
-    const {outboundKm, inboundKm, outboundMinutes, inboundMinutes} = submitted;
-    const totalKm = outboundKm !== null && inboundKm !== null ? round(outboundKm + inboundKm) : number(game.km);
-    const totalMinutes = outboundMinutes !== null && inboundMinutes !== null ? round(outboundMinutes + inboundMinutes) : minutes;
-    game.km = totalKm;
-    game.travelTime = totalMinutes === null ? '' : totalMinutes + ' Minuten';
-    game.route17 = {...submitted, destination: destination(game), totalKm, minutes: totalMinutes, provider: 'Manuell'};
-    game.routeSource = 'Manuell';
-    game.departure ||= safeOrigin();
-  }
-
-  async function fillRoutes(manual = false) {
-    if (routeCycle || !navigator.onLine || !RP17.nowActive) return;
-    const now = Date.now();
-    for (const [id, stop] of routeRetry) if (stop.until <= now) routeRetry.delete(id);
-    const list = (manual ? games() : db.games).filter(game => {
-      const target = destination(game), stop = routeRetry.get(game.id);
-      return ['future', 'done', 'unconfirmed'].includes(state12(game)) && !game.excelId &&
-        number(game.km) === null && target && !routeBusy.has(game.id) &&
-        (manual || !stop || stop.target !== target || stop.origin !== safeOrigin());
-    });
-    if (!list.length) {
-      if (manual) alert('Keine fehlenden Strecken mit bekannter Hallenadresse.');
-      return;
-    }
-    if (manual && RP17.active() && !settings().routing && !confirm('Start- und Zieladressen für die Berechnung an HeiGIT senden?')) return;
-    const limit = manual ? 8 : 3;
-    routeCycle = true;
-    let count = 0, firstError = '';
-    try {
-      for (const game of list.slice(0, limit)) {
-        routeBusy.add(game.id);
-        try {
-          const result = await route(game);
-          const live = db.games.find(row => row.id === game.id);
-          if (!live || number(live.km) !== null || destination(live) !== result.destination || state12(live) === 'excluded') continue;
-          storeRoute(live, result);
-          if (save()) count++;
-          routeRetry.delete(game.id);
-        } catch (error) {
-          firstError ||= error.message;
-          if (error.retryAfter || [401, 403, 429, 503].includes(error.status)) {
-            nextRoute = Date.now() + Math.max(error.retryAfter * 1000 || 0, 60_000);
-            break;
-          }
-          routeRetry.set(game.id, {target: destination(game), origin: safeOrigin(), until: Date.now() + msHour});
-        } finally { routeBusy.delete(game.id); }
-      }
-      if (!$('#modal').open && tab !== 'Profil' && count) render();
-      if (manual) alert(count + ' Strecken ergänzt.' + (firstError ? ' ' + firstError : '') +
-        (list.length > limit ? ' Weitere Spiele können beim nächsten Abruf ergänzt werden.' : ''));
-    } finally { routeCycle = false; }
   }
 
   function calImportMark(game) {
@@ -224,12 +39,6 @@ const RP17Features = (() => {
   function applyCalendarVenue(game, incoming) {
     if (!incoming.address17 || game.status === 'Absolviert' || game.feeLocked ||
         game.address && game.address !== game.calendar17Original?.address) return;
-    if (game.address !== incoming.address && game.route17?.provider?.includes('HeiGIT')) {
-      delete game.route17;
-      game.km = null;
-      game.travelTime = '';
-      delete game.routeSource;
-    }
     game.address = incoming.address;
     game.address17 = incoming.address17;
     game.city = incoming.address17.city || game.city;
@@ -683,12 +492,11 @@ const RP17Features = (() => {
 
   const background = () => {
     if (!RP17.active() || !navigator.onLine || $('#modal').open) return;
-    if (settings().routing && Date.now() >= nextRoute) fillRoutes();
     automaticCalendar();
     debSync();
   };
 
-  return {featuresPanel, changeSetting, routePanel, proposeRoute, routeFromForm, fillRoutes, calImportMark, applyCalendarVenue, fetchCalendarForm, background,
+  return {featuresPanel, changeSetting, calImportMark, applyCalendarVenue, fetchCalendarForm, background,
     manualDeb, feeLookup, gamesPanel, officialCard, archivedReceipts, expenses, pickSeason, pickView, refreshResult};
 })();
 
@@ -697,7 +505,7 @@ render = () => {
   render17Base();
   if (!RP17.nowActive || !$('#nav').children.length) return;
   RP17Reports.preferences();
-  if (tab === 'Profil') $('#main').insertAdjacentHTML('beforeend', RP17Features.featuresPanel());
+  if (tab === 'Profil') $('#main').insertAdjacentHTML('beforeend', RP17Trips.profilePanel() + RP17Features.featuresPanel());
   if (tab === 'Spiele') $('#main').insertAdjacentHTML('beforeend', RP17Features.gamesPanel());
   if (tab === 'Statistik') $('#main h1')?.insertAdjacentHTML('afterend', RP17Reports.financePanel());
   if (tab === 'Finanzen') {

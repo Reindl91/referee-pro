@@ -1,7 +1,10 @@
 const test = require('node:test');
 const assert = require('node:assert/strict');
 require('../assets/data17.js');
+require('../assets/address17.js');
+require('../assets/trips17.js');
 const {equal, merge, cleanDb, easyRefLink, taxIdentifier, summarize, gameFinance, seasonFor} = globalThis.RefProData;
+const {homeKey, identify, historicalRoutes, knownRoute, mapsUrl} = globalThis.RP17Trips;
 const state = (games = [], files = {}) => ({db: {profile: {}, rates: {}, games, receipts: [], coaches: [], rules: []}, files});
 
 test('migrates the 0.16.1 data structure without syncing API secrets', () => {
@@ -97,7 +100,6 @@ test('keeps unknown metrics distinct from zero and parses legacy driving times',
 });
 
 test('structured addresses preserve the legacy profile and resolve only unambiguous venues', () => {
-  require('../assets/address17.js');
   const {parse, fromProfile, importedVenue, matchVenue} = globalThis.RefProAddress;
   assert.deepEqual(fromProfile({street: 'Musterstraße 4a', city: '01067 Dresden'}), {
     street: 'Musterstraße', houseNumber: '4a', postalCode: '01067', city: 'Dresden', country: 'Deutschland'
@@ -113,4 +115,64 @@ test('structured addresses preserve the legacy profile and resolve only unambigu
   assert.equal(matchVenue({venue: 'Musterstadt'}, ambiguous), null);
   assert.equal(matchVenue({venue: 'Nordeis'}, ambiguous).address.street, 'Nordweg');
   assert.equal(matchVenue({venue: 'Musterstadt', address: 'Eigenweg 4, 12345 Musterstadt'}, ambiguous), null);
+});
+
+test('personal routes reuse a unique arena and keep historical round-trip kilometres intact', () => {
+  const venues = [{name: 'Eishalle Teststadt', city: 'Teststadt', address: 'Hallenweg 5, 12345 Teststadt',
+    aliases: ['Testarena']}];
+  const old = {date: '2025-11-12', status: 'Absolviert', venue: 'Testarena', km: 52.75, travelTime: '1:10'};
+  const db = state([old,
+    {...old, km: 85, date: '2026-01-03', trip17Variant: true},
+    {...old, km: 22, date: '2026-01-04', routeGroup: '2026-01-04'},
+    {...old, km: 95, date: '2026-01-05', status: 'Abgesagt'}]).db;
+  db.profile = {street: 'Zuhauseweg 1', city: '54321 Wohnort'};
+  const target = {venue: 'Eishalle Teststadt', address: 'Hallenweg 5, 12345 Teststadt, Deutschland'};
+  const arena = identify(target, venues);
+  const completed = game => game.status === 'Absolviert';
+  const history = () => historicalRoutes(db, venues, completed);
+  assert.equal(identify(old, venues).id, arena.id);
+  const suggestion = knownRoute(db, arena, history());
+  assert.equal(suggestion.totalKm, 52.75);
+  assert.equal(suggestion.outboundKm, null);
+  assert.equal(suggestion.inboundKm, null);
+  assert.equal(suggestion.minutes, 70);
+  assert.equal(suggestion.review, false);
+
+  const map = new URL(mapsUrl(db.profile, target, venues));
+  assert.equal(map.origin, 'https://www.google.com');
+  assert.equal(map.searchParams.get('origin'), 'Zuhauseweg 1, 54321 Wohnort, Deutschland');
+  assert.equal(map.searchParams.get('destination'), 'Hallenweg 5, 12345 Teststadt, Deutschland');
+  assert.equal(mapsUrl({}, target, venues), '');
+
+  db.tripHistoryOrigin17 = homeKey(db.profile);
+  db.profile.street = 'Zuhauseweg 2';
+  assert.equal(knownRoute(db, arena, history()).review, true);
+  const {review, fromHistory, ...personal} = suggestion;
+  db.personalRoutes17 = [{...personal, originKey: homeKey(db.profile)}];
+  assert.equal(knownRoute(db, arena, history()).review, false);
+  db.personalRoutes17 = [{id: arena.id, ignored: true}];
+  assert.equal(knownRoute(db, arena, history()), null);
+  assert.equal(db.games[0].km, 52.75);
+});
+
+test('private snapshots merge different routes and keep competing trip values together', () => {
+  const route = id => ({id, name: id, address: {}, originKey: 'home', totalKm: 30, minutes: null,
+    outboundKm: 10, inboundKm: 20, outboundMinutes: null, inboundMinutes: null});
+  const base = state().db;
+  base.personalRoutes17 = [route('old')];
+  base.ui17 = {routing: true, routingReuse: false, autoCalendar: true};
+  base.routeCache17 = {old: {totalKm: 30}};
+  base.games = [{id: 'legacy', km: 30, route17: {outboundKm: 10, inboundKm: 20}}];
+  const clean = cleanDb(base);
+  assert.deepEqual(clean.ui17, {autoCalendar: true});
+  assert.equal(clean.routeCache17, undefined);
+  assert.deepEqual(clean.games, base.games);
+  const local = {...clean, personalRoutes17: [...clean.personalRoutes17, route('a')]};
+  const remote = {...clean, personalRoutes17: [...clean.personalRoutes17, route('b')]};
+  const merged = merge({db: clean}, {db: local}, {db: remote});
+  assert.deepEqual(merged.conflicts, []);
+  assert.deepEqual(merged.value.db.personalRoutes17.map(row => row.id).sort(), ['a', 'b', 'old']);
+  const conflict = merge({db: clean}, {db: {...clean, personalRoutes17: [{...route('old'), minutes: 32}]}},
+    {db: {...clean, personalRoutes17: [{...route('old'), originKey: 'new home'}]}});
+  assert.deepEqual(conflict.conflicts.map(row => row.path), [['db', 'personalRoutes17', 'old']]);
 });

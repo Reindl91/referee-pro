@@ -156,7 +156,7 @@ test('mobile and desktop app migrate, synchronize, resolve conflicts and export 
   const executablePath = process.env.REFPRO_CHROMIUM || (existsSync('/usr/bin/chromium') ? '/usr/bin/chromium' : undefined);
   const browser = await chromium.launch({executablePath, headless: true, args: ['--no-sandbox']});
   const fixture = mocks(), errors = [];
-  let debReads = 0, addressReads = 0;
+  let debReads = 0, retiredRequests = 0;
   const contexts = [];
   async function device(viewport) {
     const context = await browser.newContext({...viewport, acceptDownloads: true});
@@ -164,18 +164,13 @@ test('mobile and desktop app migrate, synchronize, resolve conflicts and export 
     await context.route('https://ricpnsfulcepzcseylnm.supabase.co/**', fixture.intercept);
     await context.route('**/api/refpro/**', route => {
       const endpoint = new URL(route.request().url()).pathname;
-      if (endpoint.endsWith('/address')) {
-        addressReads++;
-        return route.fulfill({json: {suggestions: [{
-          label: 'Hallengasse 12, 14532 Kleinmachnow', street: 'Hallengasse', houseNumber: '12',
-          postalCode: '14532', city: 'Kleinmachnow', country: 'DEU'
-        }]}});
+      if (endpoint.endsWith('/address') || endpoint.endsWith('/route')) {
+        retiredRequests++;
+        return route.abort();
       }
-      if (endpoint.endsWith('/route')) return route.fulfill({json: {outbound: {meters: 42500, seconds: 2400},
-        inbound: {meters: 45500, seconds: 2520}, provider: 'HeiGIT / OpenStreetMap'}});
-      if (endpoint.endsWith('/health')) return route.fulfill({json: {routing: true, deb: true, quotas: {route: {used: 1, limit: 150}},
-        routingMetrics: {geocoding: {requests: 2, providerQuota: {limit: 100, remaining: 97, observedAt: Date.now()}},
-          directions: {requests: 1, providerQuota: null}},
+      if (endpoint.endsWith('/health')) return route.fulfill({json: {deb: true, quotas: {
+        calendar: {used: 1, limit: 250}, deb: {used: 1, limit: 30}
+      },
         browserRun: {state: 'exhausted', usedSeconds: 612, limitSeconds: 600, activeSessions: 0, maximumSessions: 3}
       }});
       if (endpoint.endsWith('/deb/feed')) { debReads++; return route.fulfill({json: {success: true, logos: false, games: [{
@@ -206,7 +201,7 @@ test('mobile and desktop app migrate, synchronize, resolve conflicts and export 
         profile: {name: 'Fiktive Testperson', street: 'Teststraße 1', city: '12345 Musterstadt', season: '2026/27',
           routeKey: 'fiktiver-alter-schluessel', cost: 0.30},
         rates: {}, coaches: [], rules: [], games: [{id: 'legacy-game', season: '2026/27', date: '2026-09-10', time: '19:30', fee: 100,
-          status: 'Absolviert', feeConfirmed: true, home: 'Testheim', away: 'Testgast', league: 'DEB U17', km: 50, hours: 2}],
+          status: 'Absolviert', venue: 'Eisstadion Bad Tölz', feeConfirmed: true, home: 'Testheim', away: 'Testgast', league: 'DEB U17', km: 50, hours: 2}],
         receipts: [{id: 'old-receipt', number: 'ALT-01', net: 111, g: {id: 'legacy-game', home: 'Testheim', away: 'Testgast', date: '2026-09-10', fee: 100}, p: {name: 'Fiktiv'}}]
       }));
     });
@@ -240,6 +235,12 @@ test('mobile and desktop app migrate, synchronize, resolve conflicts and export 
     await page.getByRole('button', {name: 'Auswahl importieren'}).click();
     await page.waitForFunction(() => db.games.some(game => game.calendarUid === 'fixture-ics@example.invalid' &&
       game.address17?.postalCode === '83646' && game.address17?.houseNumber === '2'));
+    await page.getByRole('button', {name: 'Einteilung', exact: true}).click();
+    await page.locator('#glist .card').filter({hasText: 'Kalender Heim'}).getByRole('button', {name: 'Bearbeiten'}).click();
+    assert.equal(await page.getByLabel('Hin- und Rückfahrt km', {exact: true}).inputValue(), '50');
+    assert.equal(await page.getByLabel('Hinfahrt (km)', {exact: true}).inputValue(), '');
+    await visible(page.getByText('Vorschlag übernommen · 50 km · aus einem früheren Spiel.'));
+    await page.getByRole('button', {name: 'Abbrechen', exact: true}).click();
 
     await nav(page, 'Profil');
     const profile = page.locator('#rp17-profile-form');
@@ -374,37 +375,102 @@ test('mobile and desktop app migrate, synchronize, resolve conflicts and export 
 
     await nav(page, 'Spiele');
     await page.getByRole('button', {name: '+ Neu'}).click();
-    await page.getByLabel('Heimmannschaft').fill('Route Heim');
-    await page.getByLabel('Gastmannschaft').fill('Route Gast');
-    await page.getByLabel('Straße', {exact: true}).fill('Hallengasse');
-    await page.getByLabel('Hausnummer', {exact: true}).fill('1');
-    await page.getByLabel('PLZ', {exact: true}).fill('14532');
+    const tripModal = page.getByRole('dialog');
+    await tripModal.getByLabel('Heimmannschaft').fill('Route Heim');
+    await tripModal.getByLabel('Gastmannschaft').fill('Route Gast');
+    await tripModal.getByLabel('Eishalle', {exact: true}).fill('Test-Eishalle');
+    await tripModal.getByLabel('Straße', {exact: true}).fill('Hallengasse');
+    await tripModal.getByLabel('Hausnummer', {exact: true}).fill('12');
+    await tripModal.getByLabel('PLZ', {exact: true}).fill('14532');
     await page.getByRole('button', {name: 'Kleinmachnow', exact: true}).click();
-    assert.equal(await page.getByLabel('Ort', {exact: true}).inputValue(), 'Kleinmachnow');
-    assert.equal(addressReads, 0);
-    await page.getByLabel('Während der Eingabe Vorschläge von HeiGIT abrufen').check();
-    await page.getByLabel('Hausnummer', {exact: true}).fill('12');
-    await page.getByRole('button', {name: 'Hallengasse 12, 14532 Kleinmachnow', exact: true}).click();
-    assert.equal(addressReads, 1);
-    await page.getByRole('button', {name: 'Straßenroute berechnen'}).click();
-    await page.waitForFunction(() => document.querySelector('#rp17-route-status')?.textContent.includes('88 km'));
-    assert.equal(await page.getByLabel('Hinfahrt km', {exact: true}).inputValue(), '42.5');
-    await page.getByRole('dialog').getByRole('button', {name: 'Speichern', exact: true}).click();
+    assert.equal(await tripModal.getByLabel('Ort', {exact: true}).inputValue(), 'Kleinmachnow');
+    await tripModal.getByLabel('Hinfahrt (km)', {exact: true}).fill('42.5');
+    await tripModal.getByLabel('Rückfahrt (km)', {exact: true}).fill('45.5');
+    await tripModal.getByLabel('Fahrzeit hin (Min.)', {exact: true}).fill('40');
+    await tripModal.getByLabel('Fahrzeit zurück (Min.)', {exact: true}).fill('42');
+    assert.equal(await tripModal.getByLabel('Hin- und Rückfahrt km', {exact: true}).inputValue(), '88');
+    assert.equal(await tripModal.getByLabel('Geplante Fahrzeit (optional)', {exact: true}).inputValue(), '82 Minuten');
+    assert.ok(await tripModal.getByLabel('Als persönliche Standardstrecke speichern').isChecked());
+    await tripModal.getByRole('button', {name: 'Speichern', exact: true}).click();
     assert.equal(await page.evaluate(() => db.games.find(game => game.home === 'Route Heim').route17.inboundKm), 45.5);
 
     await nav(page, 'Profil');
-    await page.getByLabel('Fehlende Fahrtstrecken automatisch ergänzen').check();
+    await page.getByRole('button', {name: 'Jetzt abgleichen'}).click();
+    await waitSynced(page);
+    const trips = () => fixture.snapshots.get(ids.a).snapshot.db.personalRoutes17;
+    assert.equal(trips()[0].totalKm, 88);
+    assert.equal(trips()[0].minutes, 82);
+    assert.equal(await page.evaluate(() => RefProData.gameFinance(db.games.find(g => g.home === 'Route Heim')).travel), 26.4);
+    await nav(pc.page, 'Profil');
+    await pc.page.getByRole('button', {name: 'Jetzt abgleichen'}).click();
+    await waitSynced(pc.page);
+    await visible(pc.page.locator('#rp17-personal-routes').getByRole('heading', {name: 'Test-Eishalle'}));
+
+    await nav(pc.page, 'Spiele');
+    await pc.page.getByRole('button', {name: '+ Neu'}).click();
+    const pcTrip = pc.page.getByRole('dialog');
+    await pcTrip.getByLabel('Heimmannschaft').fill('Abweichung Heim');
+    await pcTrip.getByLabel('Eishalle', {exact: true}).fill('Test-Eishalle');
+    await pcTrip.getByLabel('Straße', {exact: true}).fill('Hallengasse');
+    await pcTrip.getByLabel('Hausnummer', {exact: true}).fill('12');
+    await pcTrip.getByLabel('PLZ', {exact: true}).fill('14532');
+    await pcTrip.getByLabel('Ort', {exact: true}).fill('Kleinmachnow');
+    assert.equal(await pcTrip.getByLabel('Rückfahrt (km)', {exact: true}).inputValue(), '45.5');
+    await pc.page.evaluate(() => { window.open = url => { window.openedMap = url; }; });
+    await pcTrip.getByRole('button', {name: 'Route in Google Maps öffnen'}).click();
+    const map = new URL(await pc.page.evaluate(() => window.openedMap));
+    assert.equal(map.origin, 'https://www.google.com');
+    assert.match(map.searchParams.get('destination'), /Hallengasse 12/);
+    assert.equal(await pcTrip.getByLabel('Als persönliche Standardstrecke speichern').isChecked(), false);
+    await pcTrip.getByLabel('Hin- und Rückfahrt km', {exact: true}).fill('99');
+    await pcTrip.getByRole('button', {name: 'Speichern', exact: true}).click();
+    assert.equal(await pc.page.evaluate(() => db.games.find(g => g.home === 'Abweichung Heim').km), 99);
+    assert.equal(await pc.page.evaluate(() => db.personalRoutes17[0].totalKm), 88);
+
+    await pc.page.getByRole('button', {name: '+ Neu'}).click();
+    await pcTrip.getByLabel('Heimmannschaft').fill('Ohne Strecke Heim');
+    await pcTrip.getByLabel('Eishalle', {exact: true}).fill('SAP Garden');
+    await pcTrip.getByRole('button', {name: /SAP Garden.*80809 München/}).click();
+    assert.equal(await pcTrip.getByLabel('Hausnummer', {exact: true}).inputValue(), '4');
+    await pcTrip.getByRole('button', {name: 'Speichern', exact: true}).click();
+
+    await nav(pc.page, 'Profil');
+    const profileEditor = pc.page.locator('#rp17-profile-form');
+    await profileEditor.getByLabel('Hausnummer', {exact: true}).fill('47');
+    await profileEditor.getByRole('button', {name: 'Speichern', exact: true}).click();
+    const savedRoute = pc.page.locator('#rp17-personal-routes article').filter({hasText: 'Test-Eishalle'});
+    await visible(savedRoute.getByText('Überprüfen · Heimatadresse geändert'));
+    await pc.page.getByRole('button', {name: 'Jetzt abgleichen'}).click();
+    await waitSynced(pc.page);
+    await page.getByRole('button', {name: 'Jetzt abgleichen'}).click();
+    await waitSynced(page);
+    await visible(page.locator('#rp17-personal-routes article').filter({hasText: 'Test-Eishalle'}).getByText('Überprüfen · Heimatadresse geändert'));
+    assert.equal(await page.evaluate(() => db.games.find(g => g.home === 'Route Heim').km), 88);
+    assert.equal(await page.evaluate(() => db.games.find(g => g.id === 'legacy-game').km), 50);
     await nav(page, 'Spiele');
     await page.getByRole('button', {name: '+ Neu'}).click();
-    await page.getByLabel('Heimmannschaft').fill('Auto Heim');
-    await page.getByLabel('Gastmannschaft').fill('Auto Gast');
-    await page.getByLabel('Eishalle', {exact: true}).fill('SAP Garden');
-    await page.getByRole('button', {name: /SAP Garden.*80809 München/}).click();
-    assert.equal(await page.getByLabel('Hausnummer', {exact: true}).inputValue(), '4');
-    await page.getByRole('dialog').getByRole('button', {name: 'Speichern', exact: true}).click();
-    await page.waitForFunction(() => db.games.find(game => game.home === 'Auto Heim')?.route17?.totalKm === 88);
-
+    await tripModal.getByLabel('Eishalle', {exact: true}).fill('Test-Eishalle');
+    await tripModal.getByLabel('Straße', {exact: true}).fill('Hallengasse');
+    await tripModal.getByLabel('Hausnummer', {exact: true}).fill('12');
+    await tripModal.getByLabel('PLZ', {exact: true}).fill('14532');
+    await tripModal.getByLabel('Ort', {exact: true}).fill('Kleinmachnow');
+    await visible(tripModal.getByText('Die gespeicherte Strecke gehört zu einer früheren Heimatadresse.', {exact: false}));
+    assert.equal(await tripModal.getByLabel('Hin- und Rückfahrt km', {exact: true}).inputValue(), '');
+    await tripModal.getByRole('button', {name: 'Abbrechen', exact: true}).click();
     await nav(page, 'Profil');
+
+    await savedRoute.getByRole('button', {name: 'Strecke überprüfen'}).click();
+    await pcTrip.getByLabel('Rückfahrt (km)', {exact: true}).fill('46.5');
+    await pcTrip.getByRole('button', {name: 'Strecke speichern'}).click();
+    await visible(savedRoute.getByText('89 km · 82 Minuten'));
+    assert.equal(await savedRoute.getByText('Überprüfen · Heimatadresse geändert').count(), 0);
+    await savedRoute.getByRole('button', {name: 'Strecke entfernen'}).click();
+    assert.equal(await savedRoute.count(), 0);
+    assert.equal(await pc.page.evaluate(() => db.games.find(g => g.home === 'Route Heim').km), 88);
+    await pc.page.getByRole('button', {name: 'Jetzt abgleichen'}).click();
+    await waitSynced(pc.page);
+    assert.equal(retiredRequests, 0);
+
     await page.getByRole('button', {name: 'Abmelden', exact: true}).click();
     await page.waitForFunction(() => !localStorage.getItem('refpro-auth-v17') && !!document.querySelector('.rp17-login-call'));
     await login(page, url, 'b');
@@ -412,6 +478,7 @@ test('mobile and desktop app migrate, synchronize, resolve conflicts and export 
     await nav(page, 'Profil');
     await waitSynced(page);
     assert.equal(await page.evaluate(() => db.games.length), 0);
+    assert.equal(await page.evaluate(() => db.personalRoutes17?.length ?? 0), 0);
     assert.equal(await page.evaluate(async () => (await allFiles15()).length), 0);
     await page.goto(url + '/admin/');
     await visible(page.getByText('Für diesen Bereich brauchst du ein aktives Administratorkonto.'));
@@ -447,10 +514,8 @@ test('mobile and desktop app migrate, synchronize, resolve conflicts and export 
     await visible(admin.page.getByText('Inhalte veröffentlicht.', {exact: false}));
     await admin.page.getByRole('button', {name: 'Systemstatus'}).click();
     await visible(admin.page.getByText('Privater Speicher', {exact: true}));
-    await visible(admin.page.getByText('Routingabrufe (RefPro, pro UTC-Tag)', {exact: true}));
-    await visible(admin.page.getByText('HeiGIT-Adresssuche · Anfragen von RefPro (UTC-Tag)', {exact: true}));
-    await visible(admin.page.getByText('3 / 100 · 97 frei', {exact: false}));
-    await visible(admin.page.getByText('Keine aktuellen Anbieterdaten', {exact: true}));
+    await visible(admin.page.getByText('Kalenderabrufe (RefPro, pro UTC-Tag)', {exact: true}));
+    assert.equal(await admin.page.getByText(/Routingabrufe|HeiGIT|Adressvorschläge/).count(), 0);
     await visible(admin.page.getByText('Browser Run · Heute (UTC)', {exact: true}));
     await visible(admin.page.getByText('10:12 Min. / 10:00 Min.', {exact: true}));
 

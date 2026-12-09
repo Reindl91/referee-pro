@@ -140,15 +140,20 @@ const RP17 = (() => {
     delete values.licenseNumber;
     if (tax.value !== undefined) values.taxId = tax.value;
     const oldProfile = db.profile, oldSettings = db.ui17, oldCalendar = calendarLink(), oldSeason = season;
+    const oldHistoryOrigin = db.tripHistoryOrigin17;
     try {
       if (calendar.value !== undefined) saveCalendar(calendar.value);
       db.profile = {...oldProfile, ...values};
+      const oldHome = RP17Trips.homeKey(oldProfile);
+      if (oldHome !== RP17Trips.homeKey(db.profile)) db.tripHistoryOrigin17 ??= oldHome;
       season = db.profile.season;
       db.ui17 = {...oldSettings, viewSeason: season};
       if (!save()) throw Error();
     } catch {
       db.profile = oldProfile;
       db.ui17 = oldSettings;
+      if (oldHistoryOrigin === undefined) delete db.tripHistoryOrigin17;
+      else db.tripHistoryOrigin17 = oldHistoryOrigin;
       season = oldSeason;
       if (calendar.value !== undefined) {
         try { saveCalendar(oldCalendar); } catch { /* The browser may have blocked local storage. */ }
@@ -445,7 +450,7 @@ const RP17 = (() => {
     if (!conflict) return;
     const names = {db: 'Daten', files: 'Datei', profile: 'Profil', games: 'Spiele', expenses: 'Ausgaben',
       receipts: 'Abrechnungen', coaches: 'Coaching', rules: 'Regelwerke', fee: 'Honorar', km: 'Kilometer',
-      status: 'Status', calendar17: 'EasyRef-Kalender', notes: 'Notizen'};
+      status: 'Status', calendar17: 'EasyRef-Kalender', notes: 'Notizen', personalRoutes17: 'Persönliche Strecken'};
     const summarize = (value, hidden) => {
       if (value === undefined) return 'Gelöscht';
       if (hidden) return 'Geändert';

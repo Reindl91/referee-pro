@@ -1,19 +1,12 @@
 import {browserDecision, browserLease, nextUtcDay, quotaError, readBrowserQuota} from './browser-quota.mjs';
 
 const limits = {
-  address: {config: 'ADDRESS_DAILY_LIMIT', max: 150, perUser: 25},
-  route: {config: 'ROUTING_DAILY_LIMIT', max: 150, perUser: 15},
   deb: {config: 'DEB_DAILY_LIMIT', max: 30, perUser: 12},
   calendar: {config: 'CALENDAR_DAILY_LIMIT', max: 250, perUser: 12}
 };
 const ttlSeconds = {competitions: 86400, divisions: 86400, schedule: 3600, results: 2700, feed: 3600};
 const debHost = 'deb-online.live';
 const legacyHost = 'referee-pro-deb.reindlflorian2.workers.dev';
-const heigit = 'https://api.heigit.org';
-const heigitEndpoints = {
-  geocoding: '/pelias/v1/search',
-  directions: '/openrouteservice/v2/directions/driving-car/json'
-};
 const pendingDeb = new Map();
 
 class ServiceError extends Error {
@@ -154,15 +147,13 @@ const retryAfter = header => {
   return delay > 0 ? Math.min(delay, 86400) : 0;
 };
 
-async function upstreamJson(url, options, provider, {browserBacked = false, observe} = {}) {
+async function upstreamJson(url, options, provider, {browserBacked = false} = {}) {
   // Workers flags redirect:error separately. Keep redirects manual so credentials stay on the original host.
   let upstream;
   try { upstream = await fetch(url, {redirect: 'manual', signal: AbortSignal.timeout(16_000), ...options}); }
   catch {
-    observe?.();
     throw new ServiceError(502, provider + ' ist derzeit nicht erreichbar.', 300);
   }
-  observe?.(upstream.headers);
   if (!upstream.ok) {
     if (browserBacked && [429, 500, 502, 503].includes(upstream.status)) {
       const details = await boundedBody(upstream.body, 16_384).then(bytes => new TextDecoder().decode(bytes)).catch(() => '');
@@ -176,142 +167,6 @@ async function upstreamJson(url, options, provider, {browserBacked = false, obse
   }
   try { return JSON.parse(new TextDecoder().decode(await boundedBody(upstream.body, 2_000_000))); }
   catch { throw new ServiceError(502, provider + ' hat keine gültigen Daten geliefert.', 300); }
-}
-function providerObservation(headers) {
-  const integer = key => {
-    const value = headers?.get(key);
-    return /^\d+$/.test(value ?? '') && Number.isSafeInteger(Number(value)) ? Number(value) : null;
-  };
-  const limit = integer('X-RateLimit-Limit'), remaining = integer('X-RateLimit-Remaining');
-  if (limit === null || limit <= 0 || remaining === null || remaining > limit) return null;
-  const reset = integer('X-RateLimit-Reset');
-  const observedAt = Date.now();
-  // Only interpret reset values that clearly represent Unix seconds.
-  const resetAt = reset && reset >= 1_000_000_000 && reset <= 4_000_000_000 ? reset * 1000 : null;
-  return {limit, remaining, observedAt, resetAt};
-}
-
-async function geocode(address, token, observe, country) {
-  const url = new URL(heigitEndpoints.geocoding, heigit);
-  url.search = new URLSearchParams({text: address, size: '4'});
-  if (country) url.searchParams.set('boundary.country', country);
-  const data = await upstreamJson(url, {headers: {Authorization: token}}, 'HeiGIT-Adresssuche', {observe});
-  const postcode = address.match(/\b(\d{4,5})\s+\p{L}/u)?.[1];
-  const house = address.match(/\b(\d{1,4}[a-z]?)(?:\s*[,·]\s*|\s+)(?=\d{4,5}\s+\p{L})/iu)?.[1];
-  const matches = (Array.isArray(data?.features) ? data.features : []).filter(feature => {
-    const properties = feature.properties || {};
-    const coordinates = feature.geometry?.coordinates;
-    return Array.isArray(coordinates) && coordinates.length === 2 && coordinates.every(Number.isFinite) && Math.abs(coordinates[0]) <= 180 && Math.abs(coordinates[1]) <= 90 &&
-      (!postcode || properties.postalcode === postcode) &&
-      (!house || String(properties.housenumber || '').toLowerCase() === house.toLowerCase()) &&
-      (postcode || Number(properties.confidence) >= 0.8);
-  });
-  const point = matches[0]?.geometry.coordinates;
-  requireValue(point, 422, 'Start oder Ziel ist nicht eindeutig. Bitte ergänze Straße, Hausnummer und Postleitzahl.');
-  const next = matches[1];
-  if (next && Number(next.properties?.confidence) >= Number(matches[0].properties?.confidence) - 0.03 &&
-      Math.hypot(point[0] - next.geometry.coordinates[0], point[1] - next.geometry.coordinates[1]) > 0.005) {
-    throw new ServiceError(422, 'Mehrere Adressen passen. Bitte präzisiere Straße, Hausnummer und Ort.');
-  }
-  return point;
-}
-const validCountry = country => typeof country === 'string' && /^(?:[A-Z]{2,3})?$/.test(country);
-
-async function directions(coordinates, token, observe) {
-  const url = heigit + heigitEndpoints.directions;
-  const body = JSON.stringify({coordinates, instructions: false, geometry: false, units: 'm'});
-  for (let attempt = 1; attempt <= 2; attempt++) {
-    let upstream;
-    try {
-      upstream = await fetch(url, {method: 'POST', redirect: 'manual', signal: AbortSignal.timeout(8500),
-        headers: {Authorization: token, 'Content-Type': 'application/json', Accept: 'application/json'}, body});
-    } catch {}
-    observe(upstream?.headers);
-    if (upstream?.ok) {
-      try { return JSON.parse(new TextDecoder().decode(await boundedBody(upstream.body, 2_000_000))); }
-      catch { throw new ServiceError(502, 'HeiGIT hat keine gültigen Routendaten geliefert.', 0, 'HEIGIT_ROUTING_RESPONSE'); }
-    }
-
-    const status = upstream?.status;
-    const wait = retryAfter(upstream?.headers.get('Retry-After'));
-    // ORS can include a numeric error code. Do not retain raw bodies, addresses, tokens or coordinates.
-    const providerCode = await boundedBody(upstream?.body, 8192)
-      .then(bytes => JSON.parse(new TextDecoder().decode(bytes))?.error?.code).catch(() => undefined);
-    console.warn('refpro.heigit.directions', {
-      attempt, status, providerCode: Number.isSafeInteger(providerCode) ? providerCode : undefined, retryAfter: wait || undefined
-    });
-    if ([401, 403].includes(status)) {
-      throw new ServiceError(503, 'HeiGIT hat den Routingzugang abgewiesen. Bitte prüfe die serverseitige Freigabe.', 0, 'HEIGIT_ROUTING_ACCESS');
-    }
-    if (status === 429) throw new ServiceError(429, 'HeiGIT begrenzt gerade neue Routenabrufe.', wait || 60, 'HEIGIT_ROUTING_LIMIT');
-    if (providerCode === 2009 || providerCode === 2010) {
-      throw new ServiceError(422, 'HeiGIT hat für diese Adressen keine befahrbare Verbindung gefunden.', 0, 'HEIGIT_NO_ROUTE');
-    }
-    if (!status || [502, 503, 504].includes(status)) {
-      if (attempt === 1 && wait <= 2) {
-        await new Promise(resolve => setTimeout(resolve, wait ? wait * 1000 : 500));
-        continue;
-      }
-      throw new ServiceError(503, 'HeiGIT kann vorübergehend keine Route berechnen. Kilometer und Fahrtzeit kannst du weiterhin manuell eintragen.',
-        wait || 60, 'HEIGIT_ROUTING_UNAVAILABLE');
-    }
-    throw new ServiceError(502, 'HeiGIT hat die Routenanfrage abgewiesen (HTTP ' + status + ').', 0, 'HEIGIT_ROUTING_UPSTREAM');
-  }
-}
-
-async function addressSuggestions(request, env, user) {
-  requireValue(env.HEIGIT_API_KEY, 503, 'Online-Adressvorschläge sind noch nicht eingerichtet.');
-  const {text, country = 'DE'} = (await jsonBody(request)) || {};
-  requireValue(typeof text === 'string' && text.trim().length >= 5 && text.length <= 180 &&
-    !/[\u0000-\u001f]/.test(text) && validCountry(country), 400, 'Die Suchadresse ist ungültig.');
-  await reserve(env, 'address', user);
-  const url = new URL('/pelias/v1/autocomplete', heigit);
-  url.search = new URLSearchParams({text, size: '5', layers: 'address,street'});
-  if (country) url.searchParams.set('boundary.country', country);
-  const data = await upstreamJson(url, {headers: {Authorization: env.HEIGIT_API_KEY},
-    signal: AbortSignal.timeout(6000)}, 'HeiGIT-Adressvorschläge');
-  const suggestions = (Array.isArray(data?.features) ? data.features : []).slice(0, 5).flatMap(feature => {
-    const p = feature?.properties;
-    const street = p?.street || (p?.layer === 'street' ? p.name : null);
-    if (typeof street !== 'string' || typeof p.label !== 'string') return [];
-    return [{label: p.label, street, houseNumber: p.housenumber, postalCode: p.postalcode,
-      city: p.locality || p.localadmin, country: p.country_a || country}];
-  });
-  return response({suggestions});
-}
-async function route(request, env, user, context) {
-  requireValue(env.HEIGIT_API_KEY, 503, 'Die automatische Fahrtberechnung ist noch nicht eingerichtet.');
-  const {origin, destination, originCountry = 'DE', destinationCountry = 'DE'} = (await jsonBody(request)) || {};
-  requireValue([originCountry, destinationCountry].every(validCountry), 400, 'Ungültiges Land für die Route.');
-  requireValue([origin, destination].every(value => typeof value === 'string' && value.trim().length >= 5 &&
-    value.length <= 280 && !/[\u0000-\u001f]/.test(value)), 400, 'Bitte gib vollständige Start- und Zieladressen ein.');
-  await reserve(env, 'route', user);
-  const metrics = {};
-  const observe = name => headers => {
-    const reading = metrics[name] ??= {requests: 0};
-    reading.requests++;
-    const quota = providerObservation(headers);
-    if (quota) reading.quota = quota;
-  };
-  const geocoding = observe('geocoding');
-  try {
-    // Let both lookups settle so the final usage report includes a concurrent failed or slow lookup.
-    const lookups = await Promise.allSettled([geocode(origin, env.HEIGIT_API_KEY, geocoding, originCountry),
-      geocode(destination, env.HEIGIT_API_KEY, geocoding, destinationCountry)]);
-    const failure = lookups.find(lookup => lookup.status === 'rejected');
-    if (failure) throw failure.reason;
-    const [start, end] = lookups.map(lookup => lookup.value);
-    const data = await directions([start, end, start], env.HEIGIT_API_KEY, observe('directions'));
-    const segments = data.routes?.[0]?.segments;
-    requireValue(segments?.length === 2 && segments.every(segment => Number.isFinite(segment.distance) &&
-      Number.isFinite(segment.duration) && segment.distance >= 0 && segment.duration >= 0), 422, 'Für diese Adressen wurde keine Straßenroute gefunden.');
-    const [outbound, inbound] = segments.map(segment => ({meters: Math.round(segment.distance), seconds: Math.round(segment.duration)}));
-    return response({outbound, inbound, provider: 'HeiGIT / OpenStreetMap'});
-  } finally {
-    context.waitUntil(budget(env, 'routing-metrics', metrics).catch(() => {
-      console.warn('refpro.routing', {code: 'ROUTING_METRICS_UNAVAILABLE'});
-    }));
-  }
 }
 async function calendar(request, env, user) {
   const body = await jsonBody(request);
@@ -453,32 +308,16 @@ export class Budget {
     const action = new URL(request.url).pathname;
     const body = await request.json();
     if (action === '/status') {
-      const counts = await this.storage.get([...Object.keys(limits).map(name => 'total:' + name), 'browser', 'routing-metrics']);
+      const counts = await this.storage.get([...Object.keys(limits).map(name => 'total:' + name), 'browser']);
       const usage = await readBrowserQuota(this.env.BROWSER);
       const decision = browserDecision(usage, counts.get('browser'));
       return response({
         ...Object.fromEntries(Object.keys(limits).map(name => [name, counts.get('total:' + name) ?? 0])),
-        routingMetrics: counts.get('routing-metrics') ?? {},
         browserRun: {
           ...usage, state: decision.ok ? 'available' : decision.reason,
           retryAt: decision.ok ? null : decision.retryAt
         }
       });
-    }
-    if (action === '/routing-metrics') {
-      await this.storage.transaction(async tx => {
-        const stored = await tx.get('routing-metrics') ?? {};
-        for (const name of Object.keys(heigitEndpoints)) {
-          const reading = body[name];
-          if (!Number.isInteger(reading?.requests) || reading.requests < 1 || reading.requests > 2) continue;
-          const previous = stored[name] ?? {requests: 0};
-          const quota = reading.quota;
-          stored[name] = {...previous, requests: previous.requests + reading.requests};
-          if (quota && (!previous.quota || quota.observedAt >= previous.quota.observedAt)) stored[name].quota = quota;
-        }
-        await tx.put('routing-metrics', stored);
-      });
-      return response({ok: true});
     }
     if (action === '/browser-start') {
       const decision = await this.startBrowser();
@@ -521,21 +360,13 @@ export default {
       const endpoint = url.pathname.replace(/^\/api\/refpro\//, '');
       const [service, mode] = endpoint.split('/');
       const user = await profile(request, env);
-      if (endpoint === 'address' && request.method === 'POST') return await addressSuggestions(request, env, user);
-      if (endpoint === 'route' && request.method === 'POST') return await route(request, env, user, context);
       if (endpoint === 'calendar' && request.method === 'POST') return await calendar(request, env, user);
       if (endpoint === 'health' && request.method === 'GET') {
         requireValue(user.role === 'admin', 403, 'Administratorzugriff erforderlich.');
         const used = await budget(env, 'status');
         return response({
-          routing: !!env.HEIGIT_API_KEY, deb: env.DEB_ACCESS_ENABLED === 'true' && Boolean(env.DEB_FEED_URL || env.DEB_UPSTREAM_TOKEN),
+          deb: env.DEB_ACCESS_ENABLED === 'true' && Boolean(env.DEB_FEED_URL || env.DEB_UPSTREAM_TOKEN),
           browserRun: used.browserRun,
-          routingMetrics: Object.fromEntries(Object.keys(heigitEndpoints).map(name => {
-            const reading = used.routingMetrics?.[name];
-            const quota = reading?.quota;
-            const current = quota && (!quota.resetAt || quota.resetAt > Date.now());
-            return [name, {requests: reading?.requests ?? 0, providerQuota: current ? quota : null}];
-          })),
           feed: env.DEB_ACCESS_ENABLED === 'true' && !!env.DEB_FEED_URL, logos: env.ENABLE_CLUB_LOGOS === 'true',
           quotas: Object.fromEntries(Object.keys(limits).map(name => [name, {used: used[name], limit: dailyLimit(env, name)}])),
           timezone: 'UTC'

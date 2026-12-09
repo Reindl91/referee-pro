@@ -107,10 +107,9 @@ globalThis.RefProAddress = (() => {
       city: address.city || game.city, address17: address, address: format(address)};
   }
 
-  const api = {cleanAddress, format, locality, streetPart, routeReady, fromGame, fromProfile, countryCode, parse, matchVenue, importedVenue};
+  const api = {cleanAddress, norm, format, locality, streetPart, routeReady, fromGame, fromProfile, countryCode, parse, matchVenue, importedVenue};
   if (typeof document === 'undefined') return api;
-  let postalData, onlineRetryAt = 0;
-  const onlineCache = new Map(), pending = new WeakMap();
+  let postalData;
   const inputNames = {street: 'Straße', houseNumber: 'Hausnummer', postalCode: 'PLZ', city: 'Ort', country: 'Land'};
   const currentVenues = () => central15?.venues ?? [];
 
@@ -125,8 +124,7 @@ globalThis.RefProAddress = (() => {
           (key === 'country' ? ' list="rp17-countries-' + kind + '"' : '') + '></label>';
       }).join('') + '</div><datalist id="rp17-countries-' + kind + '">' +
       Object.values(countries).map(([name]) => '<option value="' + esc(name) + '">').join('') +
-      '</datalist><div data-postal17 aria-live="polite"></div><div data-suggest17 aria-live="polite"></div>' +
-      '<label class="rp17-check"><input type="checkbox" data-online-address> Während der Eingabe Vorschläge von HeiGIT abrufen</label></fieldset>';
+      '</datalist><div data-postal17 aria-live="polite"></div><div data-suggest17 aria-live="polite"></div></fieldset>';
   }
 
   function read(box) {
@@ -187,7 +185,7 @@ globalThis.RefProAddress = (() => {
     }
   }
 
-  function venueSuggestions(box, raw) {
+  function venueSuggestions(raw) {
     const term = norm(raw);
     if (term.length < 2) return [];
     return currentVenues().map(venueEntry).filter(entry => entry.aliases.some(alias => alias.includes(term)) ||
@@ -197,62 +195,17 @@ globalThis.RefProAddress = (() => {
     box.closest('form').elements.venue.value = venue.name;
     fill(box, venue.address);
   }
-  function onlineQuery(box) {
-    const {street, houseNumber, postalCode, city, country} = read(box);
-    if (street.length < 4 || !(postalCode.length >= 4 || city.length >= 3)) return null;
-    return {text: format({street, houseNumber, postalCode, city, country}), country: countryCode(country)};
-  }
-  function scheduleSuggestions(box, target) {
-    clearTimeout(pending.get(box));
+  function suggestVenues(box, target) {
     const container = box.querySelector('[data-suggest17]');
     container.replaceChildren();
     const form = box.closest('form');
-    const venues = box.dataset.address === 'game' ? venueSuggestions(box, target === form.elements.venue ?
+    const venues = box.dataset.address === 'game' ? venueSuggestions(target === form.elements.venue ?
       target.value : target.name === 'address17_postalCode' ? target.value : target.value || form.elements.venue.value) : [];
     if (venues.length) {
       selection(container, 'Eishallen aus dem Verzeichnis', venues.map(venue => ({
         label: venue.name + ' · ' + format(venue.address), venue
       })), row => selectVenue(box, row.venue));
-      return;
     }
-    const consent = box.querySelector('[data-online-address]');
-    if (target === form.elements.venue || !consent.checked || !RP17.active() || !navigator.onLine) return;
-    if (onlineRetryAt > Date.now()) {
-      container.textContent = 'Online-Adressvorschläge sind gerade nicht verfügbar.';
-      return;
-    }
-    const query = onlineQuery(box);
-    if (!query) return;
-    const key = JSON.stringify(query);
-    pending.set(box, setTimeout(async () => {
-      try {
-        let cached = onlineCache.get(key);
-        if (!cached || cached.expires < Date.now()) {
-          const promise = RefProAuth.service('address', query).then(data => data.suggestions).catch(error => {
-            onlineCache.delete(key);
-            if (error.retryAfter || [429, 502, 503].includes(error.status)) {
-              onlineRetryAt = Date.now() + (error.retryAfter || 30) * 1000;
-            }
-            throw error;
-          });
-          cached = {promise, expires: Date.now() + 300_000};
-          onlineCache.set(key, cached);
-          if (onlineCache.size > 40) onlineCache.delete(onlineCache.keys().next().value);
-        }
-        const rows = await cached.promise;
-        if (box.isConnected && consent.checked && key === JSON.stringify(onlineQuery(box))) {
-          selection(container, 'Adressvorschläge von HeiGIT', rows, row => {
-            const entered = read(box);
-            fill(box, {...row, postalCode: row.postalCode || entered.postalCode, city: row.city || entered.city,
-              country: row.country || entered.country});
-          });
-        }
-      } catch {
-        if (box.isConnected && consent.checked && key === JSON.stringify(onlineQuery(box))) {
-          container.textContent = 'Online-Adressvorschläge sind gerade nicht verfügbar.';
-        }
-      }
-    }, 650));
   }
 
   function applyFields(form, values, {always = false} = {}) {
@@ -280,7 +233,7 @@ globalThis.RefProAddress = (() => {
     const box = target.closest('[data-address]') || (target.name === 'venue' && form?.querySelector('[data-address=game]'));
     if (!box || target === box) return;
     if (target.name === 'address17_postalCode' || target.name === 'address17_country') postalSuggestions(box);
-    scheduleSuggestions(box, target);
+    suggestVenues(box, target);
   });
   document.addEventListener('change', event => {
     const target = event.target;

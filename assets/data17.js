@@ -1,6 +1,6 @@
 /* Shared validation, synchronization and reporting rules. */
 globalThis.RefProData = (() => {
-  const collections = ['games', 'receipts', 'expenses', 'rules', 'coaches', 'personalRates15', 'venues'];
+  const collections = ['games', 'receipts', 'expenses', 'rules', 'coaches', 'personalRates15', 'venues', 'personalRoutes17'];
   const forbidden = new Set(['__proto__', 'constructor', 'prototype']);
   const plain = value => value !== null && typeof value === 'object' && Object.getPrototypeOf(value) === Object.prototype;
   const own = (value, key) => Object.hasOwn(value, key);
@@ -37,6 +37,15 @@ globalThis.RefProData = (() => {
     return value;
   }
 
+  function validPersonalRoute(route) {
+    if (!validId(route.id)) return false;
+    if (route.ignored === true) return true;
+    const validMeasure = value => Number.isFinite(value) && value >= 0;
+    const optionalMeasures = [route.outboundKm, route.inboundKm, route.minutes, route.outboundMinutes, route.inboundMinutes];
+    return typeof route.name === 'string' && typeof route.originKey === 'string' && plain(route.address) &&
+      validMeasure(route.totalKm) && optionalMeasures.every(value => value === null || validMeasure(value));
+  }
+
   function cleanDb(input) {
     if (!plain(input) || !plain(input.profile) || !plain(input.rates) || !safeTree(input) ||
         ['games', 'receipts', 'rules', 'coaches'].some(key => !Array.isArray(input[key]))) {
@@ -51,6 +60,17 @@ globalThis.RefProData = (() => {
     }
     for (const game of result.games) {
       if (game.documents15?.some(doc => !validId(doc.id))) throw Error('Ungültiger Dokumentenschlüssel.');
+    }
+    if (result.personalRoutes17) {
+      const routes = result.personalRoutes17;
+      if (new Set(routes.map(route => route.id)).size !== routes.length || !routes.every(validPersonalRoute)) {
+        throw Error('Ungültige persönliche Strecken in der Sicherung.');
+      }
+    }
+    delete result.routeCache17;
+    if (plain(result.ui17)) {
+      delete result.ui17.routing;
+      delete result.ui17.routingReuse;
     }
     for (const profile of [result.profile, ...result.receipts.map(row => row.p).filter(plain)]) {
       delete profile.routeKey;
@@ -98,6 +118,7 @@ globalThis.RefProData = (() => {
       if (equal(there, before)) return here;
       const name = path.at(-1);
       const atomic = path[0] === 'files' && path.length === 2 ||
+        path[1] === 'personalRoutes17' && path.length === 3 ||
         ['result15', 'deb16', 'route17', 'profileRoute17'].includes(name);
       const isExistingRecord = path.length >= 3 && collections.includes(path[1]);
       if (!atomic && plain(here) && plain(there) && (plain(before) || before === undefined && !isExistingRecord)) {
@@ -175,5 +196,5 @@ globalThis.RefProData = (() => {
     };
   }
 
-  return {safeTree, cleanDb, easyRefLink, taxIdentifier, equal, merge, number, round, seasonFor, gameFinance, summarize};
+  return {safeTree, cleanDb, easyRefLink, taxIdentifier, equal, merge, number, round, seasonFor, estimateMinutes, gameFinance, summarize};
 })();

@@ -17,8 +17,10 @@
 .rp17-official:empty { display: none; }
 .rp17-logos { display: flex; gap: 10px; }
 .rp17-logos img { width: 42px; height: 42px; object-fit: contain; }
-.rp17-route { margin-block: 8px; }
-.rp17-route summary, details > summary { cursor: pointer; font-weight: 650; }
+.rp17-trip legend { font-weight: 650; }
+.rp17-trip [data-trip-map] { margin-top: 12px; }
+.rp17-personal-route { border-top: 1px solid var(--line); padding-block: 12px; }
+details > summary { cursor: pointer; font-weight: 650; }
 #rp17-conflict-banner { overflow-wrap: anywhere; }
 fieldset { border: 1px solid var(--line); border-radius: 10px; margin: 12px 0; min-width: 0; overflow-wrap: anywhere; }
 button:focus-visible, .btn:focus-visible, a:focus-visible, summary:focus-visible { outline: 3px solid var(--gold); outline-offset: 3px; }
