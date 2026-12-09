@@ -57,7 +57,7 @@ globalThis.RefProAuth = (() => {
   const remember = value => localStorage.setItem(modeKey, value ? 'yes' : 'no');
   const redirect = () => new URL('./index.html', document.baseURI).href;
   const request = async (functionName, parameters = {}) => result(await client.rpc(functionName, parameters));
-  const service = async (path, body, method = body === undefined ? 'GET' : 'POST') => {
+  const service = async (path, body, method = body === undefined ? 'GET' : 'POST', options = {}) => {
     const login = await session();
     if (!login) throw Error('Bitte zuerst anmelden.');
     let response;
@@ -67,12 +67,17 @@ globalThis.RefProAuth = (() => {
       response = await fetch(new URL(config.api + path, document.baseURI), {
         method, cache: 'no-store', credentials: 'omit', redirect: 'error',
         signal: controller.signal,
-        headers: {Authorization: 'Bearer ' + login.access_token, ...(body !== undefined ? {'Content-Type': 'application/json'} : {})},
+        headers: {Authorization: 'Bearer ' + login.access_token, ...(body !== undefined ? {'Content-Type': 'application/json'} : {}),
+          ...(options.etag ? {'If-None-Match': options.etag} : {})},
         body: body === undefined ? undefined : JSON.stringify(body)
       });
     } catch {
       throw Error('Der RefPro-Dienst ist derzeit nicht erreichbar.');
     } finally { clearTimeout(timeout); }
+    const meta = () => ({etag:response.headers.get('ETag') || '',
+      refresh:Number(response.headers.get('X-RefPro-Schedule-Refresh')) || 21_600,
+      stale:response.headers.get('X-RefPro-Schedule-Stale') === '1'});
+    if (options.schedule && response.status === 304) return {data:null, ...meta()};
     const data = await response.json().catch(() => null);
     if (!response.ok || !data) {
       const error = Error(data?.message || 'Der RefPro-Dienst antwortet mit HTTP ' + response.status + '.');
@@ -81,7 +86,7 @@ globalThis.RefProAuth = (() => {
       error.code = data?.code || '';
       throw error;
     }
-    return data;
+    return options.schedule ? {data, ...meta()} : data;
   };
   async function signOut() {
     try { await client.auth.signOut({scope: 'local'}); } finally {

@@ -168,6 +168,11 @@ globalThis.RefProClubs = (() => {
       safeLogo(club.logo) : '';
   }
 
+  function gameClub(game, side, content) {
+    const stored = game[side + 'Club17'];
+    return stored && index(content).ids.get(stored) || resolve(game[side], game.officialLeague17 || game.league, content);
+  }
+
   function badge(club, content) {
     const image = permittedLogo(club, content);
     const placeholder = '<span class="rp17-club-placeholder" aria-hidden="true">◆</span>';
@@ -177,16 +182,16 @@ globalThis.RefProClubs = (() => {
   }
 
   function title(game, content) {
-    const team = name => '<span class="rp17-club-team">' + badge(resolve(name, game.league, content), content) +
+    const team = (side, name) => '<span class="rp17-club-team">' + badge(gameClub(game, side, content), content) +
       '<span>' + esc(name) + '</span></span>';
-    return team(game.home || game.away && 'Heimteam' || 'Spiel') + (game.away ?
-      '<span class="rp17-club-vs" aria-hidden="true">–</span>' + team(game.away) : '');
+    return team('home', game.home || game.away && 'Heimteam' || 'Spiel') + (game.away ?
+      '<span class="rp17-club-vs" aria-hidden="true">–</span>' + team('away', game.away) : '');
   }
 
   function scoreboard(game, content) {
     const result = game.result15;
     if (!result || !Number.isInteger(result.hs) || !Number.isInteger(result.as)) return '';
-    const team = side => '<span class="rp17-score-team">' + badge(resolve(game[side], game.league, content), content) +
+    const team = side => '<span class="rp17-score-team">' + badge(gameClub(game, side, content), content) +
       '<span>' + esc(game[side] || (side === 'home' ? 'Heimteam' : 'Gastteam')) + '</span></span>';
     return '<div class="rp17-match-result">' + team('home') + '<div class="metric" aria-label="Ergebnis">' +
       result.hs + ' : ' + result.as + '</div>' + team('away') + '</div>';
@@ -196,9 +201,10 @@ globalThis.RefProClubs = (() => {
     const records = new Map();
     for (const game of games) {
       const seen = new Set();
-      for (const name of [game.home, game.away]) {
+      for (const side of ['home', 'away']) {
+        const name = game[side];
         if (!clean(name) || norm(name) === 'bitte prufen') continue;
-        const club = resolve(name, game.league, content);
+        const club = gameClub(game, side, content);
         const key = club?.id ?? 'name:' + norm(name);
         if (seen.has(key)) continue;
         seen.add(key);

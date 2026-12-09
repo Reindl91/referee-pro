@@ -5,7 +5,7 @@ globalThis.RefProAddress = (() => {
     CH: ['Schweiz', 'CHE', 'Switzerland', 'Suisse'], CZ: ['Tschechien', 'CZE'], FR: ['Frankreich', 'FRA', 'France'],
     IT: ['Italien', 'ITA', 'Italy'], NL: ['Niederlande', 'NLD'], PL: ['Polen', 'POL']
   };
-  const clean = value => String(value ?? '').replace(/\s+/g, ' ').trim();
+  const clean = value => String(value ?? '').replace(/stra[?�]e\b/giu, match => match[0] + 'traße').replace(/\s+/g, ' ').trim();
   const norm = value => clean(value).toLowerCase().replace(/ß/g, 'ss').normalize('NFD')
     .replace(/\p{M}/gu, '').replace(/[^a-z0-9]+/g, ' ').trim();
   const countryCode = value => {

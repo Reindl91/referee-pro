@@ -178,14 +178,30 @@ test('mobile and desktop app migrate, synchronize, resolve conflicts and export 
       },
         browserRun: {state: 'exhausted', usedSeconds: 612, limitSeconds: 600, activeSessions: 0, maximumSessions: 3}
       }});
-      if (endpoint.endsWith('/deb/feed')) { debReads++; return route.fulfill({json: {success: true, logos: false, games: [{
+      if (endpoint.endsWith('/deb/feed')) { debReads++; return route.fulfill({json: {coverage:{from:'2026-09-01', to:'2027-02-01', complete:true}, games: [{
         id: 'fixture-official', date: '2026-09-10', time: '19:30', league: 'DEB U17', home: 'Testheim', away: 'Testgast',
         status: 'Beendet', hs: 4, as: 3, finish: 'SO', periods: [[1, 0], [1, 2], [1, 1]],
         source: 'https://deb-online.live/spielbericht/?gameId=fixture'
+      }, {
+        id:'future-oberliga', date:'2027-01-08', time:'19:35', league:'DEB Oberliga Süd', org:'DEB', phase:'Hauptrunde',
+        home:'Kalender Heim', away:'Kalender Gast', venue:'Eisstadion Bad Tölz', city:'Bad Tölz',
+        source:'https://deb-online.live/spielbericht/?gameId=future-oberliga'
+      }, {
+        id:'future-dnl', date:'2027-01-09', time:'19:30', league:'DEB DNL', division:'Division 2', age:'U20',
+        home:'EC Bad Tölz', away:'EV Füssen', venue:'Eisstadion Bad Tölz', city:'Bad Tölz',
+        source:'https://deb-online.live/spielbericht/?gameId=future-dnl'
+      }, {
+        id:'same-arena-u17', date:'2027-01-09', time:'19:30', league:'DEB U17', age:'U17',
+        home:'EC Bad Tölz', away:'EV Füssen', venue:'Eisstadion Bad Tölz', city:'Bad Tölz',
+        source:'https://deb-online.live/spielbericht/?gameId=same-arena-u17'
+      }, {
+        id:'same-arena-reserve', date:'2027-01-09', time:'19:33', league:'BEV U20', age:'U20', division:'Bayernliga',
+        home:'EC Bad Tölz II', away:'EV Füssen II', venue:'Eisstadion Bad Tölz', city:'Bad Tölz',
+        source:'https://deb-online.live/spielbericht/?gameId=same-arena-reserve'
       }]}}); }
       if (endpoint.endsWith('/calendar')) return route.fulfill({json: {ics: [
         'BEGIN:VCALENDAR', 'VERSION:2.0', 'BEGIN:VEVENT', 'UID:fixture-ics@example.invalid',
-        'DTSTART:20270108T193000', 'SUMMARY:Kalender Heim – Kalender Gast', 'X-EASYREF-LEAGUE:DEB Oberliga Süd',
+        'DTSTART:20270108T193000', 'SUMMARY:Kalender Heim – Kalender Gast',
         'X-EASYREF-ROLE:HSR', 'X-EASYREF-SYSTEM:4',
         'LOCATION:Eisstadion Bad Tölz', 'END:VEVENT', 'BEGIN:VEVENT', 'UID:club-fixture@example.invalid',
         'DTSTART:20270109T193000', 'SUMMARY:Tölzer Löwen U20 – EV Füssen', 'END:VEVENT', 'END:VCALENDAR'
@@ -241,12 +257,19 @@ test('mobile and desktop app migrate, synchronize, resolve conflicts and export 
     await visible(page.getByRole('heading', {name: 'EasyRef-Einteilungen prüfen'}));
     await visible(page.getByText('2 neu · 0 vorhanden · 0 geändert'));
     const secondAssignment = page.getByRole('checkbox', {name: 'Tölzer Löwen U20 – EV Füssen übernehmen'});
+    const firstAssignment = page.getByRole('checkbox', {name: 'Kalender Heim – Kalender Gast übernehmen'});
+    await visible(page.getByText('DEB Oberliga Süd', {exact:false}).first());
     await secondAssignment.uncheck();
     await visible(page.getByRole('button', {name: 'Auswahl übernehmen'}));
+    await firstAssignment.uncheck();
+    assert.ok(await page.locator('[data-easyref-submit]').isDisabled());
+    await firstAssignment.check();
     await secondAssignment.check();
+    await page.getByLabel('Offizielles Spiel auswählen').selectOption('deb-online.live:future-dnl');
     await page.getByRole('button', {name: 'Alle übernehmen'}).click();
     await page.waitForFunction(() => db.games.some(game => game.calendarUid === 'fixture-ics@example.invalid' &&
-      game.address17?.postalCode === '83646' && game.address17?.houseNumber === '2' && game.fee === 315));
+      game.address17?.postalCode === '83646' && game.address17?.houseNumber === '2' && game.fee === 315 &&
+      game.officialId15 === 'future-oberliga'));
     await page.getByRole('button', {name: 'Einteilung', exact: true}).click();
     const knownClubs = page.locator('#glist .card').filter({hasText: 'Tölzer Löwen U20'});
     await visible(knownClubs);
@@ -255,13 +278,14 @@ test('mobile and desktop app migrate, synchronize, resolve conflicts and export 
     await knownClubs.getByRole('button', {name: 'Bearbeiten'}).click();
     const appleDirections = page.getByRole('link', {name: 'Route mit Apple Karten'});
     await visible(appleDirections);
+    await visible(page.getByRole('button', {name:'Reguläres Honorar vorschlagen'}));
     assert.ok(new URL(await appleDirections.getAttribute('href')).searchParams.get('daddr').includes('83646 Bad Tölz'));
     assert.equal(await appleDirections.getAttribute('class'), 'btn');
     await page.evaluate(() => closeModal());
     assert.deepEqual(await page.evaluate(() => {
       const row = db.games.find(g => g.calendarUid === 'club-fixture@example.invalid');
-      return [row.homeClub17, row.awayClub17, row.address17.postalCode, row.result15 ?? null];
-    }), ['bad-toelz', 'fuessen', '83646', null]);
+      return [row.homeClub17, row.awayClub17, row.address17.postalCode, row.result15 ?? null, row.officialId15];
+    }), ['bad-toelz', 'fuessen', '83646', null, 'future-dnl']);
     await page.locator('#glist .card').filter({hasText: 'Kalender Heim'}).getByRole('button', {name: 'Bearbeiten'}).click();
     assert.equal(await page.getByLabel('Hin- und Rückfahrt km', {exact: true}).inputValue(), '50');
     assert.equal(await page.getByLabel('Hinfahrt (km)', {exact: true}).inputValue(), '');

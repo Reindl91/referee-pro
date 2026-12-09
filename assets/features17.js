@@ -1,12 +1,8 @@
 const RP17Features = (() => {
   const msHour = 3_600_000;
   const settings = () => db.ui17 ??= {};
-  const timeZone = 'Europe/Berlin';
-  const debCache = new Map(), debBackoff = new Map();
-  let calendarBusy = false, calendarSummary = '', debBusy = false, debMessage = '', feeChecked = null;
+  let calendarBusy = false, calendarSummary = '', debBusy = false, debMessage = '';
   let nextCalendar = 0, nextDeb = 0;
-  let cursor = 0;
-  const normalized = value => String(value || '').normalize('NFKD').replace(/\p{M}/gu, '').toLowerCase().replace(/ß/g, 'ss').replace(/[^a-z0-9]/g, '');
   const quote = value => esc(JSON.stringify(value));
 
   function changeSetting(name, value) {
@@ -66,7 +62,7 @@ const RP17Features = (() => {
       }
       status.textContent = 'Kalender wird geladen …';
       const text = await readCalendarOnline(link);
-      if (status.isConnected && $('#modal').open) previewCalendar(text);
+      if (status.isConnected && $('#modal').open) await previewCalendar(text);
     } catch (error) { if (status.isConnected) status.textContent = error.message; }
   }
 
@@ -78,274 +74,24 @@ const RP17Features = (() => {
     try {
       const incoming = calendarRows17(await readCalendarOnline(link));
       if (RP17.calendarLink() !== link || !RP17.active()) return;
+      await RefProOfficial.load();
+      if (RP17.calendarLink() !== link || !RP17.active()) return;
       RefProEasyRef.sync(incoming.filter(item => item.date >= today()));
+      await debSync(true);
       if (tab === 'Spiele' && !$('#modal').open) render();
     } catch (error) { nextCalendar = Date.now() + Math.max(msHour, (error.retryAfter || 0) * 1000); }
     finally { calendarBusy = false; }
   }
 
-  const safeDeb = (raw, hostname, prefix) => {
-    try {
-      const url = new URL(raw);
-      return url.protocol === 'https:' && url.hostname === hostname && !url.port && !url.username && !url.password &&
-        url.pathname.startsWith(prefix) ? url.href : '';
-    } catch { return ''; }
-  };
-  const page = raw => safeDeb(raw, 'deb-online.live', '/liga/') || safeDeb(raw, 'deb-online.live', '/turniere/');
-  const report = raw => safeDeb(raw, 'deb-online.live', '/spielbericht/');
-  const validDate = date => /^\d{4}-\d{2}-\d{2}$/.test(date || '');
-  const iso = raw => {
-    const value = String(raw || '');
-    if (validDate(value)) return value;
-    const match = /^(\d{1,2})\.(\d{1,2})\.(\d{4})$/.exec(value);
-    return match ? match[3] + '-' + match[2].padStart(2, '0') + '-' + match[1].padStart(2, '0') : '';
-  };
-  const team = value => normalized(repairNames(value));
-  const recognizedStatus = new Set(['Läuft', 'Geplant', 'Beendet', 'Abgesagt', 'Unterbrochen', 'Verschoben', 'Abgebrochen']);
-  const expressions = {
-    'herren/oberliga': /oberliga/,
-    'herren/u20-dnl': /dnl|u20/,
-    'herren/u17': /u17/,
-    'herren/u15': /u15/,
-    'damen/bundesliga': /dfel|frauen|damen/,
-    'lev/bev/senioren': /bayernliga|landesliga|bezirksliga|senioren/,
-    'lev/bev/frauen': /frauen|damen/
-  };
-
-  function leagueFamily(label) {
-    const value = normalized(label);
-    if (/bev|bayernliga|landesliga|bezirksliga/.test(value)) {
-      if (expressions['lev/bev/frauen'].test(value)) return 'lev/bev/frauen';
-      if (expressions['lev/bev/senioren'].test(value)) return 'lev/bev/senioren';
-      const age = value.match(/u(20|17|15|13|11)/);
-      if (age) return 'lev/bev/u' + age[1];
-    }
-    return Object.keys(expressions).find(name => !name.startsWith('lev/') && expressions[name].test(value)) || '';
-  }
-  function relevant(label, entry) {
-    const family = leagueFamily(label), href = page(entry.url);
-    if (!family || !href) return false;
-    const url = new URL(href);
-    const path = url.pathname.replace(/\/$/, '');
-    if (!(path === '/liga/' + family || family === 'herren/oberliga' && /^\/liga\/herren\/oberliga-(nord|sued)$/.test(path))) return false;
-    const name = normalized(entry.name);
-    const expected = normalized(label);
-    if (!expected.includes('test') && /testspiel/.test(name)) return false;
-    if (family === 'herren/u20-dnl' && entry.divisionId) {
-      const division = expected.match(/(?:division|dnl)(iii|ii|i|[123])$/)?.[1];
-      if (division) {
-        const numeric = {i: '1', ii: '2', iii: '3'}[division] || division;
-        const roman = {1: 'i', 2: 'ii', 3: 'iii'}[numeric];
-        const detected = name.match(/(?:division|dnl)(iii|ii|i|[123])$/)?.[1];
-        if (detected && detected !== numeric && detected !== roman) return false;
-      }
-    }
-    return true;
-  }
-  function rowMatch(game, row, mode) {
-    if (!report(row.source)) return false;
-    if (game.officialId15) return row.id === game.officialId15;
-    const cells = Array.isArray(row.cells) ? row.cells : [];
-    if (!game.home || !game.away || iso(row.date || cells[0]) !== game.date) return false;
-    if (row.home && row.away) return team(row.home) === team(game.home) && team(row.away) === team(game.away);
-    if (mode === 'results') return team(cells[1]) === team(game.home) && team(cells[10]) === team(game.away);
-    const names = cells.map(team), position = names.indexOf(team(game.home));
-    return position >= 0 && names.lastIndexOf(team(game.away)) > position;
-  }
-  function finishedRow(row, mode) {
-    const cells = Array.isArray(row.cells) ? row.cells : [];
-    const int = value => /^\d+$/.test(String(value ?? '')) ? +value : null;
-    const hs = int(row.hs ?? (cells[5] === ':' ? cells[4] : null));
-    const as = int(row.as ?? (cells[5] === ':' ? cells[6] : null));
-    const status = recognizedStatus.has(row.status) ? row.status :
-      mode === 'results' && hs !== null && as !== null ? 'Beendet' : 'Geplant';
-    if (status === 'Beendet' && (hs === null || as === null)) return null;
-    const rawFinish = String(row.finish || cells[7] || '').trim();
-    const finish = {OT: 'Verlängerung', SO: 'Penaltyschießen', PS: 'Penaltyschießen', GWS: 'Penaltyschießen'}[rawFinish] || rawFinish;
-    const periods = Array.isArray(row.periods) ? row.periods.map(period => {
-      if (Array.isArray(period)) return period.slice(0, 2).join(':');
-      if (period && typeof period === 'object') return [period.hs ?? period.home, period.as ?? period.away].join(':');
-      return String(period);
-    }).join(' · ') : typeof row.periods === 'string' ? row.periods :
-      (mode === 'results' && typeof cells[11] === 'string' && /\d\s*:\s*\d/.test(cells[11]) ? cells[11] : cells.map(String).filter(cell => /^\(?\d+\s*:\s*\d+(?:\s*[,|/ ]\s*\d+\s*:\s*\d+)+\)?$/.test(cell)).join(' · '));
-    return {id: row.id, status, hs, as, finish, periods, source: report(row.source)};
-  }
-
-  function applyOfficial(game, row, mode, competition) {
-    const value = finishedRow(row, mode);
-    if (!value || game.officialId15 && game.officialId15 !== row.id) return false;
-    let changed = false;
-    if (!game.officialId15) { game.officialId15 = row.id; changed = true; }
-    const league = String(row.league || row.tariff || competition?.tariff || competition?.name || '').trim().slice(0, 140);
-    if (league && league !== game.officialLeague17) { game.officialLeague17 = league; changed = true; }
-    if (league && (!game.league || /^unbekannt$/i.test(game.league))) {
-      game.league = league;
-      refreshFees15();
-      changed = true;
-    }
-    const metadata = {source: value.source};
-    if (!RefProData.equal(metadata, {...game.deb16, checked: undefined}) &&
-        Object.keys(metadata).some(key => metadata[key] !== game.deb16?.[key])) {
-      game.deb16 = metadata;
-      changed = true;
-    }
-    if (!game.resultManual15 && (value.status !== 'Geplant' || !game.result15) &&
-        !(game.result15?.status === 'Beendet' && value.status === 'Geplant')) {
-      const {checked, ...previous} = game.result15 || {};
-      if (!RefProData.equal(value, previous)) {
-        game.result15 = {...value, checked: new Date().toISOString()};
-        changed = true;
-      }
-    }
-    return changed;
-  }
-
-  async function fetchDeb(mode, target, ticket) {
-    const key = mode + (target ? '?url=' + encodeURIComponent(target) : '');
-    const cached = debCache.get(key);
-    if (cached && Date.now() < cached.expires) return cached.value;
-    const source = mode === 'feed' ? 'feed' : 'browser';
-    const blocked = debBackoff.get(source);
-    if (blocked?.until > Date.now()) {
-      const error = Error(blocked.message);
-      error.retryAfter = Math.ceil((blocked.until - Date.now()) / 1000);
-      error.status = blocked.status;
-      error.code = blocked.code;
-      throw error;
-    }
-    if (ticket.used >= ticket.max) return null;
-    ticket.used++;
-    let value;
-    try {
-      value = await RefProAuth.service('deb/' + key);
-      debBackoff.delete(source);
-    } catch (error) {
-      if (error.retryAfter) {
-        const until = Date.now() + error.retryAfter * 1000;
-        debBackoff.set(source, {until, message: error.message, code: error.code, status: error.status});
-        ticket.retryAt = Math.max(ticket.retryAt || 0, until);
-      }
-      throw error;
-    }
-    debCache.set(key, {expires: Date.now() + (['competitions', 'divisions'].includes(mode) ? 20 : 2) * msHour, value});
-    if (debCache.size > 80) debCache.delete(debCache.keys().next().value);
-    return value;
-  }
-
   async function debSync(manual = false, specificId) {
-    if (debBusy || !RP17.active() || !navigator.onLine) return 'DEB LIVE steht nach der Anmeldung und mit Internetverbindung zur Verfügung.';
+    if (debBusy || !RP17.active()) return debMessage;
     if (!manual && Date.now() < nextDeb) return debMessage;
-    const final = game => game.result15?.status === 'Beendet' && [game.result15.hs, game.result15.as].every(Number.isInteger);
-    if (specificId && db.games.some(game => game.id === specificId && final(game))) {
-      return 'Das Endergebnis ist bereits gespeichert.';
-    }
-    const candidates = db.games.filter(game => (specificId ? game.id === specificId : game.date <= today()) &&
-      game.date && game.home && game.away && !['Abgesagt', 'Abgelehnt'].includes(game.status) && !final(game));
-    if (!candidates.length) return 'Keine offenen Ergebnisse zum Abgleich.';
-    const current = new Map(candidates.map(game => [game.id, [game.date, game.home, game.away, game.time].join('|')]));
-    const work = candidates.map(game => ({game, pending: 0, matches: new Map(), skipped: false}));
-    const budget = {used: 0, max: 5};
-    let count = 0, ambiguous = 0, unknown = 0, pending = 0, problem = '';
+    if (specificId && db.games.some(game => game.id === specificId && RefProSchedule.complete(game))) return 'Das Endergebnis ist bereits gespeichert.';
     debBusy = true;
-    nextDeb = Date.now() + 6 * msHour;
-    try {
-      let feed;
-      try { feed = await fetchDeb('feed', '', budget); }
-      catch (error) { if (error.status === 429) throw error; }
-      function inspect(task, rows, mode, competition) {
-        for (const row of rows ?? []) {
-          if (!rowMatch(task.game, row, mode)) continue;
-          task.matches.set(row.id, {row, mode, competition});
-        }
-      }
-      if (feed) for (const task of work) inspect(task, feed.games, 'feed', null);
-      const unmatched = work.filter(task => task.matches.size === 0);
-      if (unmatched.length) {
-        try {
-          const catalog = await fetchDeb('competitions', '', budget);
-          const tasks = new Map();
-          const discovered = new Map();
-          function add(entry, task, mode) {
-            const url = page(entry.url);
-            if (!url) return;
-            const key = mode + '|' + url;
-            if (!tasks.has(key)) tasks.set(key, {url, tasks: new Set(), mode, entry});
-            tasks.get(key).tasks.add(task);
-          }
-          for (const task of unmatched) {
-            const game = task.game;
-            const label = game.officialLeague17 || game.tariff || game.league;
-            const actual = game.deb16?.source && new URL(report(game.deb16.source) || 'https://deb-online.live/').searchParams.get('divisionId');
-            const selected = (catalog?.competitions ?? []).filter(entry => relevant(label, entry) || actual && entry.divisionId === actual);
-            if (!selected.length) { unknown++; task.skipped = true; continue; }
-            const mode = game.date <= today() ? 'results' : 'schedule';
-            for (const entry of selected) {
-              if (entry.divisionId || new URL(page(entry.url)).searchParams.has('divisionId')) add(entry, task, mode);
-              else {
-                if (!discovered.has(entry.url)) discovered.set(entry.url, []);
-                discovered.get(entry.url).push({entry, task, mode, label});
-              }
-            }
-          }
-          for (const [url, parents] of discovered) {
-            try {
-              const result = await fetchDeb('divisions', url, budget);
-              for (const {entry, task, mode, label} of parents) {
-                if (!result) { task.pending++; continue; }
-                const divisions = (result.divisions || []).filter(row => relevant(label, row));
-                if (!result.divisions?.length) add(entry, task, mode);
-                else for (const division of divisions) add(division, task, mode);
-              }
-            } catch (error) {
-              problem ||= error.message;
-              for (const {task} of parents) task.pending++;
-              if (error.retryAfter) budget.retryAt = Math.max(budget.retryAt || 0, Date.now() + error.retryAfter * 1000);
-            }
-          }
-          const entries = [...tasks.values()];
-          const offset = entries.length ? cursor % entries.length : 0;
-          for (const group of [...entries.slice(offset), ...entries.slice(0, offset)]) {
-            try {
-              const data = await fetchDeb(group.mode, group.url, budget);
-              if (!data) { for (const task of group.tasks) task.pending++; continue; }
-              for (const task of group.tasks) inspect(task, data.games, group.mode, group.entry);
-              cursor++;
-            } catch (error) {
-              problem ||= error.message;
-              for (const task of group.tasks) task.pending++;
-              if (error.retryAfter) budget.retryAt = Math.max(budget.retryAt || 0, Date.now() + error.retryAfter * 1000);
-            }
-          }
-        } catch (error) {
-          problem ||= error.message;
-          if (error.retryAfter) budget.retryAt = Math.max(budget.retryAt || 0, Date.now() + error.retryAfter * 1000);
-        }
-      }
-      for (const task of work) {
-        if (task.skipped) continue;
-        let choices = [...task.matches.values()];
-        if (choices.length > 1 && task.game.time) {
-          const sameTime = choices.filter(({row}) => row.time === task.game.time || row.cells?.includes(task.game.time));
-          if (sameTime.length === 1) choices = sameTime;
-        }
-        if (choices.length > 1) { ambiguous++; continue; }
-        if (task.pending && !task.game.officialId15) { pending++; continue; }
-        const match = choices[0];
-        const game = db.games.find(value => value.id === task.game.id);
-        if (!match || !game || !RP17.active() || [game.date, game.home, game.away, game.time].join('|') !== current.get(game.id)) continue;
-        if (applyOfficial(game, match.row, match.mode, match.competition)) count++;
-        if (specificId) feeChecked = {id: game.id, league: game.officialLeague17, row: match.row};
-      }
-      if (count) save();
-      debMessage = count + ' Spiele aktualisiert.' + (ambiguous ? ' ' + ambiguous + ' mehrdeutige Treffer.' : '') +
-        (unknown ? ' ' + unknown + ' ohne abgedeckten Wettbewerb.' : '') + (pending ? ' ' + pending + ' warten auf weitere Abrufe.' : '') +
-        (problem ? ' ' + problem : '');
-    } catch (error) {
-      debMessage = error.message;
-      if (error.retryAfter) budget.retryAt = Math.max(budget.retryAt || 0, Date.now() + error.retryAfter * 1000);
-    } finally {
-      if (budget.retryAt) nextDeb = Math.max(Date.now() + 1000, budget.retryAt);
-      else if (pending && !problem) nextDeb = Date.now() + 60_000;
+    nextDeb = Date.now() + 15 * 60_000;
+    try { debMessage = await RefProOfficial.sync(); }
+    catch { debMessage = 'Der Spielplanabgleich wird später erneut versucht.'; }
+    finally {
       debBusy = false;
       if (tab === 'Spiele' && !$('#modal').open) render();
     }
@@ -365,21 +111,18 @@ const RP17Features = (() => {
     if (!status || !form) return;
     if (!RP17.active()) { status.textContent = 'Online-Abgleich nach Anmeldung verfügbar.'; return; }
     status.textContent = 'DEB LIVE wird abgefragt …';
-    feeChecked = null;
     const choice = form.elements.tariff.value;
     const message = await debSync(true, i);
     if (!status.isConnected) return;
     const saved = db.games.find(game => game.id === i);
-    const candidate = feeChecked?.id === i ? feeChecked : saved?.officialLeague17 && saved.deb16?.source ?
-      {league: saved.officialLeague17, row: {source: saved.deb16.source}} : null;
-    const proposed = candidate?.row.tariff || candidate?.league;
+    const proposed = saved?.tariff;
     if (proposed && tariffs[proposed] && form.elements.tariff.value === choice) {
       form.elements.tariff.value = proposed;
       form.dataset.liveTariff = proposed;
-      form.dataset.liveSource = candidate.row.source;
+      form.dataset.liveSource = saved.deb16?.source || '';
       form.dispatchEvent(new Event('input'));
     }
-    status.textContent = (candidate?.league ? 'Offizielle Spielklasse: ' + candidate.league + '. ' : '') + message;
+    status.textContent = (saved?.officialLeague17 ? 'Offizielle Spielklasse: ' + saved.officialLeague17 + '. ' : '') + message;
   }
 
   function gamesPanel() {
@@ -392,12 +135,15 @@ const RP17Features = (() => {
   }
 
   function officialCard(game) {
-    const row = game.result15, metadata = game.deb16;
+    const row = game.result15;
+    const source = RefProScheduleData.url(game.deb16?.source, 'report');
     return '<div class="rp17-official">' +
       (game.officialLeague17 ? '<small>Offizielle Spielklasse · ' + esc(game.officialLeague17) + '</small>' : '') +
       (row?.periods ? '<small>Drittel · ' + esc(row.periods) + '</small>' : '') +
-      (report(metadata?.source) && !report(row?.source) ? '<a target="_blank" rel="noopener noreferrer" href="' +
-        esc(report(metadata.source)) + '">Offizieller Spielbericht</a>' : '') + '</div>';
+      (row?.overtime ? '<small>Verlängerung · ' + esc(row.overtime) + '</small>' : '') +
+      (row?.shootout ? '<small>Penaltyschießen · ' + esc(row.shootout) + '</small>' : '') +
+      (source && source !== row?.source ? '<a target="_blank" rel="noopener noreferrer" href="' +
+        esc(source) + '">Offizieller Spielbericht</a>' : '') + '</div>';
   }
 
   function archivedReceipts() {
@@ -449,7 +195,8 @@ const RP17Features = (() => {
   };
 
   return {featuresPanel, changeSetting, setCalendarSummary, fetchCalendarForm, background,
-    manualDeb, feeLookup, gamesPanel, officialCard, archivedReceipts, expenses, pickSeason, pickView, refreshResult};
+    manualDeb, feeLookup, gamesPanel, officialCard, archivedReceipts, expenses, pickSeason, pickView, refreshResult,
+    syncOfficial: () => debSync(true)};
 })();
 
 const render17Base = render;

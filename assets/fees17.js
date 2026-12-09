@@ -82,7 +82,7 @@ globalThis.RefProFees = (() => {
   }
 
   function context(game) {
-    const title = [game.officialLeague17 || game.league, game.competitionPhase17].filter(Boolean).join(' ');
+    const title = [game.officialLeague17 || game.league, game.deb16?.org, game.deb16?.age, game.deb16?.division, game.competitionPhase17].filter(Boolean).join(' ');
     const description = game.calendarDescription17 ?? (!game.calendarUid ? game.notes : '');
     const fromLeague = classification(title);
     if (game.competitionPhase17 && fromLeague) return fromLeague;

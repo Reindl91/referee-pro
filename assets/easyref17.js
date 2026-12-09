@@ -66,7 +66,7 @@ globalThis.RefProEasyRef = (() => {
     return {patch, changes, blocked: blocked.filter(Boolean), baseline: newBaseline};
   }
 
-  function plan(rows, games, content) {
+  function plan(rows, games, content, officialMatch = () => null) {
     const actions = [], pending = [...games];
     const gameIds = new Map();
     for (const game of games) {
@@ -91,13 +91,22 @@ globalThis.RefProEasyRef = (() => {
         actions.push({row, game, kind:diff.changes.length || diff.blocked.length || Object.keys(diff.patch).length ? 'changed' : 'existing', ...diff});
         continue;
       }
-      const candidates = RefProImport.duplicates(row, pending, content);
+      const official = officialMatch(row);
+      const candidates = RefProImport.duplicates(row, pending, content).filter(candidate => {
+        const existing = officialMatch(candidate);
+        if (official && existing) return official === existing;
+        return ['home', 'away'].every(side => {
+          const age = value => /\bu\s?(7|9|11|13|15|17|20|23)\b/i.exec(RefProClubs.norm(value))?.[1];
+          const present = age(row[side]), previous = age(candidate[side]);
+          return !present || !previous || present === previous;
+        });
+      });
       const uncertain = games.some(game => game.excelId && !game.calendarUid && game.date === row.date &&
         !(game.home && game.away) && (!game.city || !row.city || RefProClubs.norm(game.city) === RefProClubs.norm(row.city)));
       if (candidates.length === 1 && candidates[0].id) {
         const candidate = candidates[0];
         const alreadyLinked = Boolean(candidate.calendarUid || actions.some(action => action.game?.id === candidate.id && action.link));
-        const strong = (!candidate.time || !row.time || candidate.time === row.time ||
+        const strong = (!candidate.time || !row.time || candidate.time === row.time || official && officialMatch(candidate) === official ||
           candidate.number && row.number && String(candidate.number) === String(row.number));
         actions.push({row, game:candidate, kind:!alreadyLinked && !strong ? 'review' : 'existing', link:!alreadyLinked && strong,
           blocked:!alreadyLinked && !strong ? ['Zeit weicht vom vorhandenen Spiel ab'] : []});
@@ -160,23 +169,53 @@ globalThis.RefProEasyRef = (() => {
     form.querySelector('[data-easyref-selected]').textContent = chosen + ' ausgewählt';
   }
 
+  function showChoice(select) {
+    const raw = calendarPending.find(row => 'official:' + row.uid === select.name);
+    if (!raw) return;
+    const row = RefProOfficial.candidates(raw).choices?.find(item => item.key === select.value);
+    const game = row ? RefProOfficial.review(raw, row) : raw;
+    const card = select.closest('.rp17-easyref-row');
+    card.querySelector('[data-easyref-teams]').innerHTML = RP17ClubsFor(game);
+    card.querySelector('[data-easyref-official]').textContent = row ?
+      [RefProOfficial.label(row), game.fee != null ? money(game.fee) : 'Besetzung für Honorar prüfen'].join(' · ') : '';
+  }
+
+  function officialActions(rows) {
+    const answers = new WeakMap();
+    const answer = game => {
+      if (!answers.has(game)) answers.set(game, RefProOfficial.candidates(game));
+      return answers.get(game);
+    };
+    return plan(rows, db.games, central15, game => game.officialKey17 ||
+      (game.officialId15 ? 'deb-online.live:' + game.officialId15 : answer(game).row?.key)).map(action => {
+      const official = answer(action.game?.officialId15 ? action.game : action.row);
+      if (action.kind === 'new' && official.state === 'duplicate') return {...action, official, kind:'existing'};
+      return {...action, official};
+    });
+  }
+
   function preview(rows) {
-    const actions = plan(rows, db.games, central15);
+    const actions = officialActions(rows);
     const counter = kind => actions.filter(action => action.kind === kind).length;
     const history = RP17Trips.historicalRoutes(db, central15?.venues ?? [], completed);
     const summary = counter('new') + ' neu · ' + counter('existing') + ' vorhanden · ' + counter('changed') +
       ' geändert' + (counter('review') ? ' · ' + counter('review') + ' zu prüfen' : '');
     const cards = actions.map(action=>{
-      const g = action.row;
-      const fees = action.kind === 'new' ? autoFee(g) : null;
+      const source = action.row;
+      const official = action.official;
+      const g = official.state === 'matched' ? RefProOfficial.review(source, official.row) : source;
+      const fees = action.kind === 'new' && g.officialId15 ? autoFee(g) : null;
       const proposal = RP17Trips.knownRoute(db, RP17Trips.identify(g, central15?.venues ?? []), history);
       const controls = selected(action) ? '<input type="checkbox" name="pick" value="' + esc(g.uid) + '" checked aria-label="' +
-        esc([g.home,g.away].join(' – ')) + ' übernehmen">' : '';
-      const summaries = [g.league, g.venue, fees?.fee!=null ? money(fees.fee) : fees ? 'Honorar prüfen' : '',
+        esc([source.home,source.away].join(' – ')) + ' übernehmen">' : '';
+      const summaries = [g.officialLeague17 || 'Spielplanabgleich offen', g.venue, fees?.fee!=null ? money(fees.fee) : fees ? 'Honorar prüfen' : '',
         proposal && !proposal.review && !proposal.alternatives?.length ? 'Streckenvorschlag ' + proposal.totalKm + ' km' : ''].filter(Boolean).join(' · ');
-      return '<div class="rp17-easyref-row"><label>' + controls + '<span><strong>' + RP17ClubsFor(g) + '</strong><small>' +
+      const options = action.kind === 'new' && official.choices?.length ? '<label>Offizielles Spiel auswählen<select onchange="RefProEasyRef.showChoice(this)" name="official:' +
+        esc(source.uid) + '"><option value="">Später zuordnen</option>' + official.choices.map(row => '<option value="' +
+          esc(row.key) + '">' + esc(RefProOfficial.label(row)) + '</option>').join('') + '</select></label><small data-easyref-official aria-live="polite"></small>' : '';
+      return '<div class="rp17-easyref-row"><label>' + controls + '<span><strong data-easyref-teams>' + RP17ClubsFor(g) + '</strong><small>' +
         esc([date(g.date), g.time, summaries].filter(Boolean).join(' · ')) +
-        '</small></span><span class="pill">' + category[action.kind] + '</span></label>' +
+        '</small></span><span class="pill">' + category[action.kind] + '</span></label>' + options +
         (action.changes?.length ? '<small>Änderungen in EasyRef · ' + esc(review(action.changes)) + '</small>' : '') +
         (action.blocked?.length ? '<small>Zur Prüfung · ' + esc(review(action.blocked)) + '</small>' : '') + '</div>';
     }).join('');
@@ -189,10 +228,25 @@ globalThis.RefProEasyRef = (() => {
     updateSelection($('#modal form'));
   }
 
-  function persist(chosen, actions) {
+  function persist(chosen, actions, selections = new Map()) {
     const before = db.games;
     const beforeConflicts = db.calendar17Conflicts;
-    const next = apply(chosen, before, setup, central15, autoFee);
+    const claims = new Set(before.flatMap(game => [game.officialKey17,
+      !game.officialKey17 && game.officialId15 && 'deb-online.live:' + game.officialId15]).filter(Boolean));
+    const matches = new Map();
+    const accepted = chosen.filter(action => {
+      if (action.kind !== 'new') return true;
+      const key = selections.get(action.row.uid);
+      const row = action.official.state === 'matched' ? action.official.row : action.official.choices?.find(choice => choice.key === key);
+      if (row && claims.has(row.key)) return false;
+      if (row) { claims.add(row.key); matches.set(action.row.uid, row); }
+      return true;
+    });
+    const next = apply(accepted, before, row => {
+      const game = setup({...row, officialPending17:true});
+      const match = matches.get(row.uid);
+      return match ? RefProOfficial.review(game, match) : game;
+    }, central15, autoFee);
     const conflicts = actions.filter(action => action.blocked?.length).map(action=>action.row.uid);
     db.games = next.games;
     db.calendar17Conflicts = [...new Set(conflicts)];
@@ -207,18 +261,21 @@ globalThis.RefProEasyRef = (() => {
 
   function commit(event, rows) {
     event.preventDefault();
-    const picks = new Set(new FormData(event.currentTarget).getAll('pick'));
-    const actions = plan(rows, db.games, central15);
+    const form = new FormData(event.currentTarget);
+    const picks = new Set(form.getAll('pick'));
+    if (!picks.size) return;
+    const actions = officialActions(rows);
     const chosen = actions.filter(action=>picks.has(action.row.uid) && selected(action) || action.link || action.blocked?.length && !selected(action));
-    const count = persist(chosen, actions);
+    const count = persist(chosen, actions, new Map([...picks].map(uid => [uid, form.get('official:' + uid)])));
     if (!count) return;
     closeModal();
     RP17Features.setCalendarSummary(count, actions.filter(action=>action.blocked?.length).length);
     go('Spiele');
+    RefProOfficial.load().then(() => RP17Features.syncOfficial()).catch(() => {});
   }
 
   function sync(rows) {
-    const actions = plan(rows, db.games, central15);
+    const actions = officialActions(rows);
     const chosen = actions.filter(action=>selected(action) || action.link || action.blocked?.length);
     if (!chosen.length && !db.calendar17Conflicts?.length) return;
     if (!chosen.some(action=>selected(action) || action.link) && same(db.calendar17Conflicts ?? [],
@@ -227,5 +284,5 @@ globalThis.RefProEasyRef = (() => {
     if (count) RP17Features.setCalendarSummary(count, actions.filter(action=>action.blocked?.length).length);
   }
 
-  return {plan,apply,mark,selected,preview,updateSelection,commit,sync};
+  return {plan,apply,mark,selected,preview,updateSelection,showChoice,commit,sync};
 })();

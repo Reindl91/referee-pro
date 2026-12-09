@@ -1,3 +1,4 @@
+import '../assets/schedule-data17.js';
 import {browserDecision, browserLease, nextUtcDay, quotaError, readBrowserQuota} from './browser-quota.mjs';
 
 const limits = {
@@ -246,16 +247,7 @@ async function debFetch(url, mode, target, env, user, context) {
   if (!task) {
     task = (async () => {
       try {
-        let data;
-        if (mode === 'feed') {
-          const feed = asHttps(env.DEB_FEED_URL);
-          requireValue(feed, 503, 'Für die wettbewerbsübergreifende Suche fehlt der freigegebene Ergebnisfeed.');
-          await reserve(env, 'deb', user);
-          data = await upstreamJson(feed, {headers: env.DEB_FEED_TOKEN ? {Authorization: 'Bearer ' + env.DEB_FEED_TOKEN} : {}}, 'Der Ergebnisfeed');
-          requireValue(Array.isArray(data?.games), 502, 'Der Ergebnisfeed hat kein gültiges Spielverzeichnis geliefert.');
-        } else {
-          data = await legacyDeb(mode, target, env, user);
-        }
+        const data = await legacyDeb(mode, target, env, user);
         const games = verifiedRows(data.games);
         const catalog = Array.isArray(data[mode]) ? data[mode].filter(row => row && debTarget(row.url))
           .slice(0, 1000).map(({name, url, divisionId, tariff}) => ({name, url, divisionId, tariff})) : [];
@@ -274,6 +266,59 @@ async function debFetch(url, mode, target, env, user, context) {
   }
   try { return response(await task); }
   finally { if (pendingDeb.get(key) === task) pendingDeb.delete(key); }
+}
+
+const scheduleCacheName = 'official-schedule-v1';
+const scheduleLifetime = 6 * 60 * 60_000;
+
+async function sharedSchedule(request, env) {
+  requireValue(env.DEB_ACCESS_ENABLED === 'true' && asHttps(env.DEB_FEED_URL), 503,
+    'Für DEB und BEV ist noch kein freigegebener Spielplanfeed hinterlegt.', 21_600);
+  requireValue(env.BUDGET, 503, 'Der gemeinsame Spielplanspeicher ist nicht verbunden.');
+  const object = env.BUDGET.get(env.BUDGET.idFromName(scheduleCacheName));
+  return object.fetch(new Request('https://budget.invalid/official-schedule', {
+    headers: request.headers.has('If-None-Match') ? {'If-None-Match':request.headers.get('If-None-Match')} : {}
+  }));
+}
+
+async function refreshSchedule(storage, env, previous) {
+  const now = Date.now(), url = asHttps(env.DEB_FEED_URL);
+  if (!url || env.DEB_ACCESS_ENABLED !== 'true') return previous;
+  try {
+    await reserve(env, 'deb', {id:scheduleCacheName});
+    const data = await upstreamJson(url, {headers:env.DEB_FEED_TOKEN ? {Authorization:'Bearer ' + env.DEB_FEED_TOKEN} : {}},
+      'Der freigegebene Spielplanfeed');
+    const feed = RefProScheduleData.feed(data);
+    requireValue(feed, 502, 'Der Spielplanfeed enthält kein gültiges Spielverzeichnis.', 3600);
+    const payload = JSON.stringify(feed);
+    requireValue(payload.length <= 2_500_000, 502, 'Der Spielplanfeed muss auf den relevanten Zeitraum begrenzt werden.', 3600);
+    const slices = payload.match(/[\s\S]{1,24000}/g) || ['{}'];
+    const keys = slices.map((_, i) => 'schedule:part:' + i);
+    const state = {keys, checked:now, expires:now + scheduleLifetime, availableUntil:now + 7 * 86400_000};
+    await storage.transaction(async tx => {
+      await tx.put(Object.fromEntries(keys.map((key, i) => [key, slices[i]])));
+      if (previous?.keys?.length > keys.length) await tx.delete(previous.keys.slice(keys.length));
+      await tx.put('schedule:info', state);
+    });
+    return {...state, payload};
+  } catch (error) {
+    const updated = {...previous, expires:now + Math.max(900, error.retry || 0) * 1000,
+      problem:error instanceof ServiceError ? error.message : 'Der Spielplanfeed ist derzeit nicht erreichbar.'};
+    const {payload, ...info} = updated;
+    await storage.put('schedule:info', info);
+    return updated;
+  }
+}
+
+function scheduleReply(state, request) {
+  const retry = Math.max(1, Math.ceil((state.expires - Date.now()) / 1000));
+  if (!state.payload || Date.now() >= state.availableUntil) {
+    return response({message:state.problem || 'Der Spielplanfeed wird derzeit vorbereitet.'}, 503, {'Retry-After':String(retry)});
+  }
+  const etag = '"schedule-' + state.checked + '"';
+  const headers = {'ETag':etag, 'Cache-Control':'private, no-store', 'X-Content-Type-Options':'nosniff',
+    'Content-Type':'application/json', 'X-RefPro-Schedule-Refresh':String(retry), 'X-RefPro-Schedule-Stale':state.problem ? '1' : '0'};
+  return request.headers.get('If-None-Match') === etag ? new Response(null, {status:304, headers}) : new Response(state.payload, {headers});
 }
 
 export class Budget {
@@ -302,8 +347,25 @@ export class Budget {
     });
   }
 
+  async schedule(request) {
+    if (!this.scheduleTask) {
+      this.scheduleTask = (async () => {
+        const info = await this.storage.get('schedule:info') ?? {};
+        let payload = '';
+        if (info.keys?.length) {
+          const chunks = await this.storage.get(info.keys);
+          payload = info.keys.map(key => chunks.get(key)).join('');
+        }
+        const previous = {...info, payload};
+        return info.expires > Date.now() ? previous : refreshSchedule(this.storage, this.env, previous);
+      })().finally(() => { this.scheduleTask = null; });
+    }
+    return scheduleReply(await this.scheduleTask, request);
+  }
+
   async fetch(request) {
     const action = new URL(request.url).pathname;
+    if (action === '/official-schedule' && request.method === 'GET') return this.schedule(request);
     const body = await request.json();
     if (action === '/status') {
       const counts = await this.storage.get([...Object.keys(limits).map(name => 'total:' + name), 'browser']);
@@ -370,7 +432,8 @@ export default {
           timezone: 'UTC'
         });
       }
-      if (service === 'deb' && endpoint === 'deb/' + mode && request.method === 'GET' && Object.hasOwn(ttlSeconds, mode)) {
+      if (endpoint === 'deb/feed' && request.method === 'GET' && !url.search) return await sharedSchedule(request, env);
+      if (service === 'deb' && endpoint === 'deb/' + mode && request.method === 'GET' && Object.hasOwn(ttlSeconds, mode) && mode !== 'feed') {
         requireValue(env.DEB_ACCESS_ENABLED === 'true', 503, 'Der DEB-LIVE-Abruf ist noch nicht freigegeben.');
         const target = url.searchParams.has('url') ? debTarget(url.searchParams.get('url')) : '';
         requireValue(['competitions', 'feed'].includes(mode) ? !url.searchParams.has('url') : !!target,

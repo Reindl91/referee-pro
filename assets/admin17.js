@@ -118,6 +118,14 @@
         !RefProClubs.validate(value)) {
       throw Error('Ungültige RefPro-Inhaltsdatei.');
     }
+    if (value.schedule17) {
+      const plan = RefProScheduleData.feed(value.schedule17);
+      if (!plan || plan.games.length !== value.schedule17.games.length ||
+          typeof value.schedule17.rights !== 'string' || !value.schedule17.rights.trim()) {
+        throw Error('Der Spielplan braucht gültige öffentliche Spielzeilen und einen Nutzungsnachweis.');
+      }
+      value = {...value, schedule17:{...plan, rights:value.schedule17.rights.trim().slice(0,350)}};
+    }
     value = RefProClubs.withDefaults(RefProFees.withDefaults(value));
     const error = (kind, position, reason) => { throw Error(kind + ', Eintrag ' + (position + 1) + ' · ' + reason); };
     const text = value => typeof value === 'string' && value.trim().length > 0;
@@ -284,6 +292,10 @@
     const kind = $('kind').value;
     $('version').value = content.version;
     $('club-logo-switch').hidden = kind !== 'clubs';
+    $('schedule-upload').hidden = kind !== 'results';
+    $('schedule-summary').textContent = content.schedule17 ? content.schedule17.games.length + ' offizielle Spielzeilen im Entwurf.' :
+      'Für diesen Bereich liegt noch kein veröffentlichter Spielplan vor.';
+    $('schedule-rights').value = content.schedule17?.rights || $('schedule-rights').value;
     $('club-logos-enabled').checked = content.clubLogosEnabled === true;
     $('content-details').textContent = (revision ? 'Cloud-Revision ' + revision : 'Ausgangsdaten aus dem Projekt') +
       ' · ' + content[kind].length + ' Einträge' +
@@ -317,7 +329,7 @@
   async function publish() {
     if (!ready || contentBusy || !content) return;
     try {
-      validate(content);
+      content = validate(content);
       if (!confirm('Diese Inhalte für alle freigeschalteten Konten veröffentlichen?')) return;
       contentBusy = true;
       $('publish').disabled = true;
@@ -416,6 +428,21 @@
     link.download = 'refpro-inhalte.json';
     link.click();
     setTimeout(() => URL.revokeObjectURL(url), 1000);
+  };
+  $('schedule-file').onchange = async event => {
+    const input = event.target;
+    const file = input.files[0];
+    if (!content || !file) return;
+    try {
+      if (file.size > 1_000_000) throw Error('Die Spielplandatei ist größer als 1 MB.');
+      const rights = $('schedule-rights').value.trim();
+      const schedule17 = {...JSON.parse(await file.text()), rights};
+      content = validate({...content, schedule17});
+      changed = true;
+      drawContent();
+      setMessage('Spielplan zum Entwurf hinzugefügt.');
+    } catch (error) { showError(error); }
+    finally { input.value = ''; }
   };
   $('import').onchange = async event => {
     const input = event.target;

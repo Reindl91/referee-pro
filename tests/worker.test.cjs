@@ -191,3 +191,38 @@ test('browser budget blocks upstream sessions at the free limit, preserves feed 
     assert.equal(browserRun.limitSeconds, 600);
   } finally { global.fetch = original; }
 });
+
+test('shares the authorized schedule snapshot across accounts and returns 304 without new upstream reads', async () => {
+  const {default:worker, Budget} = await import('../worker/index.mjs');
+  const original = global.fetch;
+  const env = {SUPABASE_URL:'https://supabase.example.invalid', SUPABASE_PUBLISHABLE_KEY:'fixture',
+    DEB_FEED_URL:'https://feed.example.invalid/fixtures', DEB_FEED_TOKEN:'test-feed-token', DEB_ACCESS_ENABLED:'true'};
+  env.BUDGET = budgetFixture(Budget, env);
+  let requests = 0;
+  global.fetch = async (input, options) => {
+    const url = new URL(input);
+    if (url.hostname === 'supabase.example.invalid') return Response.json({status:'active', role:'referee',
+      id:options.headers.Authorization.includes('first') ? '00000000-0000-4000-8000-000000000001' : '00000000-0000-4000-8000-000000000002'});
+    assert.equal(url.hostname, 'feed.example.invalid');
+    assert.equal(options.headers.Authorization, 'Bearer test-feed-token');
+    requests++;
+    return Response.json({coverage:{from:'2026-12-01', to:'2027-01-08', complete:true}, games:[
+      {id:'match-1', org:'BEV', league:'Landesliga', home:'Test Heim', away:'Test Gast', date:'2027-01-08', time:'19:30',
+        scheduleSource:'https://deb-online.live/liga/lev/bev/senioren/', privateField:'discard'}
+    ]});
+  };
+  const fetchSchedule = (name, etag) => worker.fetch(new Request('https://preview.example.invalid/api/refpro/deb/feed',
+    {headers:{Authorization:'Bearer ' + name.repeat(15), ...(etag ? {'If-None-Match':etag} : {})}}), env, {});
+  try {
+    const results = await Promise.all([fetchSchedule('first'), fetchSchedule('second')]);
+    const data = await results[0].json();
+    assert.equal(data.games[0].league, 'Landesliga');
+    assert.equal(data.games[0].privateField, undefined);
+    assert.equal(results[1].status, 200);
+    assert.equal((await fetchSchedule('second', results[1].headers.get('ETag'))).status, 304);
+    assert.equal(requests, 1);
+    env.DEB_ACCESS_ENABLED = 'false';
+    assert.equal((await fetchSchedule('first')).status, 503);
+    assert.equal(requests, 1);
+  } finally { global.fetch = original; }
+});

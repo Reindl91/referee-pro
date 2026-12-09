@@ -1,0 +1,136 @@
+globalThis.RefProSchedule = (() => {
+  const norm = RefProClubs.norm;
+  const canonical = value => norm(String(value ?? '').replace(/(?<=[\p{L}])\?(?=e\b)/gu, 'ß'))
+    .replace(/\bstr\b/g, 'strasse').replace(/ae/g, 'a').replace(/oe/g, 'o').replace(/ue/g, 'u');
+  const minutes = value => value ? Number(value.slice(0, 2)) * 60 + Number(value.slice(3, 5)) : null;
+  const ageOf = value => /\bu\s?(7|9|11|13|15|17|20|23)\b/i.exec(norm(value))?.[1] || '';
+  const sideAge = (name, row) => ageOf(name) || ageOf(row.age || row.league);
+  const reserve = name => /\s(i{1,3}|iv|[123]b)\s*$/i.exec(norm(name))?.[1] || '';
+
+  function teamMatch(input, row, side, content) {
+    const official = row[side];
+    const presentAge = ageOf(input), officialAge = sideAge(official, row);
+    if (presentAge && officialAge && presentAge !== officialAge ||
+        reserve(input) && reserve(official) && reserve(input) !== reserve(official)) return false;
+    const inputNames = [input].map(canonical);
+    if ([official, ...row[side + 'Aliases']].some(value => inputNames.includes(canonical(value)))) return true;
+    const league = [row.league, row.division].filter(Boolean).join(' ');
+    const club = RefProClubs.resolve(input, league, content);
+    const counterpart = RefProClubs.resolve(official, league, content);
+    const officialId = row[side + 'Club'];
+    return Boolean(club?.id && (club.id === counterpart?.id || club.id === officialId));
+  }
+
+  function compare(game, row, content) {
+    if (game.date !== row.date || !game.home || !game.away || !row.league || !row.org ||
+        !teamMatch(game.home, row, 'home', content) || !teamMatch(game.away, row, 'away', content)) return null;
+    const localTime = minutes(RefProScheduleData.time(game.time)), officialTime = minutes(row.time);
+    const difference = localTime !== null && officialTime !== null ? Math.abs(localTime - officialTime) : null;
+    if (difference !== null && difference > 15) return null;
+    const venues = content?.venues ?? [];
+    const localArena = RefProAddress.matchVenue(game, venues, false);
+    const remoteArena = RefProAddress.matchVenue({venue:row.venue, city:row.city}, venues, false);
+    const localCity = RefProAddress.fromGame(game).city || game.city;
+    if (localArena?.id && remoteArena?.id && localArena.id !== remoteArena.id) return null;
+    if (localCity && row.city && canonical(localCity) !== canonical(row.city) && !(localArena?.id && localArena.id === remoteArena?.id)) return null;
+    const localVenue = canonical(game.venue || game.calendarLocation);
+    const officialVenue = canonical(row.venue);
+    const venue = (officialVenue && localVenue && (officialVenue === localVenue ||
+      (' ' + officialVenue + ' ').includes(' ' + localVenue + ' ') && localVenue.length > 8)) ||
+      (localArena?.id && localArena.id === remoteArena?.id);
+    const place = Boolean(localCity && row.city && canonical(localCity) === canonical(row.city));
+    return {row, difference, venue:Boolean(venue), rank:(difference === null ? 0 : 20 - difference) + (venue ? 18 : place ? 4 : 0)};
+  }
+
+  function index(feeds) {
+    const byKey = new Map(), byDate = new Map(), conflicts = new Map(), coverages = [];
+    for (const feed of feeds) {
+      if (!feed) continue;
+      if (feed.coverage) coverages.push(feed.coverage);
+      for (const row of feed.games) {
+        const existing = byKey.get(row.key);
+        if (existing && [existing.date, existing.home, existing.away, existing.league].some((value, i) =>
+          value !== [row.date, row.home, row.away, row.league][i])) {
+          const dated = conflicts.get(row.key) || [existing];
+          dated.push(row);
+          conflicts.set(row.key, dated);
+          continue;
+        }
+        if (!existing || row.status === 'Beendet' && (existing.status !== 'Beendet' || row.periods.length >= existing.periods.length)) byKey.set(row.key, row);
+      }
+    }
+    for (const row of byKey.values()) {
+      if (conflicts.has(row.key)) continue;
+      if (!byDate.has(row.date)) byDate.set(row.date, []);
+      byDate.get(row.date).push(row);
+    }
+    return {byKey, byDate, conflicts, coverages};
+  }
+
+  function match(game, schedules, content) {
+    if (game.officialKey17 || game.officialId15) {
+      const candidates = game.officialKey17 ? [schedules.byKey.get(game.officialKey17)].filter(Boolean) :
+        [...schedules.byKey.values()].filter(row => row.id === game.officialId15 && row.key.startsWith('deb-online.live:'));
+      return candidates.length === 1 && !schedules.conflicts.has(candidates[0].key) ? {state:'matched', row:candidates[0]} : {state:'pending'};
+    }
+    const matches = (schedules.byDate.get(game.date) ?? []).map(row => compare(game, row, content)).filter(Boolean)
+      .sort((a, b) => b.rank - a.rank || a.row.key.localeCompare(b.row.key));
+    const covered = schedules.coverages.some(window => game.date >= window.from && game.date <= window.to);
+    const [top, next] = matches;
+    if (!top) return {state:covered ? 'unmatched' : 'pending'};
+    if (!covered || next && top.rank - next.rank < 10) return {state:'review', choices:matches.map(choice => choice.row)};
+    return {state:'matched', row:top.row};
+  }
+
+  function complete(game) {
+    const row = game.result15;
+    if (row?.status !== 'Beendet' || !Number.isInteger(row.hs) || !Number.isInteger(row.as)) return false;
+    if (game.resultManual15 || row.officialComplete17 === true) return true;
+    const periods = row.periods?.split(' · ').filter(Boolean) ?? [];
+    if (!game.officialId15 || !row.source || periods.length < 3) return false;
+    const regular = periods.slice(0, 3).map(value => value.split(':').map(Number));
+    const tied = regular.every(pair => pair.length === 2 && pair.every(Number.isFinite)) &&
+      regular.reduce((sum, [home, away]) => sum + home - away, 0) === 0;
+    return !tied || row.hs === row.as || Boolean(row.finish || row.overtime || row.shootout || periods[3]);
+  }
+
+  function apply(game, row, content, fee) {
+    if (game.officialKey17 && game.officialKey17 !== row.key || game.officialId15 && game.officialId15 !== row.id) return game;
+    const next = {...game, officialId15:row.id, officialKey17:row.key, officialPending17:false};
+    if (row.league) {
+      next.officialLeague17 = row.league;
+      if (!game.league || game.calendarUid || /^unbekannt$/i.test(game.league)) next.league = row.league;
+    }
+    next.deb16 = {source:row.report, scheduleSource:row.scheduleSource, org:row.org, age:row.age,
+      division:row.division, phase:row.phase, number:row.number, home:row.home, away:row.away, venue:row.venue, city:row.city};
+    if (row.phase) next.competitionPhase17 = row.phase;
+    if (!next.number && row.number) next.number = row.number;
+    for (const side of ['home', 'away']) {
+      const supplied = row[side + 'Club'];
+      const club = supplied && RefProClubs.list(content).find(entry => entry.id === supplied) ||
+        RefProClubs.resolve(row[side], [row.league, row.division].join(' '), content);
+      if (club) next[side + 'Club17'] = club.id;
+    }
+    if (!game.address && !game.address17 && row.venue) {
+      const venue = RefProClubs.importVenue({...next, venue:row.venue, city:row.city}, content);
+      for (const field of ['venue', 'city', 'address', 'address17', 'arenaId17']) if (venue[field]) next[field] = venue[field];
+    }
+    if (fee && row.league && !RefProFees.protectedFee(game) && game.date >= fee.today) {
+      const proposed = fee.quote({...next, tariff:''});
+      if (proposed.fee != null) Object.assign(next, proposed);
+    }
+    if (!complete(game) && !game.resultManual15 && row.status !== 'Geplant' &&
+        (row.status !== 'Beendet' || row.hs !== null && row.as !== null) &&
+        (game.result15?.status !== 'Beendet' || row.status === 'Beendet')) {
+      const old = game.result15?.hs === row.hs && game.result15?.as === row.as ? game.result15 : {};
+      const result = {id:row.id, status:row.status, hs:row.hs, as:row.as, finish:row.finish || old.finish || '',
+        periods:row.periods.length >= (old.periods?.length ?? 0) ? row.periods : old.periods,
+        overtime:row.overtime || old.overtime || '', shootout:row.shootout || old.shootout || '', source:row.report || old.source || '',
+        officialComplete17:row.complete};
+      const {checked, ...previous} = game.result15 ?? {};
+      if (!RefProData.equal(result, previous)) next.result15 = {...result, checked:new Date().toISOString()};
+    }
+    return next;
+  }
+  return {index, match, apply, complete};
+})();

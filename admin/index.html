@@ -47,6 +47,12 @@
         <p id="content-details"></p>
         <label id="content-filter-label">In diesem Bereich suchen<input id="content-filter" type="search"></label>
         <label id="club-logo-switch" hidden><input id="club-logos-enabled" type="checkbox"> Einzeln freigegebene Vereinslogos anzeigen</label>
+        <fieldset id="schedule-upload" hidden>
+          <legend>Freigegebener öffentlicher Spielplan</legend>
+          <p id="schedule-summary"></p>
+          <label>Nachweis der Nutzungsberechtigung für den Spielplan<input id="schedule-rights" maxlength="350"></label>
+          <label class="file-label">Spielplan als JSON zum Entwurf hinzufügen<input id="schedule-file" type="file" accept=".json,application/json"></label>
+        </fieldset>
         <div id="rows"></div>
         <div class="toolbar actions">
           <button id="publish">Veröffentlichen</button>
@@ -71,6 +77,7 @@
   <script src="../assets/clubs17-data.js"></script>
   <script src="../assets/catalog17-data.js"></script>
   <script src="../assets/clubs17.js"></script>
+  <script src="../assets/schedule-data17.js"></script>
   <script src="../assets/admin17.js"></script>
 </body>
 </html>

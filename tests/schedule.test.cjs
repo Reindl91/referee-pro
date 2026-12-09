@@ -1,0 +1,74 @@
+const test = require('node:test');
+const assert = require('node:assert/strict');
+for (const name of ['data17', 'address17', 'clubs17-data', 'catalog17-data', 'clubs17', 'schedule-data17', 'fees17-data', 'fees17', 'schedule17']) {
+  require('../assets/' + name + '.js');
+}
+const content = {...RefProClubs.withDefaults(require('../data/content.json')), fees:RefProSeasonFees.rows};
+const coverage = {from:'2026-12-01', to:'2027-01-30', complete:true};
+const base = {id:'test-id', date:'2027-01-08', time:'19:30', home:'EC Bad Tölz', away:'EV Füssen',
+  org:'DEB', league:'DEB DNL', age:'U20', division:'Division 2', city:'Bad Tölz', venue:'Eisstadion Bad Tölz'};
+const official = (data = {}) => ({...base,...data, report:'https://deb-online.live/spielbericht/?gameId=' + (data.id || base.id)});
+const makeIndex = (games, complete = true) => RefProSchedule.index([RefProScheduleData.feed({games, coverage:complete ? coverage : null})]);
+const local = {date:base.date, season:'2026/27', time:'19:28', home:'Tölzer Löwen', away:'EVF', calendarLocation:'Hacker-Pschorr Arena'};
+
+test('matches DEB and BEV classes by official fixture details rather than the club', () => {
+  for (const [org, league, division, age, phase] of [
+    ['DEB', 'Oberliga Süd', '', '', 'Pre-Playoffs'], ['DEB','DNL','Division 2','U20','Hauptrunde'],
+    ['DEB','U17','Division 1','U17','Meisterrunde Halbfinale'], ['DEB','DFEL','','Frauen','Hauptrunde'],
+    ['BEV','Landesliga','Gruppe A','Senioren','Hauptrunde'], ['BEV','Nachwuchs','Bayernliga','U17','Hauptrunde']
+  ]) {
+    const result = RefProSchedule.match(local, makeIndex([official({org, league, division, age, phase, number:'4711'})]), content);
+    assert.equal(result.state, 'matched', league);
+    assert.equal(result.row.org, org);
+    assert.equal(result.row.league, league);
+    assert.equal(result.row.number, '4711');
+  }
+  assert.equal(RefProSchedule.match(local, makeIndex([official({league:'', org:'DEB'})]), content).state, 'unmatched');
+  assert.equal(RefProSchedule.match({...local, time:'20:05'}, makeIndex([official()]), content).state, 'unmatched');
+  assert.equal(RefProSchedule.match({...local, home:local.away, away:local.home}, makeIndex([official()]), content).state, 'unmatched');
+});
+
+test('keeps closely scheduled games in the same rink distinct and asks on partial coverage', () => {
+  const u17 = official({id:'age-17', age:'U17', league:'DEB U17', time:'19:25'});
+  const index = makeIndex([official(), u17]);
+  const ambiguous = RefProSchedule.match(local, index, content);
+  assert.equal(ambiguous.state, 'review');
+  assert.deepEqual(new Set(ambiguous.choices.map(row => row.id)), new Set(['test-id','age-17']));
+  assert.equal(RefProSchedule.match({...local, home:'Tölzer Löwen U20'}, index, content).row.id, 'test-id');
+  assert.equal(RefProSchedule.match(local, makeIndex([official()], false), content).state, 'review');
+  assert.equal(RefProSchedule.match(local, makeIndex([], false), content).state, 'pending');
+  assert.equal(RefProSchedule.match(local, makeIndex([official({id:'different', time:'18:30'})]), content).state, 'unmatched');
+});
+
+test('holds official ID and personal data through result enrichment and only quotes known assignments', () => {
+  const match = RefProSchedule.match(local, makeIndex([official({number:'4711', phase:'Hauptrunde'})]), content);
+  const fee = {today:'2026-12-22', quote:game => ({fee:RefProFees.quote(game, content.fees)?.amount ?? null})};
+  const assigned = RefProSchedule.apply({...local, notes:'Privat', km:52, role:'Linienrichter', system:'3'}, match.row, content, fee);
+  assert.equal(assigned.fee, 135);
+  assert.equal(assigned.officialId15, 'test-id');
+  assert.equal(assigned.homeClub17, 'bad-toelz');
+  assert.equal(assigned.awayClub17, 'fuessen');
+  assert.equal(assigned.number, '4711');
+  assert.equal(assigned.result15, undefined);
+  const confirmed = {...assigned, fee:888, feeConfirmed:true};
+  const completed = RefProScheduleData.row(official({status:'Beendet', hs:4, as:3, periods:['1:0','1:2','1:1'], finish:'SO', shootout:'1:0'}));
+  assert.equal(RefProSchedule.match({...confirmed, date:'2027-01-12'}, makeIndex([completed]), content).row.id, 'test-id');
+  const result = RefProSchedule.apply(confirmed, completed, content, fee);
+  assert.equal(result.fee, 888);
+  assert.equal(result.km, 52);
+  assert.equal(result.notes, 'Privat');
+  assert.equal(result.result15.shootout, '1:0');
+  assert.equal(result.result15.finish, 'Penaltyschießen');
+  assert.ok(RefProSchedule.complete(result));
+  assert.equal(RefProSchedule.complete({...result, result15:{...result.result15, finish:'', shootout:''}}), false);
+  assert.equal(RefProSchedule.apply({...local, role:'Linienrichter'}, match.row, content, fee).fee, undefined);
+});
+
+test('drops unofficial rows and metadata and handles address encoding', () => {
+  assert.equal(RefProScheduleData.row({...base, source:'https://example.invalid/spielbericht/?gameId=x'}), null);
+  assert.equal(RefProScheduleData.row(official({date:'31.02.2027'})), null);
+  assert.equal(RefProScheduleData.row({...official(), referee:'private fixture', accessToken:'fixture'}).referee, undefined);
+  const city = 'Bad Tölz';
+  assert.equal(RefProSchedule.match({...local, calendarLocation:'', venue:'Musterstra?e Arena', city},
+    makeIndex([official({venue:'Musterstraße Arena', city})]), content).state, 'matched');
+});
