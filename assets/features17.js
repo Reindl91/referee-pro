@@ -2,6 +2,7 @@ const RP17Features = (() => {
   const msHour = 3_600_000;
   const settings = () => db.ui17 ??= {};
   let calendarBusy = false, calendarSummary = '', debTask, debMessage = '';
+  let addressMessage = '';
   let nextCalendar = 0, nextDeb = 0;
   const quote = value => esc(JSON.stringify(value));
 
@@ -134,11 +135,30 @@ const RP17Features = (() => {
     status.textContent = (saved?.officialLeague17 ? 'Offizielle Spielklasse: ' + saved.officialLeague17 + '. ' : '') + message;
   }
 
+  function repairCalendarAddresses() {
+    const original = db.games;
+    let count = 0;
+    const updated = original.map(game => {
+      const address = RefProAddress.calendarAddressRepair(game);
+      if (!address) return game;
+      count++;
+      return {...game, venue:RefProAddress.venueName(game.venue), city:address.city, address17:address, address:RefProAddress.format(address)};
+    });
+    if (!count) return;
+    db.games = updated;
+    if (!save()) { db.games = original; return; }
+    addressMessage = count === 1 ? 'Eine Stadionadresse wurde korrigiert.' : count + ' Stadionadressen wurden korrigiert.';
+    render();
+  }
+
   function gamesPanel() {
+    const repairAvailable = db.games.some(RefProAddress.calendarAddressRepair);
     return '<div class="card"><h2>Spielplan und Ergebnisse</h2><p id="rp17-deb-message" class="muted" role="status">' + esc(debMessage) + '</p>' +
       (RP17.active() ? '<button class="secondary" onclick="RP17Features.manualDeb(this)">Mit DEB LIVE abgleichen</button> <button class="secondary" onclick="RP17Features.manualDeb(this,true)">Liga und Honorar neu prüfen</button>' :
         '<p>Melde dich für den automatischen Ergebnisabgleich an.</p>') +
       (calendarSummary ? '<p role="status">EasyRef · ' + esc(calendarSummary) + '</p>' : '') +
+      (repairAvailable ? '<p><button class="secondary" onclick="RP17Features.repairCalendarAddresses()">EasyRef-Stadionadressen korrigieren</button></p>' : '') +
+      (addressMessage ? '<p role="status">' + esc(addressMessage) + '</p>' : '') +
       (db.calendar17Conflicts?.length ? '<p>' + db.calendar17Conflicts.length +
         ' EasyRef-Einteilungen benötigen eine manuelle Prüfung. <button class="secondary" onclick="calendarImport()">EasyRef öffnen</button></p>' : '') + '</div>';
   }
@@ -204,7 +224,7 @@ const RP17Features = (() => {
   };
 
   return {featuresPanel, changeSetting, setCalendarSummary, fetchCalendarForm, background,
-    manualDeb, feeLookup, gamesPanel, officialCard, archivedReceipts, expenses, pickSeason, pickView, refreshResult,
+    manualDeb, feeLookup, gamesPanel, repairCalendarAddresses, officialCard, archivedReceipts, expenses, pickSeason, pickView, refreshResult,
     syncOfficial: () => debSync(true)};
 })();
 

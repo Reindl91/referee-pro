@@ -769,6 +769,44 @@ test('mobile and desktop app migrate, synchronize, resolve conflicts and export 
     await nav(pending.page, 'Spiele');
     await visible(remoteLogo);
     assert.equal(deliveredLogos, 1);
+
+    const rosenheimLocation = 'St?dtisches Eisstadion - 83022,Rosenheim,Jahnstraße 1,';
+    const ics = ['BEGIN:VCALENDAR','VERSION:2.0','BEGIN:VEVENT','UID:address-fixture@example.invalid','DTSTART:20270118T193000',
+      'SUMMARY:Adressimport Heim - Adressimport Gast','LOCATION:' + rosenheimLocation.replaceAll(',', '\\,'),
+      'END:VEVENT','END:VCALENDAR'].join('\r\n');
+    await nav(pc.page, 'Spiele');
+    await pc.page.getByRole('button', {name:'EasyRef importieren'}).click();
+    await pc.page.locator('input[accept=".ics,text/calendar"]').setInputFiles({name:'easyref.ics', mimeType:'text/calendar', buffer:Buffer.from(ics)});
+    await pc.page.getByRole('button', {name:'Alle übernehmen'}).click();
+    await pc.page.waitForFunction(() => db.games.some(game => game.calendarUid === 'address-fixture@example.invalid' &&
+      game.venue === 'Städtisches Eisstadion' && game.address17?.postalCode === '83022' && game.address17?.city === 'Rosenheim'));
+    await pc.page.evaluate(location => {
+      const base = {date:'2027-01-19', time:'19:30', season:'2026/27', status:'Eingeteilt', league:'Unbekannt', away:'Testgast',
+        venue:location, calendarLocation:location, km:42, fee:123, feeConfirmed:true, notes:'Bestehender Vermerk',
+        city:'Rosenheim, Jahnstraße 1', address:'St?dtisches Eisstadion - 83022, Rosenheim, Jahnstraße 1, Deutschland',
+        address17:{street:'St?dtisches Eisstadion -', houseNumber:'83022', postalCode:'', city:'Rosenheim, Jahnstraße 1', country:'Deutschland'}};
+      db.games.push({...base, id:'legacy-address-a', calendarUid:'legacy-a', home:'Adresskorrektur Einzelspiel'},
+        {...base, id:'legacy-address-b', calendarUid:'legacy-b', home:'Adresskorrektur Sammlung'},
+        {...base, id:'custom-address', calendarUid:'custom-address', home:'Manuelle Korrektur', address:'Testweg 10, 83022 Rosenheim, Deutschland',
+          address17:{street:'Testweg', houseNumber:'10', postalCode:'83022', city:'Rosenheim', country:'Deutschland'}});
+      save();
+      go('Spiele');
+    }, rosenheimLocation);
+    await pc.page.getByRole('button', {name:'Einteilung', exact:true}).click();
+    await pc.page.locator('#glist .card').filter({hasText:'Adresskorrektur Einzelspiel'}).getByRole('button', {name:'Bearbeiten'}).click();
+    const correctedFields = pcTrip.locator('[data-address=game]');
+    for (const [label, expected] of [['Straße','Jahnstraße'], ['Hausnummer','1'], ['PLZ','83022'], ['Ort','Rosenheim']]) {
+      assert.equal(await correctedFields.getByLabel(label, {exact:true}).inputValue(), expected);
+    }
+    assert.equal(await pcTrip.getByLabel('Eishalle', {exact:true}).inputValue(), 'Städtisches Eisstadion');
+    await pcTrip.getByRole('button', {name:'Speichern', exact:true}).click();
+    await pc.page.waitForFunction(() => db.games.find(game => game.id === 'legacy-address-a').address17.postalCode === '83022');
+    await pc.page.getByRole('button', {name:'EasyRef-Stadionadressen korrigieren'}).click();
+    await visible(pc.page.getByText('Eine Stadionadresse wurde korrigiert.'));
+    assert.deepEqual(await pc.page.evaluate(() => db.games.filter(game => ['legacy-address-a','legacy-address-b','custom-address'].includes(game.id))
+      .map(game => [game.address17.street,game.address17.houseNumber,Number(game.km),game.fee,game.notes])),
+      [['Jahnstraße','1',42,123,'Bestehender Vermerk'], ['Jahnstraße','1',42,123,'Bestehender Vermerk'], ['Testweg','10',42,123,'Bestehender Vermerk']]);
+
     await admin.page.getByRole('button', {name: 'Systemstatus'}).click();
     await visible(admin.page.getByText('Privater Speicher', {exact: true}));
     await visible(admin.page.getByText('Kalenderabrufe (RefPro, pro UTC-Tag)', {exact: true}));

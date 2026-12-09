@@ -5,7 +5,8 @@ globalThis.RefProAddress = (() => {
     CH: ['Schweiz', 'CHE', 'Switzerland', 'Suisse'], CZ: ['Tschechien', 'CZE'], FR: ['Frankreich', 'FRA', 'France'],
     IT: ['Italien', 'ITA', 'Italy'], NL: ['Niederlande', 'NLD'], PL: ['Polen', 'POL']
   };
-  const clean = value => String(value ?? '').replace(/stra[?�]e\b/giu, match => match[0] + 'traße').replace(/\s+/g, ' ').trim();
+  const clean = value => String(value ?? '').replace(/stra[?�]e\b/giu, match => match[0] + 'traße')
+    .replace(/\bst[?�]dtische([snmr]?)\b/giu, (match, ending) => match[0] + 'tädtische' + ending).replace(/\s+/g, ' ').trim();
   const norm = value => clean(value).toLowerCase().replace(/ß/g, 'ss').normalize('NFD')
     .replace(/\p{M}/gu, '').replace(/[^a-z0-9]+/g, ' ').trim();
   const countryCode = value => {
@@ -29,7 +30,7 @@ globalThis.RefProAddress = (() => {
     return match ? {street: clean(match[1]), houseNumber: clean(match[2])} : {street: text, houseNumber: ''};
   };
 
-  function parse(raw, defaultCountry = 'Deutschland') {
+  function parseParts(raw, defaultCountry) {
     const parts = String(raw ?? '').split(/[,·\n]/).flatMap(part => {
       const match = /^(.*?\p{L}.*?)\s+((?:(?:DE|AT|CH)-)?\d{4,5}\s+\p{L}.*)$/iu.exec(clean(part));
       return match ? match.slice(1) : [part];
@@ -47,6 +48,38 @@ globalThis.RefProAddress = (() => {
     return cleanAddress({...splitStreet(street), postalCode, city, country});
   }
 
+  function calendarParts(raw) {
+    const text = String(raw ?? '').trim();
+    const match = /^(.*?)\s+[-–—]\s+(\S.*)$/s.exec(text);
+    if (!match) return {name:'', address:text};
+    const [, label, tail] = match;
+    const postalFirst = /^(?:(?:DE|AT|CH)-)?\d{4,5}(?=[,·\s]|$)/i.test(tail);
+    if (postalFirst && splitStreet(label).houseNumber) return {name:'', address:label + ', ' + tail};
+    const arenaName = /(?:arena|stadion|eishalle|eissport[ -]?(?:halle|zentrum)|ice rink)\b/i.test(label);
+    const address = parseParts(tail, 'Deutschland');
+    if (address.postalCode && (postalFirst && arenaName || address.street && address.houseNumber)) return {name:clean(label), address:tail};
+    return {name:'', address:text};
+  }
+
+  function parse(raw, defaultCountry = 'Deutschland') {
+    return parseParts(calendarParts(raw).address, defaultCountry);
+  }
+
+  const venueName = raw => calendarParts(raw).name || clean(raw);
+
+  function calendarAddressRepair(game) {
+    const {name, address:raw} = calendarParts(game.calendarLocation);
+    if (!name || !game.address17 && !game.address) return null;
+    const address = parseParts(raw, 'Deutschland');
+    if (!address.street || !address.houseNumber || !address.postalCode || !address.city) return null;
+    // The old importer parsed the full location, including the arena label, as one address.
+    const old = parseParts(game.calendarLocation, 'Deutschland');
+    if (game.city && ![old.city, address.city].some(city => norm(city) === norm(game.city))) return null;
+    const saved = [game.address17 && cleanAddress(game.address17), game.address && parseParts(game.address, 'Deutschland')].filter(Boolean);
+    if (!saved.every(entry => keys.every(key => old[key] === entry[key]))) return null;
+    return address;
+  }
+
   function fromProfile(profile) {
     if (profile.address17) return cleanAddress(profile.address17);
     const raw = clean(profile.city);
@@ -56,6 +89,8 @@ globalThis.RefProAddress = (() => {
   }
 
   function fromGame(game) {
+    const corrected = calendarAddressRepair(game);
+    if (corrected) return corrected;
     if (game.address17) return cleanAddress(game.address17);
     const parsed = parse(game.address || game.calendarLocation || (/\d{4,5}/.test(game.venue || '') ? game.venue : ''));
     return cleanAddress({...parsed, city: parsed.city || game.city});
@@ -112,7 +147,8 @@ globalThis.RefProAddress = (() => {
       city: address.city || game.city, address17: address, address: format(address), ...(entry?.id ? {arenaId17: entry.id} : {})};
   }
 
-  const api = {cleanAddress, norm, format, locality, streetPart, routeReady, fromGame, fromProfile, countryCode, parse, venueEntry, matchVenue, importedVenue};
+  const api = {cleanAddress, norm, format, locality, streetPart, routeReady, fromGame, fromProfile, countryCode, parse, venueName,
+    calendarAddressRepair, venueEntry, matchVenue, importedVenue};
   if (typeof document === 'undefined') return api;
   let postalData;
   const inputNames = {street: 'Straße', houseNumber: 'Hausnummer', postalCode: 'PLZ', city: 'Ort', country: 'Land'};
@@ -120,8 +156,9 @@ globalThis.RefProAddress = (() => {
 
   function fields(kind, value) {
     const initial = kind === 'profile' ? fromProfile(value) : fromGame(value);
-    return '<fieldset class="rp17-address" data-address="' + kind + '" data-initial="' + esc(JSON.stringify(initial)) +
-      '"><legend>' + (kind === 'profile' ? 'Anschrift' : 'Adresse der Eishalle') +
+    const corrected = kind === 'game' && calendarAddressRepair(value);
+    return '<fieldset class="rp17-address" data-address="' + kind + '" data-initial="' + esc(JSON.stringify(initial)) + '"' +
+      (corrected ? ' data-repaired="true"' : '') + '><legend>' + (kind === 'profile' ? 'Anschrift' : 'Adresse der Eishalle') +
       '</legend><div class="rp17-fields">' + keys.map(key => {
         const name = 'address17_' + key;
         return '<label>' + inputNames[key] + '<input name="' + name + '" value="' + esc(initial[key]) +
@@ -219,7 +256,7 @@ globalThis.RefProAddress = (() => {
     for (const key of keys) delete values['address17_' + key];
     const address = read(box);
     const initial = JSON.parse(box.dataset.initial);
-    if (!always && keys.every(key => address[key] === initial[key])) return;
+    if (!always && !box.dataset.repaired && keys.every(key => address[key] === initial[key])) return;
     values.address17 = address;
     if (box.dataset.address === 'profile') {
       values.street = streetPart(address);

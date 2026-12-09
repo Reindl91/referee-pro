@@ -1,4 +1,4 @@
-const CACHE = 'referee-pro-v170-assignments';
+const CACHE = 'referee-pro-v170-calendar-addresses';
 const assets = [
   'index.html', 'manifest.json', 'icon.png', 'version.json', 'data/content.json', 'data/postcodes17.json',
   'admin/index.html', 'backup.html', 'assets/refpro17.css', 'assets/admin17.css',

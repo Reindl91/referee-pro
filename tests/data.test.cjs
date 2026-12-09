@@ -117,6 +117,27 @@ test('structured addresses preserve the legacy profile and resolve only unambigu
   assert.equal(matchVenue({venue: 'Musterstadt', address: 'Eigenweg 4, 12345 Musterstadt'}, ambiguous), null);
 });
 
+test('splits EasyRef arena prefixes and repairs only unchanged legacy addresses', () => {
+  const {parse, fromGame, venueName, calendarAddressRepair, matchVenue} = RefProAddress;
+  const location = 'St?dtisches Eisstadion - 83022,Rosenheim,Jahnstraße 1,';
+  const expected = {street:'Jahnstraße', houseNumber:'1', postalCode:'83022', city:'Rosenheim', country:'Deutschland'};
+  assert.deepEqual(parse(location), expected);
+  assert.deepEqual(parse('ROFA-Stadion – Jahnstraße 1, 83022 Rosenheim'), expected);
+  assert.deepEqual(parse('Jahnstraße 1 - 83022 Rosenheim'), expected);
+  assert.equal(venueName(location), 'Städtisches Eisstadion');
+  assert.equal(parse('ROFA-Stadion – 83022, Rosenheim').street, '');
+  const legacy = {venue:location, calendarLocation:location,
+    address:'St?dtisches Eisstadion - 83022, Rosenheim, Jahnstraße 1, Deutschland',
+    address17:{street:'St?dtisches Eisstadion -', houseNumber:'83022', postalCode:'', city:'Rosenheim, Jahnstraße 1', country:'Deutschland'}};
+  assert.deepEqual(calendarAddressRepair(legacy), expected);
+  assert.deepEqual(fromGame(legacy), expected);
+  assert.equal(matchVenue(legacy, require('../data/content.json').venues).address.street, 'Jahnstraße');
+  const edited = {...expected, street:'Abweichender Weg', houseNumber:'4'};
+  assert.equal(calendarAddressRepair({...legacy, address17:edited}), null);
+  assert.deepEqual(fromGame({...legacy, address17:edited}), edited);
+  assert.equal(calendarAddressRepair({...legacy, city:'Anderer Spielort'}), null);
+});
+
 test('personal routes reuse a unique arena and keep historical round-trip kilometres intact', () => {
   const venues = [{name: 'Eishalle Teststadt', city: 'Teststadt', address: 'Hallenweg 5, 12345 Teststadt',
     aliases: ['Testarena']}];
