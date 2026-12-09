@@ -235,7 +235,7 @@ globalThis.RefProFees = (() => {
   }
 
   function protectedFee(game, today = '', receipts = []) {
-    return Boolean(game.feeConfirmed || game.feeLocked || game.feeManual17 || game.feeReason || game.excelId || game.status === 'Absolviert' ||
+    return Boolean(game.feeConfirmed || game.feeLocked || game.feeManual17 || game.feeReason || game.excelId || game.paid === true || game.status === 'Absolviert' ||
       game.result15?.status === 'Beendet' || today && game.date && game.date < today ||
       game.id && receipts.some(receipt => receipt.g?.id === game.id) || game.fee != null && game.fee !== '' && !game.feeSource);
   }

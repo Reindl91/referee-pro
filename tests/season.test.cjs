@@ -153,6 +153,7 @@ test('derives only priced system/role combinations and resolves personal default
   assert.equal(RefProFees.proposal({...game,officialId15:'fixture-ol',competitionPhase17:'Playoffs'}, fees).fee, 340);
   assert.equal(RefProFees.protectedFee({...game, id:'archive'}, game.date, [{g:{id:'archive'}}]), true);
   assert.equal(RefProFees.protectedFee({...game, feeManual17:true}), true);
+  assert.equal(RefProFees.protectedFee({...game, paid:true}), true);
   assert.equal(RefProFees.protectedFee(game, '2027-01-09'), true);
   assert.equal(RefProFees.protectedFee(game, '2027-01-07'), false);
 });

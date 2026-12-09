@@ -1,6 +1,7 @@
 import '../assets/schedule-data17.js';
 import {provisionLogos, cachedClubLogo} from './club-logos.mjs';
 import {browserDecision, browserLease, nextUtcDay, quotaError, readBrowserQuota} from './browser-quota.mjs';
+import {legacyFixtures, legacyPlan} from './legacy-schedule.mjs';
 
 const limits = {
   deb: {config: 'DEB_DAILY_LIMIT', max: 30, perUser: 12},
@@ -278,12 +279,17 @@ async function debFetch(url, mode, target, env, user, context) {
 
 const scheduleCacheName = 'official-schedule-v1';
 const scheduleLifetime = 6 * 60 * 60_000;
+const legacySpacing = 15 * 60_000;
+const legacyDay = 24 * 60 * 60_000;
+const scheduleRetention = 7 * 86400_000;
+const configuredPlan = env => legacyPlan(env.DEB_SCHEDULE_SOURCES, debTarget);
 
 function scheduleConfiguration(env) {
   return {
     accessEnabled: env.DEB_ACCESS_ENABLED === 'true',
     feedConfigured: Boolean(asHttps(env.DEB_FEED_URL)),
     browserWorkerConfigured: Boolean(asHttps(env.DEB_UPSTREAM, legacyHost) && env.DEB_UPSTREAM_TOKEN),
+    browserScheduleSources: configuredPlan(env)?.sources.length ?? 0,
     legacyEndpoints: ['competitions','divisions','schedule','results']
   };
 }
@@ -291,40 +297,87 @@ function scheduleConfiguration(env) {
 async function sharedSchedule(request, env) {
   const config = scheduleConfiguration(env);
   if (!config.accessEnabled) throw new ServiceError(503, 'Der automatische DEB-/BEV-Spielplanabruf ist deaktiviert. Zentral importierte Spielpläne sind weiterhin verfügbar.', 21_600, 'DEB_ACCESS_DISABLED');
-  if (!config.feedConfigured) throw new ServiceError(503, 'Für die automatische Spielklassenerkennung fehlt ein freigegebener DEB-/BEV-Spielplanfeed. Zentral importierte Spielpläne sind weiterhin verfügbar.', 21_600, 'DEB_SCHEDULE_UNCONFIGURED');
+  if (!config.feedConfigured && !(config.browserWorkerConfigured && config.browserScheduleSources)) {
+    throw new ServiceError(503, 'Für den automatischen Abgleich fehlt ein freigegebener Spielplanfeed oder eine Liste freigegebener Wettbewerbe mit Zugang zum DEB-Worker.', 21_600, 'DEB_SCHEDULE_UNCONFIGURED');
+  }
   requireValue(env.BUDGET, 503, 'Der gemeinsame Spielplanspeicher ist nicht verbunden.');
-  const object = env.BUDGET.get(env.BUDGET.idFromName(scheduleCacheName));
+  const legacy = !config.feedConfigured;
+  const cacheName = legacy ? 'official-schedule-browser-v1' : scheduleCacheName;
+  const object = env.BUDGET.get(env.BUDGET.idFromName(cacheName));
   return object.fetch(new Request('https://budget.invalid/official-schedule', {
     headers: request.headers.has('If-None-Match') ? {'If-None-Match':request.headers.get('If-None-Match')} : {}
   }));
 }
 
+async function storeSchedule(storage, previous, feed, info) {
+  const payload = JSON.stringify(feed);
+  requireValue(payload.length <= 2_500_000, 502, 'Der Spielplanfeed muss auf den relevanten Zeitraum begrenzt werden.', 3600);
+  const slices = payload.match(/[\s\S]{1,24000}/g) || ['{}'];
+  const keys = slices.map((_, i) => 'schedule:part:' + i);
+  const state = {...info, keys};
+  await storage.transaction(async tx => {
+    await tx.put(Object.fromEntries(keys.map((key, i) => [key, slices[i]])));
+    if (previous?.keys?.length > keys.length) await tx.delete(previous.keys.slice(keys.length));
+    await tx.put('schedule:info', state);
+  });
+  return {...state, payload};
+}
+
+async function refreshBrowserSchedule(storage, env, previous, now) {
+  const plan = configuredPlan(env);
+  const configured = JSON.stringify(plan);
+  const snapshot = previous.configured === configured ? previous : {};
+  const checked = snapshot.sources ?? {};
+  const failed = {...snapshot.failed};
+  const refreshPeriod = Math.ceil(plan.sources.length / 10) * legacyDay;
+  const due = (entry, sources) => Math.max((sources[entry.url] ?? 0) + refreshPeriod, failed[entry.url] ?? 0);
+  const source = plan.sources.reduce((oldest, candidate) => due(candidate, checked) < due(oldest, checked) ? candidate : oldest);
+  let incoming;
+  try {
+    const raw = await legacyDeb('schedule', source.url, env, {id:'shared-browser-schedules'});
+    incoming = legacyFixtures(raw, source);
+    requireValue(incoming, 502, 'Der DEB-Worker liefert für diesen Wettbewerb keine vollständigen Spielplandaten mit gültigen Spiel-IDs.', 3600);
+  } catch (error) {
+    if (!error.code?.startsWith('BROWSER_') && error.status !== 429) {
+      failed[source.url] = now + Math.max(3600, error.retry || 0) * 1000;
+      return scheduleProblem(storage, {...snapshot, configured, failed}, error, now, legacySpacing);
+    }
+    throw error;
+  }
+  delete failed[source.url];
+  const sources = {...checked, [source.url]:now};
+  const other = snapshot.payload ? JSON.parse(snapshot.payload).games.filter(game => game.scheduleSource !== source.url &&
+    (sources[game.scheduleSource] ?? 0) > now - scheduleRetention) : [];
+  const matches = [...other, ...incoming];
+  const coverage = plan.sources.every(entry => (sources[entry.url] ?? 0) > now - refreshPeriod) ? plan.coverage : null;
+  const feed = RefProScheduleData.feed({games:matches, coverage});
+  requireValue(feed, 502, 'Der gemeinsame Spielplan enthält zu viele Spiele. Bitte begrenze die freigegebenen Wettbewerbe oder den Zeitraum.');
+  const next = Math.min(...plan.sources.map(entry => due(entry, sources)));
+  return storeSchedule(storage, previous, feed, {configured, sources, failed, checked:now,
+    expires:Math.max(now + legacySpacing, next), availableUntil:now + scheduleRetention});
+}
+
+async function scheduleProblem(storage, previous, error, now, minimum) {
+  const updated = {...previous, expires:now + Math.max(minimum, (error.retry || 0) * 1000),
+    problem:error instanceof ServiceError ? error.message : 'Der Spielplanfeed ist derzeit nicht erreichbar.'};
+  const {payload, ...info} = updated;
+  await storage.put('schedule:info', info);
+  return updated;
+}
+
 async function refreshSchedule(storage, env, previous) {
   const now = Date.now(), url = asHttps(env.DEB_FEED_URL);
-  if (!url || env.DEB_ACCESS_ENABLED !== 'true') return previous;
+  if (env.DEB_ACCESS_ENABLED !== 'true') return previous;
   try {
+    if (!url) return await refreshBrowserSchedule(storage, env, previous, now);
     await reserve(env, 'deb', {id:scheduleCacheName});
     const data = await upstreamJson(url, {headers:env.DEB_FEED_TOKEN ? {Authorization:'Bearer ' + env.DEB_FEED_TOKEN} : {}},
       'Der freigegebene Spielplanfeed');
     const feed = RefProScheduleData.feed(data);
     requireValue(feed, 502, 'Der Spielplanfeed enthält kein gültiges Spielverzeichnis.', 3600);
-    const payload = JSON.stringify(feed);
-    requireValue(payload.length <= 2_500_000, 502, 'Der Spielplanfeed muss auf den relevanten Zeitraum begrenzt werden.', 3600);
-    const slices = payload.match(/[\s\S]{1,24000}/g) || ['{}'];
-    const keys = slices.map((_, i) => 'schedule:part:' + i);
-    const state = {keys, checked:now, expires:now + scheduleLifetime, availableUntil:now + 7 * 86400_000};
-    await storage.transaction(async tx => {
-      await tx.put(Object.fromEntries(keys.map((key, i) => [key, slices[i]])));
-      if (previous?.keys?.length > keys.length) await tx.delete(previous.keys.slice(keys.length));
-      await tx.put('schedule:info', state);
-    });
-    return {...state, payload};
+    return await storeSchedule(storage, previous, feed, {checked:now, expires:now + scheduleLifetime, availableUntil:now + scheduleRetention});
   } catch (error) {
-    const updated = {...previous, expires:now + Math.max(900, error.retry || 0) * 1000,
-      problem:error instanceof ServiceError ? error.message : 'Der Spielplanfeed ist derzeit nicht erreichbar.'};
-    const {payload, ...info} = updated;
-    await storage.put('schedule:info', info);
-    return updated;
+    return scheduleProblem(storage, previous, error, now, legacySpacing);
   }
 }
 
@@ -368,7 +421,12 @@ export class Budget {
   async schedule(request) {
     if (!this.scheduleTask) {
       this.scheduleTask = (async () => {
-        const info = await this.storage.get('schedule:info') ?? {};
+        const saved = await this.storage.get('schedule:info') ?? {};
+        const plan = configuredPlan(this.env);
+        const configured = plan && !asHttps(this.env.DEB_FEED_URL) ? JSON.stringify(plan) : '';
+        const reset = configured && saved.configured !== configured;
+        if (reset && saved.keys?.length) await this.storage.delete(saved.keys);
+        const info = reset ? {configured} : saved;
         let payload = '';
         if (info.keys?.length) {
           const chunks = await this.storage.get(info.keys);

@@ -807,6 +807,18 @@ test('mobile and desktop app migrate, synchronize, resolve conflicts and export 
       .map(game => [game.address17.street,game.address17.houseNumber,Number(game.km),game.fee,game.notes])),
       [['Jahnstraße','1',42,123,'Bestehender Vermerk'], ['Jahnstraße','1',42,123,'Bestehender Vermerk'], ['Testweg','10',42,123,'Bestehender Vermerk']]);
 
+    await pc.page.locator('#glist .card').filter({hasText:'Adressimport Heim'}).getByRole('button', {name:'Bearbeiten'}).click();
+    const manualAssignment = pc.page.locator('#rp17-game-form');
+    await manualAssignment.getByLabel('Spielklasse manuell auswählen').selectOption('DEB DNL Division 2');
+    assert.equal(await manualAssignment.getByLabel('Altersklasse (optional)').inputValue(), 'U20');
+    assert.equal(await manualAssignment.getByLabel('Division / Spielgruppe (optional)').inputValue(), 'Division 2');
+    assert.equal(await manualAssignment.getByLabel('Schiedsrichtersystem').inputValue(), '3');
+    assert.equal(await manualAssignment.getByLabel('Funktion', {exact:true}).inputValue(), 'Linienrichter');
+    assert.equal(await manualAssignment.getByLabel('Honorar €', {exact:true}).inputValue(), '135');
+    await manualAssignment.getByRole('button', {name:'Speichern', exact:true}).click();
+    await pc.page.waitForFunction(() => db.games.some(game => game.calendarUid === 'address-fixture@example.invalid' &&
+      game.competitionEdited17 && game.competitionAge17 === 'U20' && !game.officialId15 && game.fee === 135 && game.assignmentDefault17.role === 'Linienrichter'));
+
     await admin.page.getByRole('button', {name: 'Systemstatus'}).click();
     await visible(admin.page.getByText('Privater Speicher', {exact: true}));
     await visible(admin.page.getByText('Kalenderabrufe (RefPro, pro UTC-Tag)', {exact: true}));

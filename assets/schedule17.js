@@ -39,7 +39,8 @@ globalThis.RefProSchedule = (() => {
       (' ' + officialVenue + ' ').includes(' ' + localVenue + ' ') && localVenue.length > 8)) ||
       (localArena?.id && localArena.id === remoteArena?.id);
     const place = Boolean(localCity && row.city && canonical(localCity) === canonical(row.city));
-    return {row, difference, venue:Boolean(venue), rank:(difference === null ? 0 : 20 - difference) + (venue ? 18 : place ? 4 : 0)};
+    return {row, supported:difference !== null || venue || place,
+      rank:(difference === null ? 0 : 20 - difference) + (venue ? 18 : place ? 4 : 0)};
   }
 
   function index(feeds) {
@@ -79,7 +80,7 @@ globalThis.RefProSchedule = (() => {
     const covered = schedules.coverages.some(window => game.date >= window.from && game.date <= window.to);
     const [top, next] = matches;
     if (!top) return {state:covered ? 'unmatched' : 'pending'};
-    if (!schedules.coveredKeys.has(top.row.key) || next && top.rank - next.rank < 10) return {state:'review', choices:matches.map(choice => choice.row)};
+    if (!top.supported || !schedules.coveredKeys.has(top.row.key) || next && top.rank - next.rank < 10) return {state:'review', choices:matches.map(choice => choice.row)};
     return {state:'matched', row:top.row};
   }
 

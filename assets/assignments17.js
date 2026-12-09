@@ -91,7 +91,10 @@ globalThis.RefProAssignments = (() => {
 
   function gameFields(game) {
     const meta = RefProFees.competitionFields(game);
-    return '<div class="rp17-fields">' + field('Liga / Verband', 'league', meta.league, 'text', 'list="leagues"') +
+    const unresolved = (game.calendarUid || game.officialPending17) && !game.officialId15 && !RefProFees.context(game);
+    return (unresolved ? placeOption('Spielklasse manuell auswählen', 'competitionChoice', [['','Spielklasse wählen'],
+      ...optionGroups().map(group => [group.key, group.key])], '') : '') +
+      '<div class="rp17-fields">' + field('Liga / Verband', 'league', meta.league, 'text', 'list="leagues"') +
       field('Verband (optional)', 'association', meta.org) + field('Altersklasse (optional)', 'competitionAge17', meta.age) +
       field('Division / Spielgruppe (optional)', 'competitionDivision17', meta.division) + field('Wettbewerbsphase', 'competitionPhase17', meta.phase,
         'text', 'list="rp17-game-phases"') + '<datalist id="rp17-game-phases">' +
@@ -110,9 +113,30 @@ globalThis.RefProAssignments = (() => {
   const editedFields = {league:'league', association:'org', competitionAge17:'age', competitionDivision17:'division', competitionPhase17:'phase'};
   function readGame(form, original) {
     const fields = Object.fromEntries(new FormData(form));
+    delete fields.competitionChoice;
     const meta = RefProFees.competitionFields(original || {});
     const changed = Object.entries(editedFields).some(([field, key]) => String(fields[field] ?? '').trim() !== String(meta[key]).trim());
-    return {...original, ...fields, competitionEdited17:changed || original?.competitionEdited17 === true};
+    const game = {...original, ...fields, competitionEdited17:changed || original?.competitionEdited17 === true};
+    if (form.dataset.assignmentEdited) delete game.assignmentDefault17;
+    else if (form.dataset.assignmentDefault) game.assignmentDefault17 = JSON.parse(form.dataset.assignmentDefault);
+    return game;
+  }
+
+  function chooseCompetition(form, original) {
+    const selection = form.elements.competitionChoice.value;
+    if (!optionGroups().some(group => group.key === selection)) return;
+    const {league, association, competitionAge17, competitionDivision17, competitionPhase17} = form.elements;
+    const age = /\bU\d{1,2}\b/.exec(selection)?.[0] ?? (/\bDNL\b/.test(selection) ? 'U20' :
+      /\b(?:DFEL|Frauen)\b/.test(selection) ? 'Frauen' : /\b(?:Oberliga|Senioren)\b/.test(selection) ? 'Senioren' : '');
+    league.value = selection;
+    association.value = selection.split(' ', 1)[0];
+    competitionAge17.value = age;
+    competitionDivision17.value = /\bDivision \d+\b/.exec(selection)?.[0] ?? '';
+    competitionPhase17.value = '';
+    const draft = readGame(form, original);
+    if (RefProFees.needsPhase(draft, fees()) && RefProFees.options({...draft, competitionPhase17:'Hauptrunde'}, fees()).length) {
+      competitionPhase17.value = 'Hauptrunde';
+    }
   }
 
   function initGame(form, original) {
@@ -123,32 +147,38 @@ globalThis.RefProAssignments = (() => {
       const target = event?.target.name;
       if (target === 'fee') feeManual17.checked = true;
       if (target === 'system' || target === 'role') form.dataset.assignmentEdited = 'true';
-      const watched = [undefined, 'date', 'season', 'system', 'role', 'feeManual17', ...Object.keys(editedFields)];
+      if (target === 'competitionChoice') chooseCompetition(form, original);
+      const watched = [undefined, 'date', 'season', 'system', 'role', 'feeManual17', 'competitionChoice', ...Object.keys(editedFields)];
       if (!watched.includes(target) && target !== 'fee') return;
       const draft = readGame(form, original);
-      if (form.dataset.assignmentEdited) delete draft.assignmentDefault17;
+      const protectedAmount = original && (locked(original) || draft.date && draft.date < today());
       const changed = Boolean(target && target !== 'fee' && target !== 'feeManual17');
       const choices = RefProFees.options(draft, fees());
       const available = [...new Set(choices.map(item=>item.system))];
-      const currentSystem = available.length && !available.includes(system.value) && changed ? '' : system.value;
+      const useDefaults = !protectedAmount && !form.dataset.assignmentEdited;
+      const initial = useDefaults ? quote(draft) : null;
+      const suggestedSystem = initial?.system ?? system.value;
+      const currentSystem = available.length && !available.includes(suggestedSystem) && changed ? '' : suggestedSystem;
       const legalRoles = choices.filter(item=>item.system===currentSystem).map(item=>item.role);
-      let currentRole = role.value;
+      let currentRole = initial?.role ?? role.value;
       if (legalRoles.length && currentRole && !legalRoles.includes(currentRole) && changed) currentRole = '';
       const extra = changed ? [] : [currentRole].filter(Boolean);
       system.innerHTML = markup('', 'System wählen', '') + [...new Set([...(available.length ? available : systems), currentSystem])].filter(Boolean)
         .map(value => markup(value,labelSystem(value),currentSystem)).join('');
       role.innerHTML = markup('', 'Funktion wählen', '') + [...new Set([...(legalRoles.length ? legalRoles : available.length ? [] : [...roles,'Coach','Beobachter']), ...extra])]
         .map(value => markup(value,value,currentRole)).join('');
-      const current = {...draft, system:system.value, role:role.value};
-      const proposed = quote(current, !form.dataset.assignmentEdited);
+      const current = {...draft, system:system.value, role:role.value, assignmentDefault17:initial?.assignmentDefault17};
+      const proposed = quote(current, useDefaults);
+      if (useDefaults) form.dataset.assignmentDefault = JSON.stringify(proposed.assignmentDefault17);
       if (feeManual17.checked) {
         message.textContent = 'Der eingetragene Betrag wird als manuelle Abweichung gespeichert.';
-      } else if (original && (locked(original) || draft.date && draft.date < today())) {
+      } else if (protectedAmount) {
         fee.value = initialFee;
         message.textContent = 'Das bisherige Honorar bleibt erhalten. Änderungen am Betrag werden als manuelle Abweichung gespeichert.';
       } else {
         fee.value = proposed.fee ?? '';
         message.textContent = proposed.fee != null ? 'Honorarvorschlag · ' + money(proposed.fee) :
+          form.elements.competitionChoice && !RefProFees.context(current) ? 'Wähle die Spielklasse, um deinen Standardeinsatz und das Honorar zu übernehmen.' :
           RefProFees.needsPhase(current, fees()) ? 'Bitte gib die Wettbewerbsphase an.' :
           available.length ? 'Bitte wähle ein zulässiges System und die Funktion.' : 'Für diese Angaben liegt kein eindeutiger Gebührensatz vor.';
       }
@@ -176,7 +206,6 @@ globalThis.RefProAssignments = (() => {
       role.reportValidity();
       return null;
     }
-    if (changed || form.dataset.assignmentEdited) delete game.assignmentDefault17;
     if (game.feeManual17) {
       if (!hasNum(fee.value) || Number(fee.value) < 0) {
         fee.setCustomValidity('Gib einen gültigen Honorar-Betrag ein.');

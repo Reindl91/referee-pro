@@ -16,6 +16,7 @@ function budgetFixture(Budget, env, dayKey = name => name) {
             if (typeof key === 'string') values.set(key, value);
             else for (const [name, data] of Object.entries(key)) values.set(name, data);
           },
+          async delete(keys) { for (const key of keys) values.delete(key); },
           transaction(action) {
             const result = queue.then(() => action(storage));
             queue = result.catch(() => {});
@@ -232,6 +233,70 @@ test('shares the authorized schedule snapshot across accounts and returns 304 wi
     assert.equal((await fetchSchedule('first')).status, 503);
     assert.equal(requests, 1);
   } finally { global.fetch = original; }
+});
+
+test('refreshes allowlisted legacy schedules centrally, rotates sources and keeps the browser quota', async () => {
+  const {default:worker, Budget} = await import('../worker/index.mjs');
+  const originalFetch = global.fetch, originalNow = Date.now;
+  const firstUrl = 'https://deb-online.live/liga/herren/oberliga-sued/?divisionId=21614';
+  const secondUrl = 'https://deb-online.live/liga/herren/u20-dnl/?divisionId=21358';
+  const coverage = {from:'2026-12-10', to:'2026-12-16', complete:true};
+  const sources = [{url:firstUrl, league:'Oberliga Süd', org:'DEB', phase:'Hauptrunde'},
+    {url:secondUrl, league:'DNL', org:'DEB', division:'Division 2', age:'U20'}];
+  const configure = sourceList => JSON.stringify({sources:sourceList, coverage});
+  let now = Date.UTC(2026, 11, 9), used = 0;
+  const env = {SUPABASE_URL:'https://supabase.example.invalid', SUPABASE_PUBLISHABLE_KEY:'fixture',
+    DEB_ACCESS_ENABLED:'false', DEB_UPSTREAM:'https://referee-pro-deb.reindlflorian2.workers.dev', DEB_UPSTREAM_TOKEN:'fixture-token',
+    DEB_SCHEDULE_SOURCES:configure(sources), BROWSER:{async limits() {
+      return {usedBrowserTimeSeconds:used, activeSessions:[], maxConcurrentSessions:2,
+        allowedBrowserAcquisitions:1, timeUntilNextAllowedBrowserAcquisition:0};
+    }}};
+  env.BUDGET = budgetFixture(Budget, env);
+  const requests = [];
+  Date.now = () => now;
+  global.fetch = async (input, options) => {
+    const url = new URL(input);
+    if (url.hostname === 'supabase.example.invalid') return Response.json({status:'active', role:'referee',
+      id:options.headers.Authorization.includes('first') ? '00000000-0000-4000-8000-000000000001' : '00000000-0000-4000-8000-000000000002'});
+    assert.equal(url.hostname, 'referee-pro-deb.reindlflorian2.workers.dev');
+    assert.equal(url.pathname, '/schedule');
+    assert.equal(options.headers.Authorization, 'Bearer fixture-token');
+    const target = url.searchParams.get('url');
+    requests.push(target);
+    return Response.json({success:true, games:[{id:target === firstUrl ? 'first-fixture' : 'second-fixture',
+      date:'Fr. 11.12.2026', time:'19:30 Uhr', home:'Test Heim', away:'Test Gast', venue:'Testarena', token:'discarded'}]});
+  };
+  const fetchSchedule = (name, etag) => worker.fetch(new Request('https://preview.example.invalid/api/refpro/deb/feed',
+    {headers:{Authorization:'Bearer ' + name.repeat(15), ...(etag ? {'If-None-Match':etag} : {})}}), env, {});
+  try {
+    assert.equal((await fetchSchedule('first')).status, 503);
+    assert.deepEqual(requests, []);
+    env.DEB_ACCESS_ENABLED = 'true';
+    env.DEB_SCHEDULE_SOURCES = configure([{...sources[0], url:'https://example.invalid/schedule'}]);
+    assert.equal((await fetchSchedule('first')).status, 503);
+    assert.deepEqual(requests, []);
+    env.DEB_SCHEDULE_SOURCES = configure(sources);
+    const [initial, shared] = await Promise.all([fetchSchedule('first'), fetchSchedule('second')]);
+    assert.equal(initial.status, 200);
+    const partial = await initial.json();
+    assert.equal(partial.coverage, null);
+    assert.equal(partial.games[0].token, undefined);
+    assert.equal(partial.games[0].time, '19:30');
+    assert.equal((await fetchSchedule('second', shared.headers.get('ETag'))).status, 304);
+    assert.deepEqual(requests, [firstUrl]);
+    now += 16 * 60_000;
+    const full = await (await fetchSchedule('second')).json();
+    assert.deepEqual(full.coverage, coverage);
+    assert.deepEqual(full.games.map(game => game.league), ['Oberliga Süd','DNL']);
+    assert.equal(full.games[1].division, 'Division 2');
+    assert.deepEqual(requests, [firstUrl, secondUrl]);
+    used = 600;
+    now += 86400_000;
+    const cached = await fetchSchedule('second');
+    assert.equal(cached.headers.get('X-RefPro-Schedule-Stale'), '1');
+    assert.equal((await cached.json()).games.length, 2);
+    assert.deepEqual(requests, [firstUrl, secondUrl]);
+  } finally { global.fetch = originalFetch; Date.now = originalNow; }
 });
 
 test('shares licensed original logos, checks publication and never forwards user-provided asset URLs', async () => {

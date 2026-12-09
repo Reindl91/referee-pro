@@ -1,7 +1,7 @@
 globalThis.RefProOfficial = (() => {
   const cacheKey = './data/official-schedule-cache';
   const notice = 'Kein freigegebener aktueller Spielplan erreichbar. Die Zuordnung wird beim nächsten Abgleich erneut versucht.';
-  let snapshot, cacheTask, fetchTask, nextRead = 0, message = '', serial = 0;
+  let snapshot, cacheTask, fetchTask, nextRead = 0, lastRead = 0, message = '', serial = 0;
   let prepared, reviews = new Map();
   const fee = () => ({today:today(), quote:autoFee, locked:RefProAssignments.locked});
   const review = (game, row) => RefProSchedule.apply(game, row, central15, fee());
@@ -38,10 +38,13 @@ globalThis.RefProOfficial = (() => {
     return cacheTask;
   }
 
-  async function load() {
+  async function load(retry = false) {
     const cache = await cacheRead();
     if (fetchTask) return fetchTask;
-    if (!RP17.active() || !navigator.onLine || Date.now() < nextRead) return;
+    const now = Date.now();
+    const retryAllowed = retry && message && now - lastRead >= 60_000;
+    if (!RP17.active() || !navigator.onLine || now < nextRead && !retryAllowed) return;
+    lastRead = now;
     fetchTask = (async () => {
       try {
         const value = await RefProAuth.service('deb/feed', undefined, 'GET', {schedule:true, etag:snapshot?.etag});
@@ -119,7 +122,7 @@ globalThis.RefProOfficial = (() => {
       const repriced = reprice ? RefProAssignments.reprice() : 0;
       return repriced ? repriced + ' Honorare aktualisiert.' : 'Keine offenen Ergebnisse zum Abgleich.';
     }
-    await load();
+    await load(reprice);
     if (before !== db) return '';
     let changed = 0, pending = 0, ambiguous = 0;
     const originals = db.games;

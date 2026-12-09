@@ -39,6 +39,7 @@ globalThis.RefProEasyRef = (() => {
       } else patch[key] = incoming;
     }
     for (const key of identity) {
+      if (key === 'league' && /^unbekannt$/i.test(row.league || '')) continue;
       if (own(baseline, key)) check(key, game[key], baseline[key], row[key]);
       else if (!value(game[key]) && value(row[key]) && !finished &&
           !(fixedFee && key !== 'date' && feeFields.includes(key))) patch[key] = row[key];
