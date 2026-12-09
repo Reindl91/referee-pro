@@ -1,19 +1,21 @@
 globalThis.RP17Import = (() => {
-  const {fields, readable, mapHeader, detectHeader, ignorable, parseRow, duplicates, summarize} = RefProImport;
+  const {fields, readable} = RefProImport;
+  const {kinds, schemas, sheetSetup, plan, totals} = RefProWorkbook;
   const quote = value => esc(JSON.stringify(value));
   const option = (value, label, selected) => '<option value="' + esc(value) + '"' + (selected ? ' selected' : '') + '>' + esc(label) + '</option>';
-  const labels = Object.keys(fields);
+  const labels = Object.keys(fields).filter(key => !['pairing', 'departure'].includes(key));
   let draft = null;
   let readGeneration = 0;
   let uploadInput = null;
 
   function panel() {
     const batches = (db.historyImports17 ?? []).filter(batch => !batch.undone);
-    return '<section class="card"><h2>Bisherige Spiele</h2><div class="row"><button onclick="RP17Import.open()">Bisherige Spiele importieren</button>' +
+    const historyOpen = $('#main [data-import-history]')?.open;
+    return '<section class="card"><h2>Bisherige Spiele und Ausgaben</h2><div class="row"><button onclick="RP17Import.open()">Bisherige Spiele importieren</button>' +
       '<button class="secondary" onclick="RP17Import.template()">Excel-Mustervorlage herunterladen</button></div>' +
-      (batches.length ? '<details><summary>Importverlauf</summary>' + batches.slice().reverse().map(batch =>
+      (batches.length ? '<details data-import-history' + (historyOpen ? ' open' : '') + '><summary>Importverlauf</summary>' + batches.slice().reverse().map(batch =>
         '<div class="row"><span>' + esc(batch.name) + ' · ' + esc(date(batch.date.slice(0, 10))) + ' · ' + batch.changes.length +
-        ' Einsätze</span><button class="secondary" onclick="RP17Import.undo(' + quote(batch.id) + ')">Import rückgängig machen</button></div>').join('') +
+        ' Einträge</span><button class="secondary" onclick="RP17Import.undo(' + quote(batch.id) + ')">Import rückgängig machen</button></div>').join('') +
         '</details>' : '') + '</section>';
   }
 
@@ -65,26 +67,37 @@ globalThis.RP17Import = (() => {
       if (generation !== readGeneration || !uploadInput.isConnected || !$('#modal').open || owner !== RP17.uid) return;
       if (!sheets.length || sheets.every(sheet => !sheet.rows.length)) throw Error('In der Datei wurden keine Tabellenzeilen gefunden.');
       draft = {name: file.name.slice(0, 180), owner, page: 0, corrections: new Map(), choices: new Map(),
-        sheets: sheets.map(sheet => {
-          const {index, mapping} = detectHeader(sheet.rows);
-          return {...sheet, headerIndex: index, mapping, enabled: !/^(?:anleitung|hinweise|legende|readme)$/i.test(sheet.name)};
-        })};
+        sheets: sheets.map(sheet => sheetSetup(sheet))};
       review();
     } catch (error) {
       if (generation === readGeneration && message.isConnected) message.textContent = error.message;
     } finally { input.value = ''; }
   }
 
+  const roundImport = number => RefProData.round(number).toLocaleString('de-DE');
+  const label = (sheet, key) => schemas[sheet.kind]?.[key]?.[0] ?? ({
+    spesenCost: 'Spesen', cleaning: 'Reinigungspauschale', dues: 'Verbandsabgabe', sharpening: 'Schlittschuh schleifen'
+  })[key] ?? fields[key]?.[0] ?? key;
+  const gameLabel = game => [game.home && game.away ? game.home + ' – ' + game.away : game.home || game.away,
+    game.date ? date(game.date) : '', game.time, game.city || game.league || game.number].filter(Boolean).join(' · ');
+  const getPlan = () => plan(draft, db, {today: today(), content: central15});
+  const columnName = column => column < 26 ? String.fromCharCode(65 + column) :
+    String.fromCharCode(64 + Math.floor(column / 26)) + String.fromCharCode(65 + column % 26);
+
   function setSheet(index, enabled) {
     draft.sheets[index].enabled = enabled;
-    draft.page = 0;
+    review();
+  }
+
+  function setKind(index, kind) {
+    draft.sheets[index] = sheetSetup(draft.sheets[index], kind);
+    clearSheetCorrections(index);
     review();
   }
 
   function setHeader(index, position) {
     const sheet = draft.sheets[index];
-    sheet.headerIndex = Number(position);
-    sheet.mapping = sheet.headerIndex >= 0 ? mapHeader(sheet.rows[sheet.headerIndex]) : {};
+    draft.sheets[index] = sheetSetup(sheet, sheet.kind, Number(position));
     clearSheetCorrections(index);
     review();
   }
@@ -94,135 +107,156 @@ globalThis.RP17Import = (() => {
     if (value === '') delete sheet.mapping[key];
     else {
       const column = Number(value);
-      for (const other of labels) if (sheet.mapping[other] === column) delete sheet.mapping[other];
+      for (const other of Object.keys(sheet.mapping)) if (sheet.mapping[other] === column) delete sheet.mapping[other];
       sheet.mapping[key] = column;
     }
+    if (key === 'pairing') sheet.inferredPairing = false;
     clearSheetCorrections(index);
     review();
   }
 
   function clearSheetCorrections(index) {
-    for (const map of [draft.choices, draft.corrections]) {
-      for (const key of map.keys()) if (key.startsWith(index + ':')) map.delete(key);
-    }
+    for (const key of draft.corrections.keys()) if (key.startsWith(index + ':')) draft.corrections.delete(key);
+    for (const key of draft.choices.keys()) if (key.replace(/^(?:link|field):/, '').startsWith(index + ':')) draft.choices.delete(key);
     draft.page = 0;
   }
 
+  function kindPicker(sheet, index) {
+    return '<label>Art des Blatts<select onchange="RP17Import.setKind(' + index + ',this.value)">' +
+      Object.entries(kinds).map(([kind, name]) => option(kind, name, sheet.kind === kind)).join('') + '</select></label>';
+  }
+
+  function columnPicker(sheet, index, key, candidates = []) {
+    const headings = sheet.rows[sheet.headerIndex] ?? [];
+    const count = sheet.rows.reduce((max, row) => Math.max(max, row.length), 0);
+    const columns = candidates.length ? candidates : Array.from({length: count}, (_, col) => col);
+    return '<label>' + esc(label(sheet, key)) + '<select onchange="RP17Import.setColumn(' + index + ',' + quote(key) + ',this.value)">' +
+      option('', 'Spalte auswählen', sheet.mapping[key] === undefined) +
+      columns.map(col => option(col, columnName(col) + (readable(headings[col]) ? ' · ' + readable(headings[col]).slice(0, 65) : ''),
+        sheet.mapping[key] === col)).join('') + '</select></label>';
+  }
+
   function mappingPane(sheet, index) {
-    const fallback = sheet.headerIndex === -1 ? [] : sheet.rows[sheet.headerIndex];
-    const columnCount = sheet.rows.reduce((max, row) => Math.max(max, row.length), 0);
-    const columnName = column => column < 26 ? String.fromCharCode(65 + column) :
-      String.fromCharCode(64 + Math.floor(column / 26)) + String.fromCharCode(65 + column % 26);
-    return '<details class="rp17-import-sheet"' + (sheet.mapping.date === undefined && sheet.enabled ? ' open' : '') + '><summary>' +
-      esc(sheet.name) + ' · ' + (sheet.enabled ? sheet.mapping.date === undefined ? 'Datumszuordnung offen' : 'Spalten zugeordnet' : 'Ausgeschlossen') +
-      '</summary><label class="rp17-check"><input type="checkbox"' + (sheet.enabled ? ' checked' : '') +
-      ' onchange="RP17Import.setSheet(' + index + ',this.checked)"> Blatt einbeziehen</label>' +
-      (sheet.enabled ? '<label>Überschriften in Zeile<select onchange="RP17Import.setHeader(' + index + ',this.value)">' +
-        option(-1, 'Keine Überschriften', sheet.headerIndex === -1) +
-        sheet.rows.slice(0, 50).map((_, row) => option(row, sheet.start + row, row === sheet.headerIndex)).join('') + '</select></label>' +
-        '<div class="rp17-fields">' + labels.map(key => '<label>' + esc(fields[key][0]) +
-          '<select onchange="RP17Import.setColumn(' + index + ',' + quote(key) + ',this.value)">' +
-          option('', 'Nicht zugeordnet', sheet.mapping[key] === undefined) +
-          Array.from({length: columnCount}, (_, col) => option(col, columnName(col) +
-            (readable(fallback[col]) ? ' · ' + readable(fallback[col]).slice(0, 65) : ''), sheet.mapping[key] === col)).join('') +
-          '</select></label>').join('') + '</div>' : '') + '</details>';
+    return '<details class="rp17-import-sheet"><summary>' + esc(sheet.name) + ' · ' + (sheet.enabled ? kinds[sheet.kind] : 'Ausgeschlossen') +
+      '</summary>' + kindPicker(sheet, index) +
+      (schemas[sheet.kind] ? '<label class="rp17-check"><input type="checkbox"' + (sheet.enabled ? ' checked' : '') +
+        ' onchange="RP17Import.setSheet(' + index + ',this.checked)"> Blatt einbeziehen</label>' +
+        (sheet.enabled ? '<label>Überschriften in Zeile<select onchange="RP17Import.setHeader(' + index + ',this.value)">' +
+          option(-1, 'Keine Überschriften', sheet.headerIndex === -1) +
+          sheet.rows.slice(0, 50).map((_, row) => option(row, sheet.start + row, row === sheet.headerIndex)).join('') + '</select></label>' +
+          '<div class="rp17-fields">' + Object.keys(schemas[sheet.kind]).map(key => columnPicker(sheet, index, key)).join('') + '</div>' : '') : '') +
+      '</details>';
   }
 
-  function byDate(games) {
-    const map = new Map();
-    for (const game of games) {
-      if (!map.has(game.date)) map.set(game.date, []);
-      map.get(game.date).push(game);
-    }
-    return map;
+  function settings(box) {
+    if (!draft || !box.open || box.dataset.rendered) return;
+    box.dataset.rendered = 'yes';
+    box.querySelector('[data-import-settings]').innerHTML = draft.sheets.map(mappingPane).join('');
   }
 
-  function buildRows() {
-    const existing = byDate(db.games), included = new Map(), claimed = new Set();
-    const rows = [];
-    for (const [sheetIndex, sheet] of draft.sheets.entries()) {
-      if (!sheet.enabled) continue;
-      const headings = sheet.rows[sheet.headerIndex] ?? [];
-      for (let i = sheet.headerIndex + 1; i < sheet.rows.length; i++) {
-        const original = sheet.rows[i], key = sheetIndex + ':' + i;
-        if (ignorable(original, sheet.mapping) && !draft.corrections.has(key)) continue;
-        const values = draft.corrections.get(key)?.values ?? original;
-        const mapping = draft.corrections.get(key)?.mapping ?? sheet.mapping;
-        const {game, problems} = parseRow(values, mapping, {date1904: sheet.date1904, headings, today: today(), content: central15});
-        const potential = problems.length ? [] : duplicates(game, existing.get(game.date) ?? [], central15);
-        const inFile = !problems.length && duplicates(game, included.get(game.date) ?? [], central15).length > 0;
-        const choice = draft.choices.get(key) ?? (potential.length || inFile || problems.length ? 'skip' : 'add');
-        const target = potential.find(match => choice === 'use:' + match.id);
-        const duplicateTarget = target && claimed.has(target.id);
-        const selected = !problems.length && !duplicateTarget && (choice === 'add' || Boolean(target));
-        if (selected) {
-          if (!included.has(game.date)) included.set(game.date, []);
-          included.get(game.date).push(game);
-          if (target) claimed.add(target.id);
-        }
-        rows.push({key, sheet, line: sheet.start + i, game, problems, potential, inFile, choice, target, duplicateTarget, selected});
+  function reviewRow(row) {
+    const sheet = draft.sheets[row.sheetIndex];
+    const name = row.expense ? row.expense.title : gameLabel(row.game);
+    const origin = '<small>' + esc(sheet.name) + ' · Zeile ' + row.line + '</small>';
+    let body;
+    if (row.problemFields?.length) {
+      body = '<p>' + esc(row.problemFields.map(key => label(sheet, key) + ' prüfen').join(' · ')) + '</p>' +
+        '<button class="secondary" onclick="RP17Import.edit(' + quote(row.key) + ')">Angaben korrigieren</button>';
+    } else if (row.expenseDuplicate) {
+      body = '<p>Mögliche doppelte Ausgabe</p>' + decision(row.key, [['skip', 'Überspringen'], ['add', 'Als eigene Ausgabe übernehmen']], row.choice);
+    } else if (row.potential) {
+      body = '<p>' + (row.duplicateTarget ? 'Dieses Spiel wurde schon einer anderen Zeile zugeordnet.' : 'Mögliches doppeltes Spiel') + '</p>' +
+        decision(row.key, [['skip', 'Überspringen'], ['add', 'Als separates Spiel anlegen'], ...row.potential.map(game =>
+          ['use:' + game.id, 'Vorhandenes Spiel aktualisieren · ' + gameLabel(game)])], row.choice);
+    } else {
+      body = '';
+      if (row.links) {
+        body += '<p>' + (row.links.length ? 'Passenden Einsatz auswählen' : 'Kein passender Einsatz gefunden. Dieser Eintrag bleibt offen.') + '</p>';
+        if (row.links.length) body += decision('link:' + row.key, [['', 'Automatisch zuordnen'], ['skip', 'Überspringen'], ...row.links.map(entry =>
+          [entry.id, gameLabel(entry.game) || 'Einsatz'])], row.chosen ?? '');
+      }
+      for (const conflict of row.conflicts ?? []) {
+        const key = 'field:' + row.key + ':' + conflict.key;
+        const showValue = value => typeof value === 'object' ? RefProAddress.format(value) : String(value);
+        body += '<label>' + esc(label(sheet, conflict.key)) + '<select onchange="RP17Import.choose(' + quote(key) + ',this.value)">' +
+          option('keep', 'Vorhandenen Wert behalten · ' + showValue(conflict.current), conflict.choice === 'keep') +
+          option('replace', 'Wert aus Tabelle verwenden · ' + showValue(conflict.incoming), conflict.choice === 'replace') + '</select></label>';
       }
     }
-    return rows;
+    return '<article class="rp17-import-review">' + origin + '<h3>' + esc(name || 'Eintrag') + '</h3>' + body + '</article>';
+  }
+
+  function decision(key, options, chosen) {
+    return '<label>Übernahme<select onchange="RP17Import.choose(' + quote(key) + ',this.value)">' +
+      options.map(([value, name]) => option(value, name, value === chosen)).join('') + '</select></label>';
   }
 
   function review() {
     if (!draft || draft.owner !== RP17.uid) return closeModal();
-    const rows = buildRows();
-    const chosen = rows.filter(row => row.selected);
-    const sum = summarize(chosen.map(row => row.game), db.profile.cost);
-    const size = 25, pages = Math.max(1, Math.ceil(rows.length / size));
+    const settingsOpen = $('#modal [data-import-advanced]')?.open ?? false;
+    const reviewOpen = $('#modal [data-import-review]')?.open ?? draft.reviewOpen ?? false;
+    const result = getPlan();
+    const sum = totals(result, db.profile.cost);
+    const newGames = result.games.filter(entry => !entry.before).length;
+    const updates = result.games.length - newGames;
+    const pageSize = 12, pages = Math.max(1, Math.ceil(result.review.length / pageSize));
     draft.page = Math.min(draft.page, pages - 1);
-    const matches = rows.filter(row => row.potential.length || row.inFile).length;
-    const errors = rows.filter(row => row.problems.length || row.duplicateTarget).length;
-    const updates = chosen.filter(row => row.target).length;
-    const entry = row => {
-      const name = [row.game.home, row.game.away].filter(Boolean).join(' – ') || 'Einsatz';
-      return '<tr><td>' + esc(row.sheet.name) + ' · ' + row.line + '</td><td>' + esc(row.game.date || 'Offen') + '</td><td>' +
-        esc(name) + '<br><small>' + esc([row.game.time, row.game.league, row.game.venue].filter(Boolean).join(' · ')) +
-        '</small></td><td>' + (row.game.fee == null ? '—' : money(row.game.fee)) + '</td><td>' +
-        (row.game.km == null ? '—' : esc(row.game.km.toLocaleString('de-DE'))) + '</td><td>' +
-        (row.problems.length ? '<small>' + esc(row.problems.join(' · ')) + '</small>' :
-          '<label><span class="rp17-visually-hidden">Übernahme für ' + esc(name) + '</span><select onchange="RP17Import.choose(' + quote(row.key) + ',this.value)">' +
-          option('skip', 'Überspringen', row.choice === 'skip') +
-          option('add', row.potential.length || row.inFile ? 'Als separates Spiel anlegen' : 'Importieren', row.choice === 'add') +
-          row.potential.map(match => option('use:' + match.id,
-            'Vorhandenes Spiel aktualisieren · ' + [match.time, match.league, match.home, match.away].filter(Boolean).join(' · '),
-            row.choice === 'use:' + match.id)).join('') + '</select></label>' +
-          (row.inFile ? '<small>Ähnlicher Einsatz in dieser Datei</small>' : '') + (row.duplicateTarget ? '<small>Dieses Spiel wurde bereits einer anderen Zeile zugeordnet.</small>' : '')) +
-        '<button class="secondary" onclick="RP17Import.edit(' + quote(row.key) + ')">Zeile prüfen</button></td></tr>';
-    };
-    display('<h2>Tabellenimport prüfen</h2><p>' + esc(draft.name) + '</p><p>Prüfe Spalten und Spiele. Ähnliche Einträge werden standardmäßig übersprungen.</p>' +
-      draft.sheets.map(mappingPane).join('') +
-      '<p role="status"><strong>' + sum.count + ' Spiele · ' + money(sum.income) + ' Einnahmen · ' + esc(roundImport(sum.km)) +
-      ' km · ' + money(sum.expenses) + ' Ausgaben</strong><br>' + rows.length + ' Zeilen · ' + matches + ' mögliche Dubletten · ' +
-      errors + ' zu prüfen · ' + updates + ' Aktualisierungen</p><p><small>Die Summen berücksichtigen die ausgewählten Zeilen mit erkannten Beträgen. ' +
-      'Bei Kilometern ohne erfasste Fahrtkosten gilt der persönliche Kilometersatz.</small></p>' +
-      (rows.length ? '<div class="stat-table"><table><thead><tr><th>Blatt / Zeile</th><th>Datum</th><th>Spiel</th><th>Honorar</th><th>km</th><th>Übernahme</th></tr></thead><tbody>' +
-        rows.slice(draft.page * size, (draft.page + 1) * size).map(entry).join('') + '</tbody></table></div>' : '<p>Keine auswertbaren Zeilen in den gewählten Blättern.</p>') +
-      (pages > 1 ? '<div class="row"><button class="secondary" onclick="RP17Import.page(-1)"' + (!draft.page ? ' disabled' : '') +
-        '>Zurück</button><span>Seite ' + (draft.page + 1) + ' von ' + pages + '</span><button class="secondary" onclick="RP17Import.page(1)"' +
-        (draft.page + 1 === pages ? ' disabled' : '') + '>Weiter</button></div>' : '') +
-      '<div class="row"><button onclick="RP17Import.commit()"' + (!chosen.length ? ' disabled' : '') +
-      '>Auswahl importieren</button><button class="secondary" onclick="closeModal()">Abbrechen</button></div>');
+    const undatedExpenses = result.expenses.filter(row => !row.expense.date).length;
+    const footnotes = [
+      result.counts.duplicates ? result.counts.duplicates + ' mögliche Dubletten erkannt.' : '',
+      result.counts.costOverlaps ? result.counts.costOverlaps + ' Kostenpositionen nur einmal berücksichtigt.' : '',
+      sum.partial ? 'Die Beträge sind Teilsummen der erkannten Werte.' : '',
+      undatedExpenses ? undatedExpenses + ' Ausgaben werden der Saison ohne genaues Buchungsdatum zugeordnet.' : ''
+    ].filter(Boolean);
+    const focus = result.columnIssues.map(issue => {
+      const sheet = draft.sheets[issue.sheetIndex];
+      return '<div class="rp17-import-review"><strong>' + esc(sheet.name) + '</strong>' +
+        (issue.field === 'kind' ? kindPicker(sheet, issue.sheetIndex) :
+          columnPicker(sheet, issue.sheetIndex, issue.field, issue.candidates)) + '</div>';
+    }).join('');
+    const metric = (name, value) => '<div><dt>' + name + '</dt><dd>' + esc(value) + '</dd></div>';
+    const next = newGames || updates || result.expenses.length;
+    display('<h2>Tabellenimport prüfen</h2><p class="muted rp17-import-name">' + esc(draft.name) + '</p>' +
+      '<dl class="rp17-import-summary">' + [
+        metric('Neue Spiele', newGames), metric('Einnahmen', money(RefProData.round(sum.income))),
+        metric('Kilometer', roundImport(sum.km) + ' km'), metric('Fahrtkosten', money(RefProData.round(sum.travel))),
+        metric('Weitere Ausgaben', money(RefProData.round(sum.other))), metric('Überschuss', money(RefProData.round(sum.net)))
+      ].join('') + '</dl><p role="status">' + [updates ? updates + ' vorhandene Spiele werden aktualisiert.' : '',
+        result.expenses.length ? result.expenses.length + ' Buchungen werden als berufliche Ausgaben gespeichert.' : '',
+        ...footnotes, !next ? 'Es sind noch keine Einträge zur Übernahme bereit.' : ''].filter(Boolean).join(' ') + '</p>' +
+      (focus || result.review.length ? '<details data-import-review' + (reviewOpen ? ' open' : '') +
+        '><summary>' + (result.columnIssues.length + result.review.length) + ' Zuordnungen oder Einträge prüfen</summary>' + focus +
+        result.review.slice(draft.page * pageSize, (draft.page + 1) * pageSize).map(reviewRow).join('') +
+        (pages > 1 ? '<div class="row"><button class="secondary" onclick="RP17Import.page(-1)"' + (!draft.page ? ' disabled' : '') +
+          '>Zurück</button><span>Seite ' + (draft.page + 1) + ' von ' + pages + '</span><button class="secondary" onclick="RP17Import.page(1)"' +
+          (draft.page + 1 === pages ? ' disabled' : '') + '>Weiter</button></div>' : '') + '</details>' : '') +
+      '<details data-import-advanced ontoggle="RP17Import.settings(this)"' + (settingsOpen ? ' open' : '') +
+      '><summary>Erweiterte Einstellungen</summary><div data-import-settings></div></details>' +
+      '<div class="row"><button onclick="RP17Import.commit()"' + (!next ? ' disabled' : '') + '>Import bestätigen</button>' +
+      '<button class="secondary" onclick="closeModal()">Abbrechen</button></div>');
+    if (settingsOpen) settings($('#modal [data-import-advanced]'));
   }
 
-  const roundImport = number => RefProData.round(number).toLocaleString('de-DE');
-  function choose(key, value) { draft.choices.set(key, value); review(); }
+  function choose(key, value) {
+    if (value) draft.choices.set(key, value);
+    else draft.choices.delete(key);
+    review();
+  }
+
   function page(direction) { draft.page = Math.max(0, draft.page + direction); review(); }
 
   function edit(key) {
+    const row = getPlan().review.find(item => item.key === key);
+    if (!row?.problemFields.length) return;
+    draft.reviewOpen = true;
     const [sheetIndex, rowIndex] = key.split(':').map(Number);
-    const sheet = draft.sheets[sheetIndex];
-    const correction = draft.corrections.get(key);
+    const sheet = draft.sheets[sheetIndex], correction = draft.corrections.get(key);
     const values = correction?.values ?? sheet.rows[rowIndex];
     const mapping = correction?.mapping ?? sheet.mapping;
-    const original = sheet.rows[rowIndex].map((cell, index) => readable(cell) ? '<li>' + (index + 1) + ' · ' + esc(readable(cell)) + '</li>' : '').join('');
-    display('<h2>Zeile prüfen</h2><p>' + esc(sheet.name) + ' · Zeile ' + (sheet.start + rowIndex) +
-      '</p><details><summary>Originalwerte anzeigen</summary><ul>' + original + '</ul></details>' +
+    display('<h2>Angaben korrigieren</h2><p>' + esc(sheet.name) + ' · Zeile ' + (sheet.start + rowIndex) + '</p>' +
       '<form autocomplete="off" onsubmit="RP17Import.updateRow(event,' + quote(key) + ')"><div class="rp17-fields">' +
-      labels.map(label => field(esc(fields[label][0]), label, readable(values[mapping[label]]))).join('') +
-      '</div><div class="row"><button>Zeile übernehmen</button><button class="secondary" type="button" onclick="RP17Import.review()">Zurück</button></div></form>');
+      [...new Set(row.problemFields)].map(fieldKey => field(esc(label(sheet, fieldKey)), fieldKey, readable(values[mapping[fieldKey]]))).join('') +
+      '</div><div class="row"><button>Angaben übernehmen</button><button class="secondary" type="button" onclick="RP17Import.review()">Zurück</button></div></form>');
   }
 
   function updateRow(event, key) {
@@ -232,9 +266,7 @@ globalThis.RP17Import = (() => {
     const first = prior?.values ?? sheet.rows[rowIndex];
     const mapping = {...(prior?.mapping ?? sheet.mapping)};
     const row = first.slice();
-    const submitted = new FormData(event.currentTarget);
-    for (const label of labels) {
-      const value = submitted.get(label);
+    for (const [label, value] of new FormData(event.currentTarget)) {
       if (readable(first[mapping[label]]) === value) continue;
       if (mapping[label] === undefined) mapping[label] = row.length;
       row[mapping[label]] = value;
@@ -244,72 +276,81 @@ globalThis.RP17Import = (() => {
     review();
   }
 
-  function placeGames(games, batches) {
-    const oldGames = db.games, oldBatches = db.historyImports17;
-    db.games = games;
+  function saveBatch(games, expenses, batches) {
+    const {games: oldGames, expenses: oldExpenses, historyImports17: oldBatches} = db;
+    db.games = [...games.values()];
+    db.expenses = [...expenses.values()];
     db.historyImports17 = batches;
     if (save()) return true;
     db.games = oldGames;
+    if (oldExpenses === undefined) delete db.expenses;
+    else db.expenses = oldExpenses;
     if (oldBatches === undefined) delete db.historyImports17;
     else db.historyImports17 = oldBatches;
     return false;
   }
 
+  function importedGame(entry, batchId) {
+    const prior = entry.before;
+    const game = RefProClubs.associate({...entry.game, id: prior?.id ?? id(), historyImport17: batchId}, central15);
+    if (game.fee != null && (!prior || prior.fee !== game.fee)) {
+      game.feeConfirmed = game.feeLocked = true;
+      game.feeSource = 'Tabellenimport · erfasstes Honorar';
+      if (prior?.excelId) game.excelNet = null;
+    }
+    if (game.km != null && RefProData.number(prior?.km) !== RefProData.number(game.km)) {
+      game.routeSource = 'Tabellenimport';
+      if (prior?.route17) game.route17 = {...prior.route17, outboundKm: null, inboundKm: null, totalKm: game.km};
+    }
+    if (prior?.route17 && game.travelTime && game.travelTime !== prior.travelTime) {
+      game.route17 = {...(game.route17 ?? prior.route17), outboundMinutes: null, inboundMinutes: null,
+        minutes: RefProData.estimateMinutes({travelTime: game.travelTime})};
+    }
+    return game;
+  }
+
   function commit() {
     if (!draft || draft.owner !== RP17.uid) return closeModal();
-    const rows = buildRows(), selected = rows.filter(row => row.selected);
-    const countUpdated = selected.filter(row => row.target).length;
-    if (!selected.length || !confirm(selected.length + ' Spiele übernehmen? ' + (rows.length - selected.length) + ' Zeilen werden übersprungen.' +
-        (countUpdated ? ' Bei ' + countUpdated + ' vorhandenen Spielen werden die ausgewählten Werte ersetzt.' : ''))) return;
+    const result = getPlan();
+    if (!result.games.length && !result.expenses.length) return;
     const batch = {id: id(), name: draft.name, date: new Date().toISOString(), changes: []};
     const games = new Map(db.games.map(item => [item.id, item]));
-    for (const row of selected) {
-      const gameId = row.target?.id ?? id();
-      const prior = games.get(gameId);
-      const game = RefProClubs.associate({...prior, ...row.game, id: gameId, historyImport17: batch.id}, central15);
-      if (prior?.route17 && (row.game.km != null || row.game.travelTime)) {
-        const route = {...prior.route17};
-        if (row.game.km != null && RefProData.number(prior.km) !== row.game.km) {
-          route.outboundKm = route.inboundKm = null;
-          route.totalKm = row.game.km;
-        }
-        if (row.game.travelTime && row.game.travelTime !== prior.travelTime) {
-          route.outboundMinutes = route.inboundMinutes = null;
-          route.minutes = RefProData.estimateMinutes({travelTime: row.game.travelTime});
-        }
-        game.route17 = route;
-      }
-      if (prior?.excelId && row.game.fee != null) {
-        game.excelNet = null;
-        game.feeLocked = true;
-      }
-      if (row.game.km != null) game.routeSource = 'Tabellenimport';
-      games.set(gameId, game);
-      batch.changes.push({id: gameId, before: prior ? structuredClone(prior) : null, after: structuredClone(game)});
+    const expenses = new Map((db.expenses ?? []).map(item => [item.id, item]));
+    for (const entry of result.games) {
+      const game = importedGame(entry, batch.id);
+      games.set(game.id, game);
+      batch.changes.push({id: game.id, before: entry.before ? structuredClone(entry.before) : null, after: structuredClone(game)});
     }
-    if (!placeGames([...games.values()], [...(db.historyImports17 ?? []), batch])) return;
+    for (const row of result.expenses) {
+      const expense = {...row.expense, id: id(), historyImport17: batch.id};
+      expenses.set(expense.id, expense);
+      batch.changes.push({id: expense.id, kind: 'expense', before: null, after: structuredClone(expense)});
+    }
+    if (!saveBatch(games, expenses, [...(db.historyImports17 ?? []), batch])) return;
     draft = null;
     closeModal();
     render();
-    alert(selected.length + ' Spiele übernommen.');
+    alert(batch.changes.length + ' Einträge übernommen.');
   }
 
   function undo(batchId) {
     const batch = db.historyImports17?.find(row => row.id === batchId && !row.undone);
     if (!batch) return;
     const games = new Map(db.games.map(row => [row.id, row]));
-    const mismatch = batch.changes.some(change => !RefProData.equal(games.get(change.id), change.after));
-    if (!confirm('Den Import „' + batch.name + '“ vollständig rückgängig machen?' +
-        (mismatch ? ' Betroffene Spiele wurden seit dem Import verändert. Beim Rückgängigmachen werden auch diese späteren Änderungen verworfen.' : ''))) return;
+    const expenses = new Map((db.expenses ?? []).map(row => [row.id, row]));
+    const collection = change => change.kind === 'expense' ? expenses : games;
     if (batch.changes.some(change => {
-      const other = games.get(change.id)?.historyImport17;
+      const other = collection(change).get(change.id)?.historyImport17;
       return other && other !== batchId && db.historyImports17.some(entry => entry.id === other && !entry.undone);
-    })) return alert('Ein späterer Import hat diese Spiele geändert. Mache zuerst den neueren Import rückgängig.');
+    })) return alert('Ein späterer Import hat diese Einträge geändert. Mache zuerst den neueren Import rückgängig.');
+    const mismatch = batch.changes.some(change => !RefProData.equal(collection(change).get(change.id), change.after));
+    if (!confirm('Den Import „' + batch.name + '“ vollständig rückgängig machen?' +
+        (mismatch ? ' Betroffene Einträge wurden seit dem Import verändert. Beim Rückgängigmachen werden auch diese späteren Änderungen verworfen.' : ''))) return;
     for (const change of batch.changes) {
-      if (change.before) games.set(change.id, change.before);
-      else games.delete(change.id);
+      if (change.before) collection(change).set(change.id, change.before);
+      else collection(change).delete(change.id);
     }
-    if (placeGames([...games.values()], db.historyImports17.map(entry => entry.id === batchId ? {...entry, undone: true, changes: []} : entry))) render();
+    if (saveBatch(games, expenses, db.historyImports17.map(entry => entry.id === batchId ? {...entry, undone: true, changes: []} : entry))) render();
   }
 
   function template() {
@@ -331,5 +372,5 @@ globalThis.RP17Import = (() => {
     download('RefPro-Importvorlage.xlsx', RP17Reports.xlsx({sections}), 'application/vnd.openxmlformats-officedocument.spreadsheetml.sheet');
   }
 
-  return {panel, open, readFile, setSheet, setHeader, setColumn, choose, page, edit, updateRow, review, commit, undo, template};
+  return {panel, open, readFile, setSheet, setKind, setHeader, setColumn, settings, choose, page, edit, updateRow, review, commit, undo, template};
 })();

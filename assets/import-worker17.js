@@ -93,7 +93,7 @@ function readExcel(buffer, extension) {
   }
   importScripts('./vendor/xlsx.js');
   const workbook = XLSX.read(buffer, {type: 'array', cellNF: true, cellText: true, cellHTML: false,
-    cellFormula: false, bookVBA: false, dense: true, sheetRows: maxRows + 1});
+    cellFormula: true, bookVBA: false, dense: true, sheetRows: maxRows + 1});
   if (workbook.SheetNames.length > 40) throw Error('Bitte wähle eine Arbeitsmappe mit höchstens 40 Tabellenblättern.');
   const date1904 = Boolean(workbook.Workbook?.WBProps?.date1904);
   let total = 0;
@@ -113,8 +113,16 @@ function readExcel(buffer, extension) {
         if (!cell || !['s', 'str', 'n'].includes(cell.t)) { row.push(''); continue; }
         const value = cellValue(cell.v);
         const formatted = cellValue(cell.w);
-        row.push(typeof value === 'number' && formatted && formatted !== String(value) ?
-          {value, formatted, excelTime: /(?:^|[^\\])(?:\[h+\]|h{1,2}:|m{1,2}:ss)/i.test(cell.z || '')} : value);
+        const formula = typeof cell.f === 'string';
+        const total = formula && /^(?:_xlfn\.)?(?:SUM|SUBTOTAL|AGGREGATE|SUMIF|SUMIFS|COUNTIF|COUNTIFS|AVERAGE)\(/i.test(cell.f) &&
+          [...cell.f.matchAll(/\$?[A-Z]{1,3}\$?(\d+)\s*:\s*\$?[A-Z]{1,3}\$?(\d+)/gi)].some(([, start, end]) => start !== end);
+        const deducted = formula ? [...cell.f.matchAll(/-\s*\$?([A-Z]{1,3})\$?(\d+)\b/gi)]
+          .filter(([, , row]) => Number(row) === r + 1).map(([, column]) => XLSX.utils.decode_col(column.toUpperCase())) : [];
+        const deductedRates = formula ? [...cell.f.matchAll(/-\s*\(\s*\$?([A-Z]{1,3})\$?(\d+)\s*\*\s*(\d+(?:\.\d+)?)\s*\)/gi)]
+          .filter(([, , row]) => Number(row) === r + 1)
+          .map(([, column, , factor]) => [XLSX.utils.decode_col(column.toUpperCase()), Number(factor)]) : [];
+        row.push(formula || typeof value === 'number' && formatted && formatted !== String(value) ?
+          {value, formatted, formula, total, deducted, deductedRates, excelTime: /(?:^|[^\\])(?:\[h+\]|h{1,2}:|m{1,2}:ss)/i.test(cell.z || '')} : value);
       }
       rows.push(row);
     }

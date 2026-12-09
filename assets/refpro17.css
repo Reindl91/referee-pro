@@ -46,3 +46,11 @@ button:focus-visible, .btn:focus-visible, a:focus-visible, summary:focus-visible
 .rp17-import-sheet { border-block: 1px solid var(--line); padding-block: .65rem; }
 .rp17-import-sheet select { max-width: 100%; }
 .rp17-visually-hidden { position: absolute; width: 1px; height: 1px; overflow: hidden; clip-path: inset(50%); white-space: nowrap; }
+.rp17-import-name { overflow-wrap: anywhere; }
+.rp17-import-summary { display: grid; grid-template-columns: repeat(auto-fit, minmax(132px, 1fr)); gap: .65rem; }
+.rp17-import-summary > div { padding: .8rem; border: 1px solid var(--line); border-radius: 12px; }
+.rp17-import-summary dt { color: var(--muted); font-size: .85rem; }
+.rp17-import-summary dd { margin: .25rem 0 0; font-size: clamp(1.05rem, 3vw, 1.4rem); font-weight: 700; font-variant-numeric: tabular-nums; }
+.rp17-import-review { padding: .65rem 0; border-top: 1px solid var(--line); }
+.rp17-import-review :is(h3, p) { margin: .35rem 0; }
+#modal :is([data-import-review], [data-import-advanced]) { margin-block: .8rem; }

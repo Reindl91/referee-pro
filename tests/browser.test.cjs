@@ -494,7 +494,10 @@ test('mobile and desktop app migrate, synchronize, resolve conflicts and export 
     await page.getByRole('button', {name: 'Bisherige Spiele importieren'}).click();
     await tripModal.getByLabel('Tabellendatei').setInputFiles({name: 'Muster.xlsx', mimeType: 'application/vnd.openxmlformats-officedocument.spreadsheetml.sheet', buffer: originalTemplate});
     await visible(tripModal.getByRole('heading', {name: 'Tabellenimport prüfen'}));
-    assert.equal(await tripModal.getByText('Anleitung · Ausgeschlossen').count(), 1);
+    assert.equal(await tripModal.locator('[data-import-advanced]').evaluate(el => el.open), false);
+    assert.equal(await tripModal.getByRole('combobox').count(), 0);
+    await tripModal.getByText('Erweiterte Einstellungen', {exact: true}).click();
+    await visible(tripModal.getByText('Anleitung · Ausgeschlossen'));
     await tripModal.getByRole('button', {name: 'Abbrechen', exact: true}).click();
 
     await page.getByRole('button', {name: 'Bisherige Spiele importieren'}).click();
@@ -506,16 +509,18 @@ test('mobile and desktop app migrate, synchronize, resolve conflicts and export 
       'Summe;;;912,25;;;;;'
     ].join('\n'))});
     await visible(tripModal.getByRole('heading', {name: 'Tabellenimport prüfen'}));
-    const duplicate = tripModal.getByRole('row').filter({hasText: 'Kalender Heim'});
+    await tripModal.getByText('Zuordnungen oder Einträge prüfen', {exact: false}).click();
+    const duplicate = tripModal.locator('article').filter({hasText: 'Kalender Heim'});
     assert.equal(await duplicate.getByRole('combobox').inputValue(), 'skip');
-    const invalid = tripModal.getByRole('row').filter({hasText: 'Import Prüfung'});
+    const invalid = tripModal.locator('article').filter({hasText: 'Import Prüfung'});
     await visible(invalid.getByText('Spieldatum prüfen'));
-    await invalid.getByRole('button', {name: 'Zeile prüfen'}).click();
+    await invalid.getByRole('button', {name: 'Angaben korrigieren'}).click();
+    assert.equal(await tripModal.locator('form input').count(), 1);
     await tripModal.getByLabel('Spieldatum', {exact: true}).fill('28.02.2025');
-    await tripModal.getByRole('button', {name: 'Zeile übernehmen'}).click();
-    await visible(tripModal.getByText('2 Spiele · 135,25', {exact: false}));
+    await tripModal.getByRole('button', {name: 'Angaben übernehmen'}).click();
+    await visible(tripModal.getByText('135,25', {exact: false}).first());
     const originalFee = await page.evaluate(() => db.games.find(g => g.calendarUid === 'fixture-ics@example.invalid').fee ?? null);
-    await tripModal.getByRole('button', {name: 'Auswahl importieren'}).click();
+    await tripModal.getByRole('button', {name: 'Import bestätigen'}).click();
     assert.deepEqual(await page.evaluate(() => {
       const game = db.games.find(g => g.historyImport17 && g.home === 'Tölzer Löwen U20');
       return [game.fee, game.feeLocked, game.homeClub17, game.awayClub17, game.result15.periods, game.address17.postalCode,
@@ -528,8 +533,9 @@ test('mobile and desktop app migrate, synchronize, resolve conflicts and export 
       buffer: Buffer.from('Datum;Heim;Gast;Honorar\n08.01.2027;Kalender Heim;Kalender Gast;777')});
     await visible(tripModal.getByRole('heading', {name: 'Tabellenimport prüfen'}));
     const existingId = await page.evaluate(() => db.games.find(g => g.calendarUid === 'fixture-ics@example.invalid').id);
-    await tripModal.getByRole('row').filter({hasText: 'Kalender Heim'}).getByRole('combobox').selectOption('use:' + existingId);
-    await tripModal.getByRole('button', {name: 'Auswahl importieren'}).click();
+    await tripModal.getByText('Zuordnungen oder Einträge prüfen', {exact: false}).click();
+    await tripModal.locator('article').filter({hasText: 'Kalender Heim'}).getByRole('combobox').selectOption('use:' + existingId);
+    await tripModal.getByRole('button', {name: 'Import bestätigen'}).click();
     assert.equal(await page.evaluate(() => db.games.find(g => g.calendarUid === 'fixture-ics@example.invalid').fee), 777);
     await page.getByText('Importverlauf', {exact: true}).click();
     const correctedBatch = page.getByText('Bestätigte Korrektur.csv', {exact: false}).locator('..');
@@ -549,6 +555,47 @@ test('mobile and desktop app migrate, synchronize, resolve conflicts and export 
     await waitSynced(pc.page);
     await page.getByRole('button', {name: 'Jetzt abgleichen'}).click();
     await page.waitForFunction(() => db.historyImports17?.some(batch => batch.name === 'Historie.csv' && batch.undone));
+
+
+    // A second device imports and undoes entries from a mixed workbook.
+    await nav(pc.page, 'Statistik');
+    const mixed = workbookParser.utils.book_new();
+    for (const [sheet, rows] of [
+      ['Spielübersicht', [['Spieldatum', 'Spielpaarung', 'Spiel-Nr.', 'Spielort'],
+        ['05.10.2025', 'Tölzer Löwen – EV Füssen', 'RW15', 'Bad Tölz']]],
+      ['Einnahmen', [['Datum', 'Spiel-Nr.', 'Betrag'], ['05.10.2025', 'RW15', 120], ['05.10.2025', 'RW15', 120]]],
+      ['Fahrtenbuch', [['Datum', 'Spiel-Nr.', 'Kilometer'], ['05.10.2025', 'RW15', 80]]],
+      ['Ausgaben', [['Datum', 'Art', 'Kosten'], ['08.10.2025', 'Test-Fortbildung', 45], ['Gesamtsumme', '', 45]]],
+      ['Statistik', [['Monat', 'Einnahmen', 'Ausgaben'], ['Oktober', 120, 45]]]
+    ]) workbookParser.utils.book_append_sheet(mixed, workbookParser.utils.aoa_to_sheet(rows), sheet);
+    await pc.page.getByRole('button', {name: 'Bisherige Spiele importieren'}).click();
+    await pcTrip.getByLabel('Tabellendatei').setInputFiles({name: 'Fiktive Arbeitsmappe.xlsx',
+      mimeType: 'application/vnd.openxmlformats-officedocument.spreadsheetml.sheet', buffer: Buffer.from(workbookParser.write(mixed, {type: 'buffer', bookType: 'xlsx'}))});
+    await visible(pcTrip.getByRole('heading', {name: 'Tabellenimport prüfen'}));
+    assert.equal(await pcTrip.getByRole('combobox').count(), 0);
+    assert.equal(await pcTrip.locator('dt').allTextContents().then(names => names.join('|')),
+      'Neue Spiele|Einnahmen|Kilometer|Fahrtkosten|Weitere Ausgaben|Überschuss');
+    assert.match(await pcTrip.locator('dt', {hasText: 'Überschuss'}).locator('..').innerText(), /51,00/);
+    await pcTrip.getByRole('button', {name: 'Import bestätigen'}).click();
+    assert.deepEqual(await pc.page.evaluate(() => {
+      const match = db.games.find(g => g.number === 'RW15');
+      return [match.fee, match.km, match.homeClub17, db.expenses.filter(e => e.title === 'Test-Fortbildung').length,
+        db.games.some(g => g.date === '2025-10-08')];
+    }), [120, 80, 'bad-toelz', 1, false]);
+    await nav(pc.page, 'Profil');
+    await pc.page.getByRole('button', {name: 'Jetzt abgleichen'}).click();
+    await waitSynced(pc.page);
+    await page.getByRole('button', {name: 'Jetzt abgleichen'}).click();
+    await page.waitForFunction(() => db.expenses.some(e => e.title === 'Test-Fortbildung'));
+    await nav(page, 'Statistik');
+    await page.getByText('Importverlauf', {exact: true}).click();
+    await page.getByText('Fiktive Arbeitsmappe.xlsx', {exact: false}).locator('..')
+      .getByRole('button', {name: 'Import rückgängig machen'}).click();
+    assert.equal(await page.evaluate(() => db.expenses.some(e => e.title === 'Test-Fortbildung') ||
+      db.games.some(g => g.number === 'RW15')), false);
+    await nav(page, 'Profil');
+    await page.getByRole('button', {name: 'Jetzt abgleichen'}).click();
+    await waitSynced(page);
 
     await page.getByRole('button', {name: 'Abmelden', exact: true}).click();
     await page.waitForFunction(() => !localStorage.getItem('refpro-auth-v17') && !!document.querySelector('.rp17-login-call'));

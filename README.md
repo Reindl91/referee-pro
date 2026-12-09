@@ -19,7 +19,7 @@ Browser speichern Daten pro Domain, Browserprofil und gegebenenfalls pro install
 - Der Stundenverdienst verwendet die erfasste Gesamtabwesenheit. Unvollständige Angaben erscheinen als Teilsummen. Altwerte wie Excel-Netto und Genehmigungen bleiben in vorhandenen Daten erhalten. Die neue Statistik berechnet den Überschuss aus Honorar, persönlichen Fahrtkosten und beruflichen Ausgaben.
 - Der Abgleich läuft, solange RefPro geöffnet ist. Konflikte zwischen zwei Geräten werden im Profil angezeigt. Bei schlechtem Netz bleiben Änderungen lokal und RefPro versucht den Abgleich erneut.
 
-- **Statistik → Bisherige Spiele importieren** öffnet XLSX, XLS und CSV lokal mit Vorschau, Spaltenzuordnung und Dublettenprüfung. Dort findest du auch die Excel-Mustervorlage und den Importverlauf.
+- **Statistik → Bisherige Spiele importieren** öffnet XLSX, XLS und CSV lokal und fasst erkannte Spiele, Fahrten und berufliche Ausgaben zusammen. Die vollständige Spaltenzuordnung steht unter **Erweiterte Einstellungen**. Dort findest du auch die Excel-Mustervorlage und den Importverlauf.
 - Das zentrale Mannschaftsverzeichnis ordnet Teams aus EasyRef und Tabellen anhand ihrer Namen und Aliasse zu. Die App zeigt freigegebene Vereinslogos oder neutrale Platzhalter.
 
 ## Bereitstellung

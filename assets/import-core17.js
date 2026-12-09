@@ -2,26 +2,28 @@ globalThis.RefProImport = (() => {
   const {norm, resolve, importVenue} = RefProClubs;
   const {round, seasonFor, estimateMinutes, number} = RefProData;
   const fields = {
-    date: ['Spieldatum', 'Datum', 'Spieltag Datum', 'Einsatzdatum', 'Match Date', 'Date', 'Datum Uhrzeit'],
+    date: ['Spieldatum', 'Datum', 'Spieltag Datum', 'Einsatzdatum', 'Match Date', 'Date', 'Datum Uhrzeit', 'Datum des Spiels', 'Spieltermin', 'Spiel Datum', 'Termin', 'Einsatz Datum'],
     time: ['Spielbeginn', 'Uhrzeit', 'Zeit', 'Anpfiff', 'Beginn', 'Startzeit', 'Time', 'Bully'],
     season: ['Saison', 'Spielzeit', 'Season'],
+    pairing: ['Spielpaarung', 'Paarung', 'Begegnung', 'Spiel', 'Mannschaften', 'Heim / Gast', 'Heim gegen Gast', 'Heim und Gast', 'Partie', 'Spielansetzung', 'Teams'],
     home: ['Heimmannschaft', 'Heimteam', 'Heim', 'Gastgeber', 'Home Team', 'Home', 'Team Heim', 'Mannschaft Heim'],
     away: ['Gastmannschaft', 'Gastteam', 'Gast', 'Auswärts', 'Away Team', 'Away', 'Team Gast', 'Mannschaft Gast', 'Gegner'],
-    league: ['Liga', 'Spielklasse', 'Wettbewerb', 'Klasse', 'League', 'Competition', 'Liga Verband'],
+    league: ['Liga', 'Spielklasse', 'Wettbewerb', 'Klasse', 'Altersklasse', 'Spielklasse / Altersklasse', 'League', 'Competition', 'Liga Verband'],
     association: ['Verband', 'Organisation', 'Federation'],
-    number: ['Spielnummer', 'Spiel Nr', 'Spielnr', 'Spiel ID', 'Game ID', 'Game No', 'Match Number'],
+    number: ['Spielnummer', 'Spiel Nr', 'Spielnr', 'Spiel ID', 'Game ID', 'Game No', 'Match Number', 'Spiel-Nr.', 'Spiel-Nr', 'Nr des Spiels', 'Begegnungsnummer'],
     role: ['Schiedsrichterfunktion', 'Funktion', 'Rolle', 'Position', 'Einsatzart', 'Role'],
     system: ['Schiedsrichtersystem', 'System', 'SR System', 'Anzahl SR'],
     venue: ['Eishalle', 'Halle', 'Spielstätte', 'Stadion', 'Arena', 'Venue'],
     city: ['Spielort', 'Ort', 'Stadt', 'City'],
-    address: ['Hallenadresse', 'Adresse', 'Anschrift'],
-    fee: ['Spielhonorar (€)', 'Honorar', 'Gebühr', 'Spielgebühr', 'Spesen', 'Brutto', 'Bruttoeinnahmen', 'Einnahmen', 'Erhaltenes Honorar', 'Aufwandsentschädigung', 'Auszahlung', 'Auszahlungsbetrag', 'Betrag erhalten', 'Fee', 'Reimbursement'],
-    km: ['Kilometer gesamt', 'Kilometer', 'KM', 'Gesamtkilometer', 'Gefahrene Kilometer', 'Distanz', 'Fahrtstrecke', 'Hin und Rückfahrt km'],
+    address: ['Hallenadresse', 'Adresse', 'Anschrift', 'Adresse Spielort'],
+    fee: ['Spielhonorar (€)', 'Honorar', 'Gebühr', 'Spielgebühr', 'Spesen', 'Brutto', 'Bruttoeinnahmen', 'Einnahmen', 'Erhaltenes Honorar', 'Aufwandsentschädigung', 'Auszahlung', 'Auszahlungsbetrag', 'Betrag erhalten', 'Vergütung', 'SR-Honorar', 'Schiedsrichterhonorar', 'Erhalten', 'Entschädigung', 'Fee', 'Reimbursement'],
+    km: ['Kilometer gesamt', 'Kilometer', 'KM', 'Gesamtkilometer', 'Gefahrene Kilometer', 'Distanz', 'Fahrtstrecke', 'Gefahrene km (Hin-& Rückfahrt)', 'Kilometer (Hin- & Rückfahrt)', 'Hin und Rückfahrt km', 'Fahrstrecke (km)', 'Fahrleistung', 'Entfernung gesamt', 'Strecke km'],
     cost: ['Kilometersatz (€/km)', 'KM Satz', 'Kilometersatz', 'Eigene Kosten €/km', 'Euro pro km', 'KM Pauschale'],
     actualTravel17: ['Fahrtkosten (€)', 'Fahrtkosten', 'Kilometergeld', 'Fahrkosten', 'Reisekosten', 'Fahrtkosten gesamt'],
     actualExtra: ['Weitere Ausgaben (€)', 'Zusatzkosten', 'Sonstige Ausgaben', 'Ausgaben', 'Weitere persönliche Ausgaben', 'Eigene Ausgaben', 'Nebenkosten', 'Sonstige Kosten'],
     travelTime: ['Fahrzeit (Min.)', 'Fahrzeit', 'Fahrtzeit', 'Reisezeit', 'Fahrtdauer', 'Fahrzeit gesamt', 'Fahrzeit h'],
     hours: ['Gesamtabwesenheit (h)', 'Abwesenheit', 'Zeitaufwand', 'Stunden', 'Gesamtzeit', 'Dauer', 'Abwesenheit min'],
+    departure: ['Abfahrtsort', 'Startort', 'Von'],
     depart: ['Abfahrt', 'Abfahrtszeit'],
     returnTime: ['Rückkehr', 'Ankunft zu Hause', 'Rückkehrzeit'],
     score: ['Spielergebnis', 'Ergebnis', 'Endstand', 'Result', 'Score'],
@@ -37,16 +39,19 @@ globalThis.RefProImport = (() => {
   const readable = value => String(value?.formatted ?? raw(value) ?? '').trim();
   const header = value => {
     const original = norm(readable(value).replace(/€/g, ' euro '));
-    return original.replace(/ (?:eur|euro|km|min|h)$/, '') || original;
+    return original.replace(/ (?:in )?(?:eur|euro|km|min|h)$/, '') || original;
   };
-  const names = Object.fromEntries(Object.entries(fields).map(([field, aliases]) => [field, new Set(aliases.map(header))]));
+  function columnMatches(row, schema = fields) {
+    const headers = row.map(header);
+    return Object.fromEntries(Object.entries(schema).map(([field, aliases]) => {
+      const names = new Set(aliases.map(header));
+      return [field, headers.flatMap((value, index) => names.has(value) ? [index] : [])];
+    }));
+  }
 
-  function mapHeader(row) {
-    const mapping = {};
-    for (const [field, labels] of Object.entries(names)) {
-      const exact = row.flatMap((cell, index) => labels.has(header(cell)) ? [index] : []);
-      if (exact.length === 1) mapping[field] = exact[0];
-    }
+  function mapHeader(row, schema = fields) {
+    const mapping = Object.fromEntries(Object.entries(columnMatches(row, schema))
+      .filter(([, columns]) => columns.length === 1).map(([key, columns]) => [key, columns[0]]));
     const used = Object.values(mapping);
     for (const key of Object.keys(mapping)) {
       if (used.filter(index => index === mapping[key]).length > 1) delete mapping[key];
@@ -54,14 +59,20 @@ globalThis.RefProImport = (() => {
     return mapping;
   }
 
-  function detectHeader(rows) {
+  function detectHeader(rows, schema = fields) {
     let best = {index: 0, mapping: {}, score: -1};
     for (const [index, row] of rows.slice(0, 40).entries()) {
-      const mapping = mapHeader(row);
+      const mapping = mapHeader(row, schema);
       const score = Object.keys(mapping).length + (mapping.date === undefined ? 0 : 6);
       if (score > best.score) best = {index, mapping, score};
     }
     return best;
+  }
+
+  function pairing(cell) {
+    const text = readable(cell);
+    const parts = text.split(/\s+(?:[-–—:/|]|gegen|vs\.?|v\.)\s+|[–—|]|\s*\n\s*/i).map(part => part.trim());
+    return parts.length === 2 && parts.every(part => /\p{L}/u.test(part)) ? parts : [];
   }
 
   function numeric(cell) {
@@ -95,10 +106,10 @@ globalThis.RefProImport = (() => {
         (Math.floor(value) + offset) * 86_400_000);
       return isoDate(parsed.getUTCFullYear(), parsed.getUTCMonth() + 1, parsed.getUTCDate());
     }
-    const text = readable(cell);
-    const iso = /^(\d{4})[-/.](\d{1,2})[-/.](\d{1,2})(?=$|[T\s])/.exec(text);
+    const text = readable(cell).replace(/^(?:mo|di|mi|do|fr|sa|so|montag|dienstag|mittwoch|donnerstag|freitag|samstag|sonntag)\.?[, ]+\s*/i, '');
+    const iso = /^(\d{4})[-/.](\d{1,2})[-/.](\d{1,2})(?=$|[,T\s])/.exec(text);
     if (iso) return isoDate(+iso[1], +iso[2], +iso[3]);
-    const german = /^(\d{1,2})[./-](\d{1,2})[./-](\d{4}|\d{2})\.?(?=$|[T\s])/.exec(text);
+    const german = /^(\d{1,2})[./-](\d{1,2})[./-](\d{4}|\d{2})\.?(?=$|[,T\s])/.exec(text);
     if (!german) return '';
     const year = +german[3] + (german[3].length === 2 ? (+german[3] >= 70 ? 1900 : 2000) : 0);
     return isoDate(year, +german[2], +german[1]);
@@ -139,19 +150,19 @@ globalThis.RefProImport = (() => {
 
   function ignorable(row, mapping) {
     if (row.every(cell => blank(raw(cell)))) return true;
-    const first = norm(row.find(cell => !blank(raw(cell))));
-    if (/^(summe|gesamtsumme|gesamt|total|subtotal|zwischensumme|jahressumme|ubertrag|durchschnitt|mittelwert)(?: |$)/.test(first)) {
-      return blank(raw(row[mapping.date])) || norm(row[mapping.date]) === first;
-    }
+    const labels = row.map(readable).filter(Boolean).map(norm);
+    const summary = /^(?:(?:jahres|monats|saison|zwischen|gesamt)(?:summe|saldo| ergebnis)|summe|gesamt|total|subtotal|ubertrag|durchschnitt|mittelwert|saldo|uberschuss)(?: |$)/;
+    if (labels.some(label => summary.test(label)) &&
+        (!parseDate(row[mapping.date]) || !readable(row[mapping.home]) && !readable(row[mapping.away]) && !readable(row[mapping.pairing]))) return true;
     const again = mapHeader(row);
     return again.date !== undefined && Object.keys(again).length >= 2;
   }
 
-  function parseRow(row, mapping, {date1904, headings, today, content}) {
-    const game = {}, problems = [];
+  function parseRow(row, mapping, {date1904, headings, today, content, inferredPairing = false}) {
+    const game = {}, problems = [], problemFields = [];
     const cell = key => row[mapping[key]];
     const put = (key, value) => { if (!blank(value)) game[key] = value; };
-    const bad = key => problems.push(fields[key][0] + ' prüfen');
+    const bad = key => { problems.push(fields[key][0] + ' prüfen'); problemFields.push(key); };
     game.date = parseDate(cell('date'), date1904);
     if (!game.date) bad('date');
     const time = blank(raw(cell('time'))) ? parseTime(cell('date'), true) : parseTime(cell('time'));
@@ -165,8 +176,14 @@ globalThis.RefProImport = (() => {
     const season = readable(cell('season'));
     if (season && !normalizedSeason(season)) bad('season');
     put('season', season ? normalizedSeason(season) : game.date ? seasonFor(game.date) : '');
-    for (const key of ['home', 'away', 'league', 'association', 'number', 'role', 'system', 'venue', 'city', 'address', 'colleagues', 'notes']) {
+    for (const key of ['home', 'away', 'league', 'association', 'number', 'role', 'system', 'venue', 'city', 'address', 'departure', 'colleagues', 'notes']) {
       put(key, readable(cell(key)));
+    }
+    if (readable(cell('pairing')) && !(game.home && game.away)) {
+      const [home, away] = pairing(cell('pairing'));
+      if (home && away) { game.home ||= home; game.away ||= away; }
+      else if (inferredPairing) game.notes ||= readable(cell('pairing'));
+      else bad('pairing');
     }
     const roles = {hsr: 'Hauptschiedsrichter',
       lsr: 'Linienrichter', lr: 'Linienrichter', linesman: 'Linienrichter'};
@@ -216,7 +233,7 @@ globalThis.RefProImport = (() => {
       game.feeSource = 'Tabellenimport · erfasstes Honorar';
     }
     game.personalStatus15 = game.status === 'Absolviert' ? 'confirmed' : 'pending';
-    return {game: importVenue(game, content), problems};
+    return {game: importVenue(game, content), problems, problemFields};
   }
 
   function duplicates(game, candidates, content) {
@@ -249,5 +266,5 @@ globalThis.RefProImport = (() => {
     }, {count: 0, income: 0, km: 0, expenses: 0});
   }
 
-  return {fields, readable, mapHeader, detectHeader, numeric, parseDate, parseTime, ignorable, parseRow, duplicates, summarize};
+  return {fields, readable, columnMatches, mapHeader, detectHeader, pairing, numeric, parseDate, parseTime, duration, normalizedSeason, ignorable, parseRow, duplicates, summarize};
 })();

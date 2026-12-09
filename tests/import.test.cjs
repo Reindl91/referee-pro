@@ -8,6 +8,7 @@ require('../assets/address17.js');
 require('../assets/clubs17-data.js');
 require('../assets/clubs17.js');
 require('../assets/import-core17.js');
+require('../assets/import-workbook17.js');
 
 const demoLogo = 'data:image/png;base64,iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mP8/x8AAwMCAO+jf2kAAAAASUVORK5CYII=';
 const content = {...require('../data/content.json')};
@@ -128,4 +129,100 @@ test('offers differing historical kilometres for review without changing the sav
   assert.deepEqual(history.get(target.id).alternatives.map(row => row.totalKm), [71]);
   assert.equal(RP17Trips.knownRoute(database, target, history).totalKm, 65);
   assert.deepEqual(database.games.map(game => game.km), [60, 71]);
+});
+
+function workbookDraft(definitions, name = 'Fiktives_Kassenbuch_2025_2026.xlsx') {
+  const book = XLSX.utils.book_new();
+  for (const [name, rows, configure] of definitions) {
+    const sheet = XLSX.utils.aoa_to_sheet(rows);
+    configure?.(sheet);
+    XLSX.utils.book_append_sheet(book, sheet, name);
+  }
+  const input = read('xlsx', XLSX.write(book, {type: 'buffer', bookType: 'xlsx'}));
+  assert.ok(!input.error, input.error);
+  return {name, sheets: input.sheets.map(sheet => RefProWorkbook.sheetSetup(sheet)), corrections: new Map(), choices: new Map()};
+}
+const planContext = {today: '2026-03-01', content};
+const emptyDatabase = {games: [], expenses: [], profile: {cost: .30}};
+
+test('separates formatted game revenue, expense details and overview references in a realistic workbook', () => {
+  const book = workbookDraft([
+    ['Einnahmen', [
+      ['Datum', 'Altersklasse', 'Spielhonorar (€)', 'Abfahrtsort', 'Spielort', 'Gefahrene km (Hin-& Rückfahrt)', 'Abfahrtszeit',
+        'Rückkehr', 'Gesamtabwesenheit (h)', 'Spesen', 'Reinigunspauschale', 'Verbandsabgabe + DESRV', 'Schlittschuh schleifen', 'Nettoeinnahmen (€)'],
+      [45950, 'Fiktive Altersklasse', 100, 'Beispielstadt', 'Musterhausen', 60, .5, .75, 6, 3, 5, 2, 4, 68],
+      [45954, 'Fiktive Altersklasse', 90, '', 'Musterhausen', 30],
+      ['', '', '', '', '', '', '', '', 0, '', 5, 2, 4, -11],
+      ['Summe', '', 190, '', '', 90]
+    ], sheet => {
+      sheet.A2.z = 'dd.mm.yy';
+      sheet.G2.z = 'hh:mm';
+      sheet.I4 = {t:'n', v:0, f:'(H4-G4)*24'};
+      sheet.N2 = {t:'n', v:68, f:'C2-(F2*0.3)-J2-K2-L2-M2'};
+      sheet.C5 = {t:'n', v:190, f:'SUM(C2:C4)'};
+    }],
+    ['Ausgaben', [['Datum', 'Art', 'Kosten'], ['08.10.2025', 'Fiktive Fortbildung', 70],
+      ['10.-12.10.2025', 'Fiktive Übernachtung', 45], ['', 'Fiktives Lehrmaterial', 12],
+      ['Gesamtsumme', '', 127]], sheet => {
+      sheet.C2 = {t:'n', v:70, f:'SUM(35*2)'};
+      sheet.C5 = {t:'n', v:127, f:'SUM(C2:C4)'};
+    }],
+    ['Übersicht', [['Abfahrt', 'Spielort', 'Adresse Spielort', 'Kilometer (Hin- & Rückfahrt'],
+      ['Beispielstadt', 'Musterhausen', 'Hallenweg 5, 12345 Musterhausen', 150]]]
+  ]);
+  assert.deepEqual(book.sheets.map(row => row.kind), ['games', 'expenses', 'ignore']);
+  const result = RefProWorkbook.plan(book, emptyDatabase, planContext);
+  assert.deepEqual(result.columnIssues, []);
+  assert.deepEqual(result.review, []);
+  assert.equal(result.games.length, 2);
+  assert.equal(result.expenses.length, 3);
+  assert.equal(result.games[0].game.address17.postalCode, '12345');
+  assert.equal(result.games[0].game.departure, 'Beispielstadt');
+  assert.equal(result.games[0].game.actualExtra, 14);
+  assert.equal(result.games[0].game.km, 60);
+  assert.equal(result.games[0].game.cost, .30);
+  assert.equal(result.games[0].game.depart, '12:00');
+  assert.equal(result.expenses[1].expense.date, '');
+  assert.equal(result.expenses[1].expense.dateNote, '10.-12.10.2025');
+  assert.equal(result.expenses[2].expense.season, '2025/26');
+  const sums = RefProWorkbook.totals(result, .30);
+  assert.deepEqual(sums, {income: 190, km: 90, travel: 27, other: 141, net: 22, partial: false});
+});
+
+test('joins separate income and journeys without doubling bookings, and keeps genuinely separate expenses', () => {
+  const book = workbookDraft([
+    ['Spiele', [['Spieldatum', 'Begegnung', 'Spiel Nr.', 'Nebenkosten', 'Spielort'],
+      ['22.11.2025', 'Tölzer Löwen gegen EVF', '0012', 15, 'Bad Tölz']]],
+    ['Zahlungen', [['Zahlungsdatum', 'Spiel Nr.', 'Betrag'], ['07.12.2025', '12', 120], ['07.12.2025', '12', 120],
+      ['31.12.2025', '13', 80]]],
+    ['Fahrtenbuch', [['Datum', 'Spiel Nr.', 'KM-Stand Start', 'KM-Stand Ende'], ['22.11.2025', '12', 3000, 3080]]],
+    ['Betriebsausgaben', [['Belegdatum', 'Spiel Nr.', 'Beschreibung', 'Betrag', 'Belegnummer'],
+      ['22.11.2025', '12', 'Parkgebühr', 15, 'P-1'], ['22.11.2025', '12', 'Fahrtkosten', 24, 'F-1'],
+      ['22.11.2025', '', 'Gesonderte Fortbildung', 40, 'K-1'], ['22.11.2025', '', 'Gesonderte Fortbildung', 40, 'K-1']]]
+  ]);
+  const result = RefProWorkbook.plan(book, emptyDatabase, planContext);
+  assert.equal(result.games.length, 1);
+  assert.equal(result.games[0].game.homeClub17, 'bad-toelz');
+  assert.equal(result.games[0].game.awayClub17, 'fuessen');
+  assert.equal(result.games[0].game.fee, 120);
+  assert.equal(result.games[0].game.km, 80);
+  assert.equal(result.games[0].game.actualExtra, null);
+  assert.deepEqual(result.expenses.map(row => row.expense.title), ['Parkgebühr', 'Gesonderte Fortbildung']);
+  assert.equal(result.review.filter(row => row.links).length, 1);
+  assert.equal(result.counts.costOverlaps, 2);
+  assert.deepEqual(RefProWorkbook.totals(result, .3), {income: 120, km: 80, travel: 24, other: 55, net: 41, partial: false});
+});
+
+test('asks only for ambiguous or missing fields and keeps previously booked expenses out', () => {
+  const draft = workbookDraft([
+    ['Spiele', [['Datum', 'Heimteam', 'Gastteam', 'Honorar', 'Vergütung'], ['05.10.2025', 'Team X', 'Team Y', 60, 75]]],
+    ['Ausgaben', [['Datum', 'Art', 'Betrag'], ['05.10.2025', 'Adapter', 25], ['30.02.2025', 'Testbeleg', 50]]]
+  ]);
+  const original = {id: 'expense-1', title: 'Adapter', date: '2025-10-05', amount: 25};
+  const result = RefProWorkbook.plan(draft, {...emptyDatabase, expenses: [original]}, planContext);
+  assert.deepEqual(result.columnIssues, [{sheetIndex:0, field:'fee', candidates:[3,4]}]);
+  assert.equal(result.expenses.length, 0);
+  assert.equal(result.review.find(row => row.expense.title === 'Adapter').choice, 'skip');
+  assert.deepEqual(result.review.find(row => row.expense.title === 'Testbeleg').problemFields, ['date']);
+  assert.deepEqual(original, {id: 'expense-1', title: 'Adapter', date: '2025-10-05', amount: 25});
 });

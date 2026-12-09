@@ -181,8 +181,8 @@ globalThis.RefProData = (() => {
   function summarize(rows, expenses = []) {
     const sum = (items, getter) => round(items.reduce((total, item) => total + (getter(item) ?? 0), 0));
     const gross = sum(rows, row => row.gross);
-    const travel = sum(rows, row => row.travel);
-    const other = round(sum(rows, row => row.other) + sum(expenses, expense => number(expense.amount)));
+    const travel = round(sum(rows, row => row.travel) + sum(expenses.filter(expense => expense.importTravelExpense17), expense => number(expense.amount)));
+    const other = round(sum(rows, row => row.other) + sum(expenses.filter(expense => !expense.importTravelExpense17), expense => number(expense.amount)));
     const net = round(gross - travel - other);
     const hours = sum(rows, row => row.hours);
     const missingHours = rows.filter(row => row.hours === null).length;
