@@ -1,7 +1,7 @@
 const test = require('node:test');
 const assert = require('node:assert/strict');
 require('../assets/data17.js');
-const {equal, merge, cleanDb, summarize, gameFinance, seasonFor} = globalThis.RefProData;
+const {equal, merge, cleanDb, easyRefLink, taxIdentifier, summarize, gameFinance, seasonFor} = globalThis.RefProData;
 const state = (games = [], files = {}) => ({db: {profile: {}, rates: {}, games, receipts: [], coaches: [], rules: []}, files});
 
 test('migrates the 0.16.1 data structure without syncing API secrets', () => {
@@ -18,6 +18,29 @@ test('migrates the 0.16.1 data structure without syncing API secrets', () => {
   assert.throws(() => cleanDb({...historical, games: [{id: '__proto__'}]}));
   assert.equal(cleanDb({...historical, rules: [{id: 'central15:IIHF Regelwerk 2026/27'}]}).rules.length, 1);
   assert.throws(() => cleanDb({...historical, arbitrary: JSON.parse('{"__proto__":{}}')}));
+});
+test('validates optional profile fields and excludes autofilled credentials from snapshots', () => {
+  const link = 'https://easyref.gamepitch.net/fixture.ics?x=1';
+  assert.equal(easyRefLink('  webcal' + link.slice(5) + '  '), link);
+  assert.equal(easyRefLink('   '), '');
+  assert.equal(taxIdentifier(' 12/345/67890 '), '12/345/67890');
+  assert.equal(taxIdentifier('DE123456789'), 'DE123456789');
+  assert.equal(taxIdentifier('  '), '');
+  const email = 'autofill@example.invalid', password = 'Test-Passwort-123!';
+  for (const invalid of [password, email, 'https://', 'https://easyref.gamepitch.net/',
+    'https://easyref.gamepitch.net.example.invalid/link', 'http://easyref.gamepitch.net/link',
+    'https://a:b@easyref.gamepitch.net/link', link + '#fragment']) {
+    assert.throws(() => easyRefLink(invalid), /^Error: Bitte füge einen gültigen EasyRef-Kalenderlink/);
+  }
+  assert.throws(() => taxIdentifier(email), /^Error: Bitte gib eine gültige Steuer-Nr\./);
+  const legacy = state().db;
+  legacy.profile = {taxId: email, password, pass: 'SCHIRI-123'};
+  legacy.receipts = [{id: 'receipt', p: {currentPassword: password}}];
+  const cleaned = cleanDb({...legacy, calendar17: password});
+  assert.deepEqual(cleaned.profile, {taxId: '', pass: 'SCHIRI-123'});
+  assert.equal(cleaned.calendar17, undefined);
+  assert.equal(cleaned.receipts[0].p.currentPassword, undefined);
+  assert.equal(cleanDb({...legacy, calendar17: link}).calendar17, link);
 });
 test('merges edits to different games and fields without discarding changes', () => {
   const base = state([{id: 'a', km: 20, notes: 'alt'}, {id: 'b', fee: 100}]);

@@ -51,30 +51,114 @@ const RP17 = (() => {
       lastSaved = structuredClone(merged.value.db);
       engine?.schedule();
       return true;
-    } catch (error) {
-      alert('Speichern fehlgeschlagen. ' + error.message);
+    } catch {
+      alert('Die Änderungen konnten auf diesem Gerät nicht gespeichert werden. Prüfe den freien Speicher und versuche es erneut.');
       return false;
     }
   }
 
   function calendarLink() {
-    return uid ? db.calendar17 || '' : localStorage.getItem(guestCalendar) || '';
+    try { return RefProData.easyRefLink(uid ? db.calendar17 : localStorage.getItem(guestCalendar)); }
+    catch { return ''; }
   }
 
   function saveCalendar(raw) {
-    let value = '';
-    if (raw) {
-      const url = new URL(String(raw).trim().replace(/^webcal:/i, 'https:'));
-      if (url.protocol !== 'https:' || url.hostname !== 'easyref.gamepitch.net' ||
-          url.username || url.password || url.port || url.hash) throw Error('Bitte gib einen gültigen EasyRef-Kalenderlink ein.');
-      value = url.href;
-    }
+    const value = RefProData.easyRefLink(raw);
     if (uid) {
       if (value) db.calendar17 = value;
       else delete db.calendar17;
     } else if (value) localStorage.setItem(guestCalendar, value);
     else localStorage.removeItem(guestCalendar);
     return value;
+  }
+
+  const protectedInputs = new WeakMap();
+  const sensitive = {
+    tax: {label: 'Steuer-Nr. / USt-ID', edit: 'Steuerangabe bearbeiten', inputMode: 'text',
+      value: () => db.profile.taxId || '', validate: RefProData.taxIdentifier},
+    calendar: {label: 'Persönlicher EasyRef-Link', edit: 'EasyRef-Link bearbeiten', inputMode: 'url',
+      value: calendarLink, validate: RefProData.easyRefLink}
+  };
+
+  function sensitiveField(kind) {
+    const {label, edit, value} = sensitive[kind];
+    const current = value();
+    const display = current ? kind === 'calendar' ? 'Link gespeichert' : current : 'Leer';
+    return '<div class="rp17-sensitive" data-profile-field="' + kind + '"><label for="rp17-setting-' + kind + '">' +
+      label + ' (optional)</label><div class="row"><textarea id="rp17-setting-' + kind + '" rows="1" readonly autocomplete="off"' +
+      ' aria-describedby="rp17-setting-error-' + kind + '">' + esc(display) + '</textarea>' +
+      '<button type="button" class="secondary" onclick="RP17.editSensitive(this)">' + edit + '</button></div>' +
+      '<p id="rp17-setting-error-' + kind + '" class="rp17-field-error" data-profile-error aria-live="polite"></p></div>';
+  }
+
+  function editSensitive(button) {
+    const row = button.closest('[data-profile-field]');
+    const setting = sensitive[row.dataset.profileField];
+    const input = row.querySelector('textarea');
+    input.value = setting.value();
+    input.inputMode = setting.inputMode;
+    input.autocapitalize = 'none';
+    input.spellcheck = false;
+    input.readOnly = false;
+    protectedInputs.set(row, input);
+    if (row.closest('#main')) dirty = true;
+    button.hidden = true;
+    input.focus();
+  }
+
+  function readSensitive(form, kind) {
+    const row = form.querySelector('[data-profile-field="' + kind + '"]');
+    const input = protectedInputs.get(row);
+    if (!input) return {ok: true};
+    const feedback = row.querySelector('[data-profile-error]');
+    try {
+      const value = sensitive[kind].validate(input.value);
+      input.removeAttribute('aria-invalid');
+      feedback.textContent = '';
+      return {ok: true, value};
+    } catch (error) {
+      feedback.textContent = error.message;
+      input.setAttribute('aria-invalid', 'true');
+      input.focus();
+      return {ok: false};
+    }
+  }
+
+  function saveProfile(event) {
+    event.preventDefault();
+    const form = event.currentTarget;
+    const status = form.querySelector('[data-profile-save-status]');
+    status.textContent = '';
+    const tax = readSensitive(form, 'tax');
+    const calendar = readSensitive(form, 'calendar');
+    if (!tax.ok || !calendar.ok) return;
+    const values = Object.fromEntries(new FormData(form));
+    RefProAddress.applyFields(form, values);
+    values.email = values.contactEmail.trim();
+    values.pass = values.licenseNumber.trim();
+    delete values.contactEmail;
+    delete values.licenseNumber;
+    if (tax.value !== undefined) values.taxId = tax.value;
+    const oldProfile = db.profile, oldSettings = db.ui17, oldCalendar = calendarLink(), oldSeason = season;
+    try {
+      if (calendar.value !== undefined) saveCalendar(calendar.value);
+      db.profile = {...oldProfile, ...values};
+      season = db.profile.season;
+      db.ui17 = {...oldSettings, viewSeason: season};
+      if (!save()) throw Error();
+    } catch {
+      db.profile = oldProfile;
+      db.ui17 = oldSettings;
+      season = oldSeason;
+      if (calendar.value !== undefined) {
+        try { saveCalendar(oldCalendar); } catch { /* The browser may have blocked local storage. */ }
+      }
+      status.textContent = 'Das Profil konnte nicht gespeichert werden. Bitte versuche es erneut.';
+      return;
+    }
+    dirty = false;
+    render();
+    $('#main [data-profile-save-status]').textContent = 'Profil gespeichert.';
   }
 
   function localDataExists() {
@@ -149,7 +233,7 @@ const RP17 = (() => {
     const password = isLogin || isSignUp ? field('Passwort', 'password', '', 'password', 'required autocomplete="' +
       (isLogin ? 'current-password' : 'new-password') + '"' + (isSignUp ? ' minlength="8"' : '')) : '';
     return '<h1>' + (isLogin ? 'Bei RefPro anmelden' : isSignUp ? 'RefPro-Konto erstellen' : 'Passwort zurücksetzen') +
-      '</h1><form id="rp17-auth-form" onsubmit="RP17.authSubmit(event)">' +
+      '</h1><form id="rp17-auth-form" method="post" onsubmit="RP17.authSubmit(event)">' +
       field('E-Mail-Adresse', 'email', '', 'email', 'required autocomplete="username" autocapitalize="off"') + password +
       (isLogin ? '<label class="rp17-check"><input name="remember" type="checkbox" checked> Angemeldet bleiben</label>' : '') +
       (isSignUp ? '<p>Bestätige deine E-Mail-Adresse. Anschließend schaltet die Administration dein Konto frei.</p>' : '') +
@@ -630,7 +714,10 @@ const RP17 = (() => {
       if (active() && event.target.closest('#main form')) dirty = true;
     });
     document.addEventListener('submit', event => {
-      if (event.target.closest('#main form')) { dirty = false; engine?.schedule(); }
+      if (event.target.closest('#main form') && !event.target.matches('#rp17-profile-form')) {
+        dirty = false;
+        engine?.schedule();
+      }
     }, true);
     $('#modal').addEventListener('close', () => engine?.schedule());
     setInterval(resume, 60_000);
@@ -654,7 +741,7 @@ const RP17 = (() => {
 
   return {
     active, boot, authSubmit, openAuth, useLocal, verifyLink, cancelLink, changePassword, checkAccount, signOut,
-    passkeyLogin, registerPasskey, calendarLink, saveCalendar, importLocal, review, resolve, backupReview, useBackupItem, exportFile,
+    passkeyLogin, registerPasskey, calendarLink, saveCalendar, sensitiveField, editSensitive, readSensitive, saveProfile, importLocal, review, resolve, backupReview, useBackupItem, exportFile,
     syncNow: () => engine?.run(undefined, true), showSync, get nowActive() { return unlocked; }, get uid() { return uid; }
   };
 })();

@@ -112,7 +112,6 @@ globalThis.RefProAddress = (() => {
   let postalData, onlineRetryAt = 0;
   const onlineCache = new Map(), pending = new WeakMap();
   const inputNames = {street: 'Straße', houseNumber: 'Hausnummer', postalCode: 'PLZ', city: 'Ort', country: 'Land'};
-  const autocomplete = {street: 'address-line1', postalCode: 'postal-code', city: 'address-level2', country: 'country-name'};
   const currentVenues = () => central15?.venues ?? [];
 
   function fields(kind, value) {
@@ -122,7 +121,7 @@ globalThis.RefProAddress = (() => {
       '</legend><div class="rp17-fields">' + keys.map(key => {
         const name = 'address17_' + key;
         return '<label>' + inputNames[key] + '<input name="' + name + '" value="' + esc(initial[key]) +
-          '" maxlength="110" autocomplete="' + (kind === 'profile' ? autocomplete[key] || 'off' : 'off') + '"' +
+          '" maxlength="110" autocomplete="off"' +
           (key === 'country' ? ' list="rp17-countries-' + kind + '"' : '') + '></label>';
       }).join('') + '</div><datalist id="rp17-countries-' + kind + '">' +
       Object.values(countries).map(([name]) => '<option value="' + esc(name) + '">').join('') +

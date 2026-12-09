@@ -12,6 +12,31 @@ globalThis.RefProData = (() => {
     return !plain(value) || Object.entries(value).every(([key, item]) =>
       !forbidden.has(key) && safeTree(item, depth + 1));
   }
+  function easyRefLink(raw) {
+    if (raw == null || typeof raw === 'string' && !raw.trim()) return '';
+    const error = 'Bitte füge einen gültigen EasyRef-Kalenderlink von easyref.gamepitch.net ein oder lasse das Feld leer.';
+    if (typeof raw !== 'string') throw Error(error);
+    const value = raw.trim();
+    if (value.length >= 2000 || !/^(?:https|webcal):\/\//i.test(value) || /[\s\\#]/.test(value)) throw Error(error);
+    let url;
+    try { url = new URL(value.replace(/^webcal:/i, 'https:')); }
+    catch { throw Error(error); }
+    if (url.protocol !== 'https:' || url.hostname !== 'easyref.gamepitch.net' ||
+        url.username || url.password || url.port || url.href.length >= 2000 ||
+        (url.pathname === '/' && !url.search)) throw Error(error);
+    return url.href;
+  }
+
+  function taxIdentifier(raw) {
+    const value = String(raw ?? '').trim();
+    if (!value) return '';
+    const validCharacters = /^(?:[A-Z]{2,3}[ -]?[A-Z0-9][A-Z0-9 ./-]*|[0-9][0-9 ./-]*)$/i.test(value);
+    if (!validCharacters || value.length > 40 || (value.match(/\d/g) || []).length < 5) {
+      throw Error('Bitte gib eine gültige Steuer-Nr. oder USt-ID ein oder lasse das Feld leer.');
+    }
+    return value;
+  }
+
   function cleanDb(input) {
     if (!plain(input) || !plain(input.profile) || !plain(input.rates) || !safeTree(input) ||
         ['games', 'receipts', 'rules', 'coaches'].some(key => !Array.isArray(input[key]))) {
@@ -31,6 +56,15 @@ globalThis.RefProData = (() => {
       delete profile.routeKey;
       delete profile.workerToken;
       delete profile.debToken;
+      delete profile.password;
+      delete profile.currentPassword;
+      delete profile.newPassword;
+    }
+    if (typeof result.profile.taxId === 'string' && result.profile.taxId.includes('@')) result.profile.taxId = '';
+    if (own(result, 'calendar17')) {
+      try { result.calendar17 = easyRefLink(result.calendar17); }
+      catch { delete result.calendar17; }
+      if (!result.calendar17) delete result.calendar17;
     }
     return result;
   }
@@ -141,5 +175,5 @@ globalThis.RefProData = (() => {
     };
   }
 
-  return {safeTree, cleanDb, equal, merge, number, round, seasonFor, gameFinance, summarize};
+  return {safeTree, cleanDb, easyRefLink, taxIdentifier, equal, merge, number, round, seasonFor, gameFinance, summarize};
 })();

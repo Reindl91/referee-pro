@@ -247,8 +247,18 @@ const RP17Features = (() => {
     event.preventDefault();
     const status = $('#calmsg');
     try {
-      const link = RP17.saveCalendar(event.target.elements.url.value);
-      save();
+      const entered = event.target.elements.calendarLinkInput.value.trim();
+      const link = RefProData.easyRefLink(entered || RP17.calendarLink());
+      if (!link) throw Error('Bitte füge deinen EasyRef-Kalenderlink ein.');
+      if (entered) {
+        const previous = RP17.calendarLink();
+        RP17.saveCalendar(link);
+        if (!save()) {
+          RP17.saveCalendar(previous);
+          status.textContent = 'Der EasyRef-Link konnte nicht gespeichert werden.';
+          return;
+        }
+      }
       status.textContent = 'Kalender wird geladen …';
       const text = await readCalendarOnline(link);
       if (status.isConnected && $('#modal').open) previewCalendar(text);
