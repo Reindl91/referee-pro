@@ -397,11 +397,16 @@
           add('DEB-Worker mit Browser Run', schedule.browserWorkerConfigured ? 'Zugang hinterlegt · ' + schedule.legacyEndpoints.join(', ') : 'Zugang nicht vollständig hinterlegt');
           add('Wettbewerbe für den gemeinsamen Browser-Run-Spielplan', String(schedule.browserScheduleSources ?? 0));
         }
+        const resetTime = timestamp => new Date(timestamp).toLocaleString('de-DE', {
+          day:'2-digit', month:'2-digit', hour:'2-digit', minute:'2-digit', timeZone:'Europe/Berlin'});
         const names = {deb: 'DEB-Abrufe', calendar: 'Kalenderabrufe', logos: 'Logo-Abrufe'};
         for (const [key, quota] of Object.entries(quotas ?? {})) {
           if (!names[key] || !Number.isInteger(quota?.used) || !Number.isInteger(quota.limit)) continue;
           add(names[key] + ' (RefPro, pro UTC-Tag)', number(quota.used) + ' / ' + number(quota.limit) + ' · ' +
-            number(Math.max(0, quota.limit - quota.used)) + ' frei');
+            number(quota.remaining ?? Math.max(0, quota.limit - quota.used)) + ' frei' +
+            (quota.resetAt ? ' · Rücksetzung ' + resetTime(quota.resetAt) + ' Uhr' : '') +
+            (quota.perAccountLimit ? ' · bis zu ' + number(quota.perAccountLimit) + ' pro Konto' : ''));
+          if (quota.providerRetryAt) add('EasyRef · Anbieterpause', 'Bis ' + resetTime(quota.providerRetryAt) + ' Uhr');
         }
         if (browserRun) {
           const time = seconds => Math.floor(seconds / 60) + ':' + String(Math.floor(seconds % 60)).padStart(2, '0') + ' Min.';
@@ -415,6 +420,8 @@
           add('Browser Run · Status', (states[browserRun.state] || 'Unbekannt') + retry);
           add('Browser Run · Heute (UTC)', browserRun.usedSeconds == null ? 'Nicht verfügbar' :
             time(browserRun.usedSeconds) + ' / ' + time(browserRun.limitSeconds));
+          if (browserRun.usedSeconds != null) add('Browser Run · Restkontingent', time(Math.max(0, browserRun.limitSeconds-browserRun.usedSeconds)) +
+            (browserRun.resetAt ? ' · Rücksetzung ' + resetTime(browserRun.resetAt) + ' Uhr' : ''));
           if (browserRun.activeSessions != null) {
             add('Browser Run · Aktive Sitzungen', browserRun.activeSessions + ' / ' + browserRun.maximumSessions);
           }

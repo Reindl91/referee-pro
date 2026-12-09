@@ -16,7 +16,7 @@ DEB_ACCESS_ENABLED = "false"
 DEB_UPSTREAM = "https://referee-pro-deb.reindlflorian2.workers.dev"
 ENABLE_CLUB_LOGOS = "false"
 DEB_DAILY_LIMIT = "30"
-CALENDAR_DAILY_LIMIT = "250"
+CALENDAR_DAILY_LIMIT = "900"
 
 [browser]
 binding = "BROWSER"

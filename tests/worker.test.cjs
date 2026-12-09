@@ -126,6 +126,71 @@ test('worker checks account roles, retires routing endpoints and reports upstrea
   } finally { global.fetch = original; }
 });
 
+test('shares private EasyRef cache hits, preserves the last good calendar and reports separate limits', async () => {
+  const {default:worker, Budget} = await import('../worker/index.mjs');
+  const former = global.fetch;
+  const clock = Date.now;
+  let now = clock(), upstream = 0, mode = 200, browserReads = 0;
+  Date.now = () => now;
+  const env = {SUPABASE_URL:'https://supabase.example.invalid', SUPABASE_PUBLISHABLE_KEY:'fixture', CALENDAR_DAILY_LIMIT:'3',
+    BROWSER:{async limits() { browserReads++; }}};
+  env.BUDGET = budgetFixture(Budget, env);
+  const link = 'https://easyref.gamepitch.net/private-a.ics';
+  const ics = 'BEGIN:VCALENDAR\nEND:VCALENDAR';
+  global.fetch = async (input, options) => {
+    const url = new URL(input);
+    if (url.hostname === 'supabase.example.invalid') return Response.json({status:'active', role:'admin',
+      id:'00000000-0000-4000-8000-00000000000' + (options.headers.Authorization.includes('first') ? '1' : '2')});
+    assert.equal(url.hostname, 'easyref.gamepitch.net');
+    assert.equal(options.headers.Authorization, undefined);
+    upstream++;
+    if (mode === 304) {
+      assert.equal(options.headers['If-None-Match'], '"fixture"');
+      return new Response(null, {status:304});
+    }
+    return new Response(mode === 200 ? ics : '', {status:mode, headers:{ETag:'"fixture"'}});
+  };
+  const call = (account, url = link) => worker.fetch(new Request('https://preview.example.invalid/api/refpro/' + (url ? 'calendar' : 'health'), {
+    method:url ? 'POST' : 'GET', headers:{Authorization:'Bearer ' + account.repeat(15), 'Content-Type':'application/json'},
+    body:url ? JSON.stringify({url}) : undefined
+  }), env, {});
+  try {
+    const responses = await Promise.all([call('first'), call('first'), call('first')]);
+    for (const result of responses) {
+      const body = await result.json();
+      assert.equal(body.ics, ics, JSON.stringify(body));
+    }
+    assert.equal(upstream, 1);
+    now += 16 * 60_000;
+    mode = 304;
+    assert.equal((await (await call('first')).json()).fetchedAt, now);
+    now += 16 * 60_000;
+    mode = 502;
+    const last = await (await call('first')).json();
+    assert.equal(last.ics, ics);
+    assert.equal(last.stale, true);
+    assert.equal((await call('second')).status, 429);
+    assert.equal((await (await call('second')).json()).code, 'EASYREF_GLOBAL_LIMIT');
+    const changed = await call('first', 'https://easyref.gamepitch.net/private-b.ics');
+    assert.equal((await changed.json()).ics, undefined);
+    assert.equal(upstream, 3);
+    assert.equal(browserReads, 0);
+    const {quotas} = await (await call('first', null)).json();
+    assert.equal(quotas.calendar.used, 3);
+    assert.equal(quotas.calendar.remaining, 0);
+    assert.equal(quotas.calendar.perAccountLimit, 12);
+    assert.equal(quotas.deb.used, 0);
+    env.CALENDAR_DAILY_LIMIT = '900';
+    mode = 200;
+    for (let i = 0; i < 9; i++) assert.equal((await call('first', link + '?change=' + i)).status, 200);
+    assert.equal((await (await call('first', link + '?account')).json()).code, 'EASYREF_ACCOUNT_LIMIT');
+    mode = 429;
+    assert.equal((await (await call('second', link + '?provider')).json()).code, 'EASYREF_PROVIDER_LIMIT');
+    assert.equal((await (await call('second', link + '?provider-paused')).json()).code, 'EASYREF_PROVIDER_PAUSE');
+    assert.equal(upstream, 13);
+  } finally { global.fetch = former; Date.now = clock; }
+});
+
 test('browser budget blocks upstream sessions at the free limit, preserves feed access and resets per UTC day', async () => {
   const {default: worker, Budget} = await import('../worker/index.mjs');
   const {nextUtcDay} = await import('../worker/browser-quota.mjs');

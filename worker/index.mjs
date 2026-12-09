@@ -6,7 +6,7 @@ import {legacyFixtures, legacyPlan} from './legacy-schedule.mjs';
 const limits = {
   deb: {config: 'DEB_DAILY_LIMIT', max: 30, perUser: 12},
   logos: {config: 'DEB_LOGO_DAILY_LIMIT', max: 96, perUser: 96},
-  calendar: {config: 'CALENDAR_DAILY_LIMIT', max: 250, perUser: 12}
+  calendar: {config: 'CALENDAR_DAILY_LIMIT', max: 900, perUser: 12}
 };
 const ttlSeconds = {competitions: 86400, divisions: 86400, schedule: 3600, results: 2700, feed: 3600};
 const debHost = 'deb-online.live';
@@ -130,13 +130,23 @@ function dailyLimit(env, name) {
 async function budget(env, mode, body = {}) {
   requireValue(env.BUDGET, 503, 'Die Begrenzung für externe Abrufe fehlt.');
   const day = new Date().toISOString().slice(0, 10);
-  const object = env.BUDGET.get(env.BUDGET.idFromName(mode.startsWith('logo-') ? 'club-logo-network' : day));
+  const bucket = mode.startsWith('logo-') ? 'club-logo-network' : mode.startsWith('calendar-provider-') ? 'easyref-provider' : day;
+  const object = env.BUDGET.get(env.BUDGET.idFromName(bucket));
   const result = await object.fetch('https://budget.invalid/' + mode, {method: 'POST', body: JSON.stringify(body)});
   requireValue(result.ok, 503, 'Das Abfragelimit kann derzeit nicht geprüft werden.');
   return result.json();
 }
 async function reserve(env, name, user) {
+  if (name === 'calendar') {
+    const {until} = await budget(env, 'calendar-provider-status');
+    if (until > Date.now()) throw new ServiceError(429, 'EasyRef begrenzt derzeit neue Kalenderabrufe.', retrySeconds(until), 'EASYREF_PROVIDER_PAUSE');
+  }
   const allowed = await budget(env, 'reserve', {name, uid: user.id, limit: dailyLimit(env, name)});
+  if (!allowed.ok && name === 'calendar') {
+    const personal = allowed.scope === 'account';
+    const message = personal ? 'Dein EasyRef-Abruflimit bei RefPro ist für heute erreicht.' : 'Das gemeinsame EasyRef-Abruflimit bei RefPro ist für heute erreicht.';
+    throw new ServiceError(429, message, allowed.retryAfter, personal ? 'EASYREF_ACCOUNT_LIMIT' : 'EASYREF_GLOBAL_LIMIT');
+  }
   if (!allowed.ok) throw new ServiceError(429, 'Das Tageslimit für diesen Dienst ist erreicht. Versuche es morgen erneut.', allowed.retryAfter);
 }
 
@@ -182,17 +192,31 @@ async function calendar(request, env, user) {
   const body = await jsonBody(request);
   const url = asHttps(body?.url, 'easyref.gamepitch.net');
   requireValue(url && url.href.length < 2000, 400, 'Bitte gib eine gültige EasyRef-HTTPS-Adresse ein.');
-  await reserve(env, 'calendar', user);
+  requireValue(env.BUDGET, 503, 'Der private EasyRef-Zwischenspeicher ist nicht verbunden.');
+  const object = env.BUDGET.get(env.BUDGET.idFromName('easyref-calendar-v1:' + user.id));
+  return object.fetch('https://budget.invalid/easyref-calendar', {method:'POST', body:JSON.stringify({url:url.href, uid:user.id})});
+}
+
+const calendarFresh = 15 * 60_000;
+const calendarRetention = 7 * 86400_000;
+
+async function fetchCalendar(url, previous) {
+  const headers = {Accept:'text/calendar'};
+  if (previous?.etag) headers['If-None-Match'] = previous.etag;
+  if (previous?.modified) headers['If-Modified-Since'] = previous.modified;
   let upstream;
-  try { upstream = await fetch(url, {redirect: 'manual', signal: AbortSignal.timeout(10000), headers: {Accept: 'text/calendar'}}); }
+  try { upstream = await fetch(url, {redirect:'manual', cache:'no-store', signal:AbortSignal.timeout(10000), headers}); }
   catch { throw new ServiceError(502, 'EasyRef ist derzeit nicht erreichbar. Du kannst weiterhin eine ICS-Datei importieren.'); }
-  requireValue(upstream.ok, 502, 'EasyRef konnte den Kalender nicht liefern. Prüfe deinen Kalenderlink.');
+  if (upstream.status === 304 && previous) return {etag:previous.etag, modified:previous.modified};
+  if (upstream.status === 429) throw new ServiceError(429, 'EasyRef begrenzt derzeit neue Kalenderabrufe.', retryAfter(upstream.headers.get('Retry-After')) || 900, 'EASYREF_PROVIDER_LIMIT');
+  if (upstream.status >= 500) throw new ServiceError(502, 'EasyRef ist derzeit nicht erreichbar.', retryAfter(upstream.headers.get('Retry-After')));
+  requireValue(upstream.ok, 422, 'EasyRef konnte den Kalender nicht liefern. Prüfe deinen Kalenderlink.');
   const bytes = await boundedBody(upstream.body, 1_000_000);
   let ics;
   try { ics = new TextDecoder('utf-8', {fatal: true}).decode(bytes); }
   catch { ics = new TextDecoder('windows-1252').decode(bytes); }
-  requireValue(/^\s*BEGIN:VCALENDAR/i.test(ics), 422, 'EasyRef hat keine gültige Kalenderdatei geliefert.');
-  return response({ics});
+  requireValue(/^\s*BEGIN:VCALENDAR\b/i.test(ics) && /\bEND:VCALENDAR\s*$/i.test(ics), 422, 'EasyRef hat keine vollständige Kalenderdatei geliefert.');
+  return {ics, etag:upstream.headers.get('ETag')?.slice(0,512), modified:upstream.headers.get('Last-Modified')?.slice(0,128)};
 }
 function isReport(input) {
   const url = asHttps(input, debHost);
@@ -395,6 +419,63 @@ function scheduleReply(state, request) {
 export class Budget {
   constructor(state, env) { this.storage = state.storage; this.env = env; }
 
+  async calendarSnapshot({url, uid}) {
+    const key = Array.from(new Uint8Array(await crypto.subtle.digest('SHA-256', new TextEncoder().encode(url))),
+      byte => byte.toString(16).padStart(2, '0')).join('');
+    const now = Date.now();
+    const saved = await this.storage.get('calendar:info');
+    const previous = saved?.key === key && saved.checked + calendarRetention > now ? saved : null;
+    const read = async () => {
+      const chunks = await this.storage.get(previous.keys);
+      return previous.keys.map(name => chunks.get(name)).join('');
+    };
+    const fallback = async error => {
+      if (previous && (error.status === 429 || error.status >= 500)) return {ics:await read(), stale:true,
+        fetchedAt:previous.checked, notice:error.message, retryAfter:error.retry};
+      throw new ServiceError(error.status, error.message, error.retry, error.code);
+    };
+    if (previous && previous.checked + calendarFresh > now) return {ics:await read(), fetchedAt:previous.checked};
+    const failure = await this.storage.get('calendar:failure');
+    if (failure?.key === key && failure.until > now) return fallback({...failure, retry:retrySeconds(failure.until)});
+    let update;
+    try {
+      await reserve(this.env, 'calendar', {id:uid});
+      update = await fetchCalendar(url, previous);
+    } catch (error) {
+      if (!(error instanceof ServiceError)) throw error;
+      const retry = error.retry || 300;
+      if (error.code === 'EASYREF_PROVIDER_LIMIT') await budget(this.env, 'calendar-provider-pause', {retry}).catch(() => {});
+      await this.storage.put('calendar:failure', {key, until:now + retry * 1000, retry, status:error.status, message:error.message, code:error.code});
+      if (!saved) await this.storage.setAlarm(now + calendarRetention);
+      return fallback({...error, message:error.message, retry});
+    }
+    const checked = Date.now();
+    const chunks = update.ics?.match(/[\s\S]{1,24000}/g);
+    const keys = chunks ? chunks.map((_, i) => 'calendar:part:' + i) : previous.keys;
+    await this.storage.transaction(async tx => {
+      if (chunks) await tx.put(Object.fromEntries(keys.map((name, i) => [name, chunks[i]])));
+      if (saved?.keys.length > keys.length) await tx.delete(saved.keys.slice(keys.length));
+      await tx.put('calendar:info', {key, keys, checked, etag:update.etag ?? '', modified:update.modified ?? ''});
+    });
+    await this.storage.setAlarm(checked + calendarRetention);
+    return {ics:update.ics ?? await read(), fetchedAt:checked};
+  }
+
+  async privateCalendar(body) {
+    this.calendarTasks ??= new Map();
+    let task = this.calendarTasks.get(body.url);
+    if (!task) {
+      task = Promise.resolve(this.calendarQueue).then(() => this.calendarSnapshot(body));
+      this.calendarQueue = task.catch(() => {});
+      this.calendarTasks.set(body.url, task);
+    }
+    try { return response(await task); }
+    catch (error) {
+      if (!(error instanceof ServiceError)) throw error;
+      return response({message:error.message, code:error.code}, error.status, error.retry ? {'Retry-After':String(error.retry)} : {});
+    } finally { if (this.calendarTasks.get(body.url) === task) this.calendarTasks.delete(body.url); }
+  }
+
   async startBrowser() {
     const now = Date.now();
     const state = await this.storage.get('browser') ?? {};
@@ -443,6 +524,18 @@ export class Budget {
     const action = new URL(request.url).pathname;
     if (action === '/official-schedule' && request.method === 'GET') return this.schedule(request);
     const body = await request.json();
+    if (action === '/easyref-calendar') return this.privateCalendar(body);
+    if (action === '/calendar-provider-status') return response({until:await this.storage.get('calendar:provider') ?? 0});
+    if (action === '/calendar-provider-pause') {
+      const deadline = await this.storage.transaction(async tx => {
+        const until = await tx.get('calendar:provider') ?? 0;
+        const deadline = Math.max(until, Date.now() + body.retry * 1000);
+        await tx.put('calendar:provider', deadline);
+        await tx.setAlarm(deadline);
+        return deadline;
+      });
+      return response({until:deadline});
+    }
     if (action === '/club-logo' && request.method === 'POST') return cachedClubLogo(this, body.asset, {response, boundedBody, retryAfter,
       reserve:() => reserveLogo(this.env), pause:delay => budget(this.env, 'logo-pause', {delay})});
     if (action === '/logo-pause') {
@@ -511,14 +604,14 @@ export class Budget {
     const ok = await this.storage.transaction(async tx => {
       const values = await tx.get([total, personal]);
       const all = values.get(total) ?? 0, count = values.get(personal) ?? 0;
-      if (all >= limit || count >= limits[name].perUser) return false;
+      if (all >= limit || count >= limits[name].perUser) return {ok:false, scope:all >= limit ? 'global' : 'account'};
       await tx.put({[total]: all + 1, [personal]: count + 1});
-      return true;
+      return {ok:true};
     });
     const tomorrow = new Date();
     tomorrow.setUTCHours(24, 0, 0, 0);
-    if (ok && !(await this.storage.getAlarm())) await this.storage.setAlarm(+tomorrow + 60000);
-    return response({ok, retryAfter: Math.ceil((+tomorrow - Date.now()) / 1000)});
+    if (ok.ok && !(await this.storage.getAlarm())) await this.storage.setAlarm(+tomorrow + 60000);
+    return response({retryAfter:retrySeconds(+tomorrow), ...ok});
   }
   async alarm() { await this.storage.deleteAll(); }
 }
@@ -534,13 +627,18 @@ export default {
       if (endpoint === 'calendar' && request.method === 'POST') return await calendar(request, env, user);
       if (endpoint === 'health' && request.method === 'GET') {
         requireValue(user.role === 'admin', 403, 'Administratorzugriff erforderlich.');
-        const [used, logos] = await Promise.all([budget(env, 'status'), budget(env, 'logo-status')]);
+        const [used, logos, calendarProvider] = await Promise.all([budget(env, 'status'), budget(env, 'logo-status'), budget(env, 'calendar-provider-status')]);
         return response({
           deb: env.DEB_ACCESS_ENABLED === 'true' && Boolean(env.DEB_FEED_URL || env.DEB_UPSTREAM_TOKEN),
           browserRun: used.browserRun,
           feed: env.DEB_ACCESS_ENABLED === 'true' && !!env.DEB_FEED_URL,
           schedule: scheduleConfiguration(env),
-          quotas: Object.fromEntries(Object.keys(limits).map(name => [name, {used:name === 'logos' ? logos.used : used[name], limit:dailyLimit(env, name)}])),
+          quotas: Object.fromEntries(Object.keys(limits).map(name => {
+            const count = name === 'logos' ? logos.used : used[name];
+            const limit = dailyLimit(env, name);
+            return [name, {used:count, limit, remaining:Math.max(0, limit-count), resetAt:nextUtcDay(),
+              ...(name === 'calendar' ? {perAccountLimit:limits.calendar.perUser, providerRetryAt:calendarProvider.until > Date.now() ? calendarProvider.until : null} : {})}];
+          })),
           timezone: 'UTC'
         });
       }

@@ -37,11 +37,11 @@ const RP17Features = (() => {
   }
 
   async function readCalendarOnline(link) {
-    if (RP17.active()) return (await RefProAuth.service('calendar', {url: link})).ics;
+    if (RP17.active()) return RefProAuth.service('calendar', {url: link});
     try {
       const response = await fetch(link, {credentials: 'omit', cache: 'no-store', referrerPolicy: 'no-referrer', redirect: 'error', signal: typeof AbortSignal.timeout === 'function' ? AbortSignal.timeout(12000) : undefined});
       if (!response.ok) throw Error();
-      return decodeICS(await response.arrayBuffer());
+      return {ics:decodeICS(await response.arrayBuffer())};
     } catch { throw Error('Direkter Abruf fehlgeschlagen. Du kannst eine ICS-Datei importieren oder dich für den RefPro-Abruf anmelden.'); }
   }
 
@@ -62,8 +62,10 @@ const RP17Features = (() => {
         }
       }
       status.textContent = 'Kalender wird geladen …';
-      const text = await readCalendarOnline(link);
-      if (status.isConnected && $('#modal').open) await previewCalendar(text);
+      const calendar = await readCalendarOnline(link);
+      const notice = calendar.stale ? (calendar.notice || 'Der aktuelle Abruf ist fehlgeschlagen.') + ' Gespeicherte Einteilungen vom ' +
+        new Date(calendar.fetchedAt).toLocaleString('de-DE', {timeZone:'Europe/Berlin'}) + ' Uhr werden angezeigt.' : '';
+      if (status.isConnected && $('#modal').open) await previewCalendar(calendar.ics, notice);
     } catch (error) { if (status.isConnected) status.textContent = error.message; }
   }
 
@@ -73,7 +75,12 @@ const RP17Features = (() => {
     calendarBusy = true;
     nextCalendar = Date.now() + 4 * msHour;
     try {
-      const incoming = calendarRows17(await readCalendarOnline(link));
+      const calendar = await readCalendarOnline(link);
+      if (calendar.stale) {
+        nextCalendar = Date.now() + Math.max(msHour, (calendar.retryAfter || 0) * 1000);
+        return;
+      }
+      const incoming = calendarRows17(calendar.ics);
       if (RP17.calendarLink() !== link || !RP17.active()) return;
       await RefProOfficial.load();
       if (RP17.calendarLink() !== link || !RP17.active()) return;
