@@ -1,0 +1,31 @@
+.rp17-auth { max-width: 470px; margin: 22px auto; }
+.rp17-auth h1 { font-size: clamp(24px, 6vw, 34px); letter-spacing: -.5px; }
+.rp17-auth label { margin-top: 16px; }
+.rp17-check { display: flex; align-items: baseline; gap: .55rem; font-size: .88rem; line-height: 1.4; }
+.rp17-check input, label.card input[type=checkbox] { width: auto; accent-color: var(--accent); flex: 0 0 auto; }
+[hidden] { display: none !important; }
+.rp17-login-call { display: flex; justify-content: space-between; align-items: center; gap: 12px; }
+.rp17-fields { display: grid; grid-template-columns: repeat(auto-fit, minmax(138px, 1fr)); gap: 12px; }
+.rp17-kpis { grid-template-columns: repeat(auto-fit, minmax(145px, 1fr)); margin-block: 14px; }
+.rp17-kpis .metric { font-size: clamp(18px, 3.9vw, 26px); overflow-wrap: anywhere; }
+.rp17-tax label { max-width: 200px; margin-bottom: 12px; }
+.rp17-official { display: grid; gap: 5px; justify-items: start; margin-block: 8px; }
+.rp17-official:empty { display: none; }
+.rp17-logos { display: flex; gap: 10px; }
+.rp17-logos img { width: 42px; height: 42px; object-fit: contain; }
+.rp17-route { margin-block: 8px; }
+.rp17-route summary, details > summary { cursor: pointer; font-weight: 650; }
+#rp17-conflict-banner { overflow-wrap: anywhere; }
+fieldset { border: 1px solid var(--line); border-radius: 10px; margin: 12px 0; min-width: 0; overflow-wrap: anywhere; }
+button:focus-visible, .btn:focus-visible, a:focus-visible, summary:focus-visible { outline: 3px solid var(--gold); outline-offset: 3px; }
+@media (max-width: 480px) {
+  .rp17-fields { grid-template-columns: repeat(2, minmax(0, 1fr)); }
+  .rp17-auth .row button { min-height: 44px; }
+}
+@media print {
+  .rp17-no-print { display: none !important; }
+  .rp17-print .stat-table { overflow: visible; }
+  .rp17-print table { font-size: 8pt; white-space: normal; }
+  .rp17-print h3 { break-after: avoid; }
+  .rp17-print tr { break-inside: avoid; }
+}

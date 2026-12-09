@@ -40,7 +40,8 @@
       "system": 4,
       "h": 315,
       "l": 230,
-      "source": "https://www.deb-online.de/downloadportal/"
+      "source": "https://www.deb-online.de/downloadportal/",
+      "verified": false
     },
     {
       "label": "DEB Oberliga Playoffs / Pre-Playoffs",
@@ -48,7 +49,8 @@
       "system": 4,
       "h": 340,
       "l": 250,
-      "source": "https://www.deb-online.de/downloadportal/"
+      "source": "https://www.deb-online.de/downloadportal/",
+      "verified": false
     },
     {
       "label": "DEB DNL Division 1",
@@ -56,7 +58,8 @@
       "system": 4,
       "h": 185,
       "l": 155,
-      "source": "https://www.deb-online.de/downloadportal/"
+      "source": "https://www.deb-online.de/downloadportal/",
+      "verified": false
     },
     {
       "label": "DEB DNL Division 1",
@@ -64,7 +67,8 @@
       "system": 3,
       "h": 260,
       "l": 155,
-      "source": "https://www.deb-online.de/downloadportal/"
+      "source": "https://www.deb-online.de/downloadportal/",
+      "verified": false
     },
     {
       "label": "DEB DNL Division 1",
@@ -72,7 +76,8 @@
       "system": 2,
       "h": 270,
       "l": null,
-      "source": "https://www.deb-online.de/downloadportal/"
+      "source": "https://www.deb-online.de/downloadportal/",
+      "verified": false
     },
     {
       "label": "DEB DNL Division 2",
@@ -80,7 +85,8 @@
       "system": 4,
       "h": 160,
       "l": 135,
-      "source": "https://www.deb-online.de/downloadportal/"
+      "source": "https://www.deb-online.de/downloadportal/",
+      "verified": false
     },
     {
       "label": "DEB DNL Division 2",
@@ -88,7 +94,8 @@
       "system": 3,
       "h": 240,
       "l": 135,
-      "source": "https://www.deb-online.de/downloadportal/"
+      "source": "https://www.deb-online.de/downloadportal/",
+      "verified": false
     },
     {
       "label": "DEB DNL Division 2",
@@ -96,7 +103,8 @@
       "system": 2,
       "h": 250,
       "l": null,
-      "source": "https://www.deb-online.de/downloadportal/"
+      "source": "https://www.deb-online.de/downloadportal/",
+      "verified": false
     },
     {
       "label": "DEB DNL Division 3",
@@ -104,7 +112,8 @@
       "system": 4,
       "h": 120,
       "l": 85,
-      "source": "https://www.deb-online.de/downloadportal/"
+      "source": "https://www.deb-online.de/downloadportal/",
+      "verified": false
     },
     {
       "label": "DEB DNL Division 3",
@@ -112,7 +121,8 @@
       "system": 3,
       "h": 160,
       "l": 85,
-      "source": "https://www.deb-online.de/downloadportal/"
+      "source": "https://www.deb-online.de/downloadportal/",
+      "verified": false
     },
     {
       "label": "DEB DNL Division 3",
@@ -120,7 +130,8 @@
       "system": 2,
       "h": 170,
       "l": null,
-      "source": "https://www.deb-online.de/downloadportal/"
+      "source": "https://www.deb-online.de/downloadportal/",
+      "verified": false
     },
     {
       "label": "DEB U17 regulär",
@@ -128,7 +139,8 @@
       "system": 3,
       "h": 110,
       "l": 80,
-      "source": "https://www.deb-online.de/downloadportal/"
+      "source": "https://www.deb-online.de/downloadportal/",
+      "verified": false
     },
     {
       "label": "DEB U17 regulär",
@@ -136,7 +148,8 @@
       "system": 2,
       "h": 125,
       "l": null,
-      "source": "https://www.deb-online.de/downloadportal/"
+      "source": "https://www.deb-online.de/downloadportal/",
+      "verified": false
     },
     {
       "label": "DEB U17 Meisterrunde (Playoff ab HF)",
@@ -144,7 +157,8 @@
       "system": 4,
       "h": 145,
       "l": 100,
-      "source": "https://www.deb-online.de/downloadportal/"
+      "source": "https://www.deb-online.de/downloadportal/",
+      "verified": false
     },
     {
       "label": "DEB U17 Meisterrunde (Playoff ab HF)",
@@ -152,7 +166,8 @@
       "system": 3,
       "h": 160,
       "l": 100,
-      "source": "https://www.deb-online.de/downloadportal/"
+      "source": "https://www.deb-online.de/downloadportal/",
+      "verified": false
     },
     {
       "label": "DEB U15 Endturnier",
@@ -160,7 +175,8 @@
       "system": 3,
       "h": 150,
       "l": 110,
-      "source": "https://www.deb-online.de/downloadportal/"
+      "source": "https://www.deb-online.de/downloadportal/",
+      "verified": false
     },
     {
       "label": "DEB DFEL",
@@ -168,7 +184,8 @@
       "system": 4,
       "h": 165,
       "l": 120,
-      "source": "https://www.deb-online.de/downloadportal/"
+      "source": "https://www.deb-online.de/downloadportal/",
+      "verified": false
     },
     {
       "label": "DEB DFEL",
@@ -176,7 +193,8 @@
       "system": 3,
       "h": 165,
       "l": 120,
-      "source": "https://www.deb-online.de/downloadportal/"
+      "source": "https://www.deb-online.de/downloadportal/",
+      "verified": false
     },
     {
       "label": "DEB DFEL",
@@ -184,7 +202,8 @@
       "system": 2,
       "h": 165,
       "l": null,
-      "source": "https://www.deb-online.de/downloadportal/"
+      "source": "https://www.deb-online.de/downloadportal/",
+      "verified": false
     },
     {
       "label": "BEV Bayernliga Senioren Hauptrunde",
@@ -192,7 +211,8 @@
       "system": 3,
       "h": 260,
       "l": 160,
-      "source": "https://www.bev-eissport.de/"
+      "source": "https://www.bev-eissport.de/",
+      "verified": false
     },
     {
       "label": "BEV Bayernliga Senioren Hauptrunde",
@@ -200,7 +220,8 @@
       "system": 4,
       "h": 220,
       "l": 160,
-      "source": "https://www.bev-eissport.de/"
+      "source": "https://www.bev-eissport.de/",
+      "verified": false
     },
     {
       "label": "BEV Bayernliga Senioren Abstiegsrunde",
@@ -208,7 +229,8 @@
       "system": 4,
       "h": 220,
       "l": 160,
-      "source": "https://www.bev-eissport.de/"
+      "source": "https://www.bev-eissport.de/",
+      "verified": false
     },
     {
       "label": "BEV Bayernliga Senioren Pre-Playoffs / Playoffs / Playdowns",
@@ -216,7 +238,8 @@
       "system": 4,
       "h": 250,
       "l": 200,
-      "source": "https://www.bev-eissport.de/"
+      "source": "https://www.bev-eissport.de/",
+      "verified": false
     },
     {
       "label": "BEV Bayernliga Frauen",
@@ -224,7 +247,8 @@
       "system": 2,
       "h": 100,
       "l": null,
-      "source": "https://www.bev-eissport.de/"
+      "source": "https://www.bev-eissport.de/",
+      "verified": false
     },
     {
       "label": "BEV Bayernliga Frauen Playoffs / Playdowns",
@@ -232,7 +256,8 @@
       "system": 3,
       "h": 150,
       "l": 100,
-      "source": "https://www.bev-eissport.de/"
+      "source": "https://www.bev-eissport.de/",
+      "verified": false
     },
     {
       "label": "BEV Bayernliga Frauen Playoffs / Playdowns",
@@ -240,7 +265,8 @@
       "system": 4,
       "h": 110,
       "l": 100,
-      "source": "https://www.bev-eissport.de/"
+      "source": "https://www.bev-eissport.de/",
+      "verified": false
     },
     {
       "label": "BEV Landesliga Frauen",
@@ -248,7 +274,8 @@
       "system": 2,
       "h": 100,
       "l": null,
-      "source": "https://www.bev-eissport.de/"
+      "source": "https://www.bev-eissport.de/",
+      "verified": false
     },
     {
       "label": "BEV Landesliga Frauen Playoffs",
@@ -256,7 +283,8 @@
       "system": 3,
       "h": 150,
       "l": 100,
-      "source": "https://www.bev-eissport.de/"
+      "source": "https://www.bev-eissport.de/",
+      "verified": false
     },
     {
       "label": "BEV Landesliga Frauen Playoffs",
@@ -264,7 +292,8 @@
       "system": 4,
       "h": 100,
       "l": 100,
-      "source": "https://www.bev-eissport.de/"
+      "source": "https://www.bev-eissport.de/",
+      "verified": false
     },
     {
       "label": "BEV U20 regulär",
@@ -272,7 +301,8 @@
       "system": 2,
       "h": 100,
       "l": null,
-      "source": "https://www.bev-eissport.de/"
+      "source": "https://www.bev-eissport.de/",
+      "verified": false
     },
     {
       "label": "BEV U17",
@@ -280,7 +310,8 @@
       "system": 2,
       "h": 95,
       "l": null,
-      "source": "https://www.bev-eissport.de/"
+      "source": "https://www.bev-eissport.de/",
+      "verified": false
     },
     {
       "label": "BEV U15",
@@ -288,7 +319,8 @@
       "system": 2,
       "h": 80,
       "l": null,
-      "source": "https://www.bev-eissport.de/"
+      "source": "https://www.bev-eissport.de/",
+      "verified": false
     },
     {
       "label": "BEV U13",
@@ -296,7 +328,8 @@
       "system": 2,
       "h": 70,
       "l": null,
-      "source": "https://www.bev-eissport.de/"
+      "source": "https://www.bev-eissport.de/",
+      "verified": false
     },
     {
       "label": "BEV U11",
@@ -304,7 +337,8 @@
       "system": 1,
       "h": 70,
       "l": null,
-      "source": "https://www.bev-eissport.de/"
+      "source": "https://www.bev-eissport.de/",
+      "verified": false
     }
   ],
   "venues": [

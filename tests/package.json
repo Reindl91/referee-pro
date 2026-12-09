@@ -1,0 +1,12 @@
+{
+  "name": "refpro-017-tests",
+  "private": true,
+  "scripts": {
+    "test": "node --test data.test.cjs sql.test.cjs worker.test.cjs",
+    "browser": "node --test browser.test.cjs"
+  },
+  "devDependencies": {
+    "@electric-sql/pglite": "0.3.14",
+    "playwright": "1.62.1"
+  }
+}

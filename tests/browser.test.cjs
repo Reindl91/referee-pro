@@ -1,0 +1,391 @@
+const test = require('node:test');
+const assert = require('node:assert/strict');
+const fs = require('node:fs/promises');
+const {existsSync} = require('node:fs');
+const http = require('node:http');
+const path = require('node:path');
+const {chromium, devices} = require('playwright');
+
+const root = path.resolve(__dirname, '..');
+const types = {'.html': 'text/html', '.js': 'application/javascript', '.mjs': 'application/javascript', '.css': 'text/css', '.json': 'application/json', '.png': 'image/png'};
+const ids = {
+  a: '00000000-0000-4000-8000-000000000001',
+  b: '00000000-0000-4000-8000-000000000002',
+  pending: '00000000-0000-4000-8000-000000000003',
+  admin: '00000000-0000-4000-8000-000000000004'
+};
+const fakeToken = label => ['eyJhbGciOiJIUzI1NiIsInR5cCI6IkpXVCJ9',
+  Buffer.from(JSON.stringify({sub: ids[label], exp: Math.floor(Date.now() / 1000) + 3600})).toString('base64url'), 'Zml4dHVyZQ'].join('.');
+const users = Object.fromEntries(Object.entries(ids).map(([label, id]) => [label, {id, label, email: label + '@example.invalid',
+  status: label === 'pending' ? 'pending' : 'active', role: label === 'admin' ? 'admin' : 'referee'}]));
+
+async function server() {
+  const instance = http.createServer(async (req, res) => {
+    const url = new URL(req.url, 'http://localhost');
+    let location = url.pathname.endsWith('/') ? url.pathname + 'index.html' : url.pathname;
+    if (location === '/admin') { res.writeHead(308, {Location: '/admin/'}).end(); return; }
+    location = path.resolve(root, '.' + location);
+    if (!location.startsWith(root + path.sep)) return res.writeHead(403).end();
+    try {
+      res.writeHead(200, {'Content-Type': types[path.extname(location)] || 'application/octet-stream'});
+      res.end(await fs.readFile(location));
+    } catch { res.destroy(); }
+  });
+  await new Promise(resolve => instance.listen(0, '127.0.0.1', resolve));
+  return {instance, url: 'http://127.0.0.1:' + instance.address().port};
+}
+function mocks() {
+  const snapshots = new Map(), blobs = new Map();
+  let activeContent = {revision: 0, value: null};
+  let failures = 0;
+  let registered = 0;
+  let recovered = 0;
+  let passwordChanged = false;
+  const getIdentity = request => {
+    const encoded = (request.headers().authorization || '').split('.')[1] || '';
+    try {
+      const identifier = JSON.parse(Buffer.from(encoded, 'base64url')).sub;
+      return Object.values(users).find(user => user.id === identifier);
+    } catch { return undefined; }
+  };
+  const makeSession = label => ({access_token: fakeToken(label), token_type: 'bearer', expires_in: 3600,
+    refresh_token: 'fixture-refresh-' + label, user: {id: ids[label], email: users[label].email, app_metadata: {}, user_metadata: {}, aud: 'authenticated'}});
+
+  async function intercept(route) {
+    const request = route.request(), url = new URL(request.url()), method = request.method();
+    const cors = {'access-control-allow-origin': '*', 'access-control-allow-methods': 'GET,POST,PUT,DELETE,OPTIONS',
+      'access-control-allow-headers': '*'};
+    const reply = (json, status = 200) => route.fulfill({status, json, headers: cors});
+    const forbidden = () => reply({code: '42501', message: 'RefPro: Zugriff verweigert.'}, 403);
+    if (method === 'OPTIONS') return route.fulfill({status: 204, headers: cors});
+    if (url.pathname === '/auth/v1/settings') return reply({passkeys_enabled: false});
+    if (url.pathname === '/auth/v1/signup') { registered++; return reply({user: {id: ids.pending, email: 'neu@example.invalid'}}); }
+    if (url.pathname === '/auth/v1/recover') { recovered++; return reply({}); }
+    if (url.pathname === '/auth/v1/verify') return reply(makeSession('a'));
+    if (url.pathname === '/auth/v1/token') {
+      const body = request.postDataJSON();
+      const label = body.email?.split('@')[0] || body.refresh_token?.replace('fixture-refresh-', '');
+      return users[label] ? reply(makeSession(label)) : reply({error_code: 'invalid_credentials', message: 'Invalid credentials'}, 400);
+    }
+    const identity = getIdentity(request);
+    if (url.pathname === '/auth/v1/user') {
+      if (!identity) return forbidden();
+      if (method === 'PUT') { passwordChanged = true; return reply(makeSession(identity.label).user); }
+      return reply(makeSession(identity.label).user);
+    }
+    if (url.pathname === '/auth/v1/logout') return route.fulfill({status: 204, headers: cors});
+    if (url.pathname.startsWith('/rest/v1/rpc/')) {
+      const rpc = url.pathname.split('/').at(-1);
+      const body = request.postDataJSON() || {};
+      if (!identity) return forbidden();
+      if (rpc === 'rp17_profile') return reply({id: identity.id, status: identity.status, role: identity.role});
+      if (identity.status !== 'active') return forbidden();
+      if (rpc === 'rp17_get_content') return reply(activeContent);
+      const previous = snapshots.get(identity.id) ?? {revision: 0, snapshot: null};
+      if (rpc === 'rp17_pull') return reply(previous);
+      if (rpc === 'rp17_push') {
+        if (failures > 0) { failures--; return reply({code: 'TEST', message: 'Temporary fixture error'}, 503); }
+        if (body.p_revision !== previous.revision) return reply({conflict: true, revision: null});
+        const revision = previous.revision + 1;
+        snapshots.set(identity.id, {revision, snapshot: body.p_snapshot});
+        return reply({conflict: false, revision});
+      }
+      if (identity.role !== 'admin') return forbidden();
+      if (rpc === 'rp17_admin_users') return reply(Object.values(users));
+      if (rpc === 'rp17_admin_status') return reply({users: 4, documents: blobs.size, bytes: 42});
+      if (rpc === 'rp17_admin_set_status') {
+        const target = Object.values(users).find(user => user.id === body.p_user && user.role === 'referee');
+        if (target) target.status = body.p_status;
+        return reply(!!target);
+      }
+      if (rpc === 'rp17_publish') {
+        if (body.p_revision !== activeContent.revision) return reply({conflict: true, revision: null});
+        activeContent = {revision: activeContent.revision + 1, value: body.p_value};
+        return reply({conflict: false, revision: activeContent.revision});
+      }
+    }
+    if (url.pathname.startsWith('/storage/v1/object/')) {
+      const pieces = url.pathname.split('/'), index = pieces.indexOf('rp-documents');
+      const object = pieces.slice(index + 1).join('/');
+      if (!identity || identity.status !== 'active' || !object.startsWith(identity.id + '/')) return forbidden();
+      if (method === 'POST') {
+        if (blobs.has(object)) return reply({statusCode: '409', error: 'Duplicate', message: 'Duplicate'}, 409);
+        const headers = request.headers();
+        const raw = request.postDataBuffer();
+        let data = raw;
+        if (headers['content-type']?.startsWith('multipart/form-data')) {
+          const form = await new Request('http://127.0.0.1/', {method: 'POST', headers: {'Content-Type': headers['content-type']}, body: raw}).formData();
+          data = Buffer.from(await form.getAll('').find(value => typeof value === 'object').arrayBuffer());
+        }
+        blobs.set(object, data);
+        return reply({Key: 'rp-documents/' + object});
+      }
+      if (blobs.has(object)) return route.fulfill({status: 200, body: blobs.get(object), headers: {...cors, 'content-type': 'application/octet-stream'}});
+      return reply({message: 'Fixture object missing'}, 404);
+    }
+    return reply({message: 'Unhandled fixture route ' + url.pathname}, 404);
+  }
+
+  return {intercept, snapshots, blobs, get registered() { return registered; }, get recovered() { return recovered; },
+    get passwordChanged() { return passwordChanged; }, failNext: () => { failures++; }};
+}
+
+const visible = async locator => locator.waitFor({state: 'visible', timeout: 15_000});
+const nav = (page, name) => page.locator('#nav').getByRole('button', {name: new RegExp(name, 'i')}).click();
+const clickConfirm = page => page.on('dialog', dialog => dialog.accept());
+async function login(page, url, label) {
+  if (page.url() !== url + '/') await page.goto(url);
+  await visible(page.locator('#rp17-auth-form, .rp17-login-call').first());
+  const local = page.getByRole('button', {name: 'Anmelden', exact: true});
+  if (!(await page.locator('#rp17-auth-form').count())) {
+    await local.waitFor({state: 'visible', timeout: 10_000});
+    await local.click();
+  }
+  await page.getByLabel('E-Mail-Adresse', {exact: true}).fill(label + '@example.invalid');
+  await page.getByLabel('Passwort', {exact: true}).fill('Testpasswort-123');
+  await page.locator('#rp17-auth-form').getByRole('button', {name: 'Anmelden', exact: true}).click();
+}
+async function waitSynced(page) {
+  await page.waitForFunction(() => /Abgeglichen/.test(document.querySelector('#rp17-sync-status')?.textContent || ''), {timeout: 15_000});
+}
+
+test('mobile and desktop app migrate, synchronize, resolve conflicts and export real files', {timeout: 120_000}, async () => {
+  const {instance, url} = await server();
+  const executablePath = process.env.REFPRO_CHROMIUM || (existsSync('/usr/bin/chromium') ? '/usr/bin/chromium' : undefined);
+  const browser = await chromium.launch({executablePath, headless: true, args: ['--no-sandbox']});
+  const fixture = mocks(), errors = [];
+  let debReads = 0;
+  const contexts = [];
+  async function device(viewport) {
+    const context = await browser.newContext({...viewport, acceptDownloads: true});
+    contexts.push(context);
+    await context.route('https://ricpnsfulcepzcseylnm.supabase.co/**', fixture.intercept);
+    await context.route('**/api/refpro/**', route => {
+      const endpoint = new URL(route.request().url()).pathname;
+      if (endpoint.endsWith('/route')) return route.fulfill({json: {outbound: {meters: 42500, seconds: 2400},
+        inbound: {meters: 45500, seconds: 2520}, provider: 'HeiGIT / OpenStreetMap'}});
+      if (endpoint.endsWith('/health')) return route.fulfill({json: {routing: true, deb: true, quotas: {route: {used: 1, limit: 150}},
+        browserRun: {state: 'exhausted', usedSeconds: 612, limitSeconds: 600, activeSessions: 0, maximumSessions: 3}
+      }});
+      if (endpoint.endsWith('/deb/feed')) { debReads++; return route.fulfill({json: {success: true, logos: false, games: [{
+        id: 'fixture-official', date: '2026-09-10', time: '19:30', league: 'DEB U17', home: 'Testheim', away: 'Testgast',
+        status: 'Beendet', hs: 4, as: 3, finish: 'SO', periods: [[1, 0], [1, 2], [1, 1]],
+        source: 'https://deb-online.live/spielbericht/?gameId=fixture'
+      }]}}); }
+      if (endpoint.endsWith('/calendar')) return route.fulfill({json: {ics: [
+        'BEGIN:VCALENDAR', 'VERSION:2.0', 'BEGIN:VEVENT', 'UID:fixture-ics@example.invalid',
+        'DTSTART:20270108T193000', 'SUMMARY:Kalender Heim – Kalender Gast',
+        'LOCATION:Testhalle Testweg 1 54321 Neudorf', 'END:VEVENT', 'END:VCALENDAR'
+      ].join('\r\n')}});
+      return route.fulfill({json: {success: true, games: [], competitions: [], divisions: []}});
+    });
+    const page = await context.newPage();
+    page.on('pageerror', error => errors.push(error.message));
+    clickConfirm(page);
+    return {context, page};
+  }
+
+  try {
+    const mobile = await device({...devices['iPhone 13'], defaultBrowserType: 'chromium'});
+    const {page} = mobile;
+    await mobile.context.addInitScript(() => {
+      if (localStorage.getItem('fixture-installed')) return;
+      localStorage.setItem('fixture-installed', '1');
+      localStorage.setItem('referee-pro-v1', JSON.stringify({
+        profile: {name: 'Fiktive Testperson', street: 'Teststraße 1', city: '12345 Musterstadt', season: '2026/27',
+          routeKey: 'fiktiver-alter-schluessel', cost: 0.30},
+        rates: {}, coaches: [], rules: [], games: [{id: 'legacy-game', season: '2026/27', date: '2026-09-10', time: '19:30', fee: 100,
+          status: 'Absolviert', feeConfirmed: true, home: 'Testheim', away: 'Testgast', league: 'DEB U17', km: 50, hours: 2}],
+        receipts: [{id: 'old-receipt', number: 'ALT-01', net: 111, g: {id: 'legacy-game', home: 'Testheim', away: 'Testgast', date: '2026-09-10', fee: 100}, p: {name: 'Fiktiv'}}]
+      }));
+    });
+    await login(page, url, 'a');
+    await visible(page.locator('#nav button').first());
+    assert.ok(await page.evaluate(() => document.documentElement.scrollWidth <= window.innerWidth));
+    await nav(page, 'Profil');
+    await page.getByRole('button', {name: 'Lokale Daten übernehmen'}).click();
+    await page.waitForFunction(() => db.games.some(game => game.id === 'legacy-game'));
+    await page.getByRole('button', {name: 'Jetzt abgleichen'}).click();
+    await waitSynced(page);
+    assert.ok(!JSON.stringify(fixture.snapshots.get(ids.a)).includes('fiktiver-alter-schluessel'));
+    assert.equal(fixture.snapshots.get(ids.a).snapshot.db.receipts[0].net, 111);
+
+    await nav(page, 'Spiele');
+    await page.getByRole('button', {name: 'Vergangene Spiele'}).click();
+    await page.getByRole('button', {name: 'Mit DEB LIVE abgleichen'}).click();
+    await visible(page.getByText('Drittel · 1:0 · 1:2 · 1:1'));
+    await visible(page.getByText('Penaltyschießen', {exact: false}));
+    const before = debReads;
+    await page.getByRole('button', {name: 'Mit DEB LIVE abgleichen'}).click();
+    await visible(page.getByText('Keine offenen Ergebnisse zum Abgleich.'));
+    assert.equal(debReads, before);
+    await page.getByRole('button', {name: 'EasyRef importieren'}).click();
+    await page.getByLabel('Kalenderadresse', {exact: true}).fill('https://easyref.gamepitch.net/fixture.ics');
+    await page.getByRole('button', {name: 'Jetzt abrufen'}).click();
+    await visible(page.getByRole('heading', {name: 'Import prüfen'}));
+    await page.getByRole('button', {name: 'Auswahl importieren'}).click();
+    await page.waitForFunction(() => db.games.some(game => game.calendarUid === 'fixture-ics@example.invalid'));
+
+    await nav(page, 'Finanzen');
+    await page.getByRole('button', {name: 'Ausgabe erfassen'}).click();
+    await page.getByLabel('Bezeichnung', {exact: true}).fill('Fiktiver Lehrgang');
+    await page.getByLabel('Datum (optional)', {exact: true}).fill('2026-09-12');
+    await page.getByLabel('Betrag €', {exact: true}).fill('20');
+    await page.getByLabel('Beleg als Datei auswählen').setInputFiles({
+      name: 'fiktiver-beleg.pdf', mimeType: 'application/pdf', buffer: Buffer.from('%PDF-1.4\n% Fiktiver Beleg\n%%EOF')
+    });
+    await page.getByRole('dialog').getByRole('button', {name: 'Speichern', exact: true}).click();
+    await nav(page, 'Profil');
+    fixture.failNext();
+    await page.getByRole('button', {name: 'Jetzt abgleichen'}).click();
+    await visible(page.getByText('Der Abgleich wird wiederholt.', {exact: false}));
+    await page.getByRole('button', {name: 'Jetzt abgleichen'}).click();
+    await waitSynced(page);
+    assert.equal(fixture.blobs.size, 1);
+
+    const pc = await device({viewport: {width: 1366, height: 900}});
+    await login(pc.page, url, 'a');
+    await visible(pc.page.locator('#nav button').first());
+    await nav(pc.page, 'Profil');
+    await waitSynced(pc.page);
+    await pc.page.waitForFunction(() => db.games.some(game => game.id === 'legacy-game') && db.expenses?.length === 1);
+    await nav(pc.page, 'Finanzen');
+    await pc.page.locator('#rp17-tax-year').selectOption('2026');
+    const pdf = pc.page.waitForEvent('download');
+    await pc.page.getByRole('button', {name: 'PDF speichern'}).click();
+    const pdfFile = await pdf;
+    assert.equal(pdfFile.suggestedFilename(), 'RefPro-Steuerbericht-2026.pdf');
+    assert.match((await fs.readFile(await pdfFile.path())).subarray(0, 7).toString(), /%PDF-1/);
+    const xlsx = pc.page.waitForEvent('download');
+    await pc.page.getByRole('button', {name: 'Excel exportieren'}).click();
+    const xlsxFile = await xlsx;
+    assert.equal(xlsxFile.suggestedFilename(), 'RefPro-Steuerbericht-2026.xlsx');
+    if (process.env.REFPRO_TEST_ARTIFACTS) {
+      await fs.mkdir(process.env.REFPRO_TEST_ARTIFACTS, {recursive: true});
+      await pdfFile.saveAs(path.join(process.env.REFPRO_TEST_ARTIFACTS, pdfFile.suggestedFilename()));
+      await xlsxFile.saveAs(path.join(process.env.REFPRO_TEST_ARTIFACTS, xlsxFile.suggestedFilename()));
+      await page.screenshot({path: path.join(process.env.REFPRO_TEST_ARTIFACTS, 'mobile.png')});
+      await pc.page.screenshot({path: path.join(process.env.REFPRO_TEST_ARTIFACTS, 'desktop.png')});
+    }
+    const xlsxBytes = await fs.readFile(await xlsxFile.path());
+    assert.equal(xlsxBytes.subarray(0, 2).toString(), 'PK');
+    const workbook = await pc.page.evaluate(data => {
+      const archive = fflate.unzipSync(Uint8Array.from(data));
+      return Object.fromEntries(Object.entries(archive).map(([key, buffer]) => [key, fflate.strFromU8(buffer)]));
+    }, [...xlsxBytes]);
+    assert.match(workbook['xl/workbook.xml'], /Fahrtennachweis/);
+    assert.match(workbook['xl/worksheets/sheet2.xml'], /Testheim/);
+    assert.match(workbook['xl/worksheets/sheet5.xml'], /Fiktiver Lehrgang/);
+    assert.match(workbook['xl/worksheets/sheet6.xml'], /fiktiver-beleg.pdf/);
+    const receiptButton = pc.page.locator('.rp13-exp-row').filter({hasText: 'Fiktiver Lehrgang'}).getByRole('button');
+    await receiptButton.click();
+    const receipt = pc.page.waitForEvent('download');
+    await pc.page.getByRole('button', {name: 'Beleg öffnen'}).click();
+    assert.match((await fs.readFile(await (await receipt).path())).toString(), /Fiktiver Beleg/);
+    await pc.page.getByRole('button', {name: 'Abbrechen', exact: true}).click();
+
+    // Two synchronized devices edit the same field independently.
+    await page.evaluate(() => navigator.serviceWorker.ready);
+    await mobile.context.setOffline(true);
+    await page.reload();
+    await visible(page.locator('#nav button').first());
+    await page.evaluate(() => { db.games.find(game => game.id === 'legacy-game').fee = 140; save(); });
+    await pc.page.evaluate(() => { db.games.find(game => game.id === 'legacy-game').fee = 160; save(); });
+    await nav(pc.page, 'Profil');
+    await pc.page.getByRole('button', {name: 'Jetzt abgleichen'}).click();
+    await pc.page.waitForFunction(() => /Abgeglichen/.test(document.querySelector('#rp17-sync-status')?.textContent || ''));
+    await mobile.context.setOffline(false);
+    await nav(page, 'Profil');
+    await page.getByRole('button', {name: 'Jetzt abgleichen'}).click();
+    await page.getByRole('button', {name: 'Konflikte prüfen'}).click();
+    await page.getByText('Dieses Gerät · 140', {exact: false}).click();
+    await page.getByRole('button', {name: 'Auswahl übernehmen'}).click();
+    await waitSynced(page);
+    assert.equal(fixture.snapshots.get(ids.a).snapshot.db.games[0].fee, 140);
+    assert.equal(fixture.snapshots.get(ids.a).snapshot.db.receipts[0].net, 111);
+
+    await nav(page, 'Spiele');
+    await page.getByRole('button', {name: '+ Neu'}).click();
+    await page.getByLabel('Heimmannschaft').fill('Route Heim');
+    await page.getByLabel('Gastmannschaft').fill('Route Gast');
+    await page.getByLabel('Adresse Spielort').fill('Hallengasse 1, 54321 Neudorf');
+    await page.getByRole('button', {name: 'Straßenroute berechnen'}).click();
+    await page.waitForFunction(() => document.querySelector('#rp17-route-status')?.textContent.includes('88 km'));
+    assert.equal(await page.getByLabel('Hinfahrt km', {exact: true}).inputValue(), '42.5');
+    await page.getByRole('dialog').getByRole('button', {name: 'Speichern', exact: true}).click();
+    assert.equal(await page.evaluate(() => db.games.find(game => game.home === 'Route Heim').route17.inboundKm), 45.5);
+
+    await nav(page, 'Profil');
+    await page.getByRole('button', {name: 'Abmelden', exact: true}).click();
+    await page.waitForFunction(() => !localStorage.getItem('refpro-auth-v17') && !!document.querySelector('.rp17-login-call'));
+    await login(page, url, 'b');
+    await visible(page.locator('#nav button').first());
+    await nav(page, 'Profil');
+    await waitSynced(page);
+    assert.equal(await page.evaluate(() => db.games.length), 0);
+    assert.equal(await page.evaluate(async () => (await allFiles15()).length), 0);
+    await page.goto(url + '/admin/');
+    await visible(page.getByText('Für diesen Bereich brauchst du ein aktives Administratorkonto.'));
+    assert.equal(await page.getByRole('heading', {name: 'Benutzer'}).count(), 0);
+
+    const pending = await device({viewport: {width: 900, height: 700}});
+    await login(pending.page, url, 'pending');
+    await visible(pending.page.getByRole('heading', {name: 'Freischaltung ausstehend'}));
+    assert.equal(await pending.page.locator('#nav button').count(), 0);
+
+    const admin = await device({viewport: {width: 1280, height: 800}});
+    await login(admin.page, url, 'admin');
+    await visible(admin.page.locator('#nav button').first());
+    await admin.page.goto(url + '/admin/');
+    await visible(admin.page.getByRole('heading', {name: 'Administration'}));
+    const pendingRow = admin.page.locator('.user').filter({hasText: 'pending@example.invalid'});
+    await pendingRow.getByRole('button', {name: 'Freischalten'}).click();
+    await visible(pendingRow.getByText('Freigeschaltet', {exact: false}));
+    await pending.page.getByRole('button', {name: 'Status prüfen'}).click();
+    await visible(pending.page.locator('#nav button').first());
+    const bRow = admin.page.locator('.user').filter({hasText: 'b@example.invalid'});
+    await bRow.getByRole('button', {name: 'Sperren'}).click();
+    await page.goto(url);
+    await visible(page.getByRole('heading', {name: 'Konto gesperrt'}));
+
+    await admin.page.getByRole('button', {name: 'Zentrale Inhalte'}).click();
+    await visible(admin.page.getByText('Quellenprüfung ausstehend', {exact: false}).first());
+    await admin.page.getByLabel('Bereich', {exact: true}).selectOption('messages');
+    await admin.page.getByRole('button', {name: 'Eintrag hinzufügen'}).click();
+    await admin.page.getByLabel('Titel', {exact: true}).fill('Fiktive Testmitteilung');
+    await admin.page.getByLabel('Nachricht', {exact: true}).fill('Eine Mitteilung zum Test.');
+    await admin.page.getByRole('button', {name: 'Veröffentlichen', exact: true}).click();
+    await visible(admin.page.getByText('Inhalte veröffentlicht.', {exact: false}));
+    await admin.page.getByRole('button', {name: 'Systemstatus'}).click();
+    await visible(admin.page.getByText('Privater Speicher', {exact: true}));
+    await visible(admin.page.getByText('Routingabrufe (pro UTC-Tag)', {exact: true}));
+    await visible(admin.page.getByText('Browser Run · Heute (UTC)', {exact: true}));
+    await visible(admin.page.getByText('10:12 Min. / 10:00 Min.', {exact: true}));
+
+    const auth = await device({viewport: {width: 760, height: 720}});
+    await auth.page.goto(url);
+    await auth.page.getByRole('button', {name: 'Registrieren'}).click();
+    await auth.page.getByLabel('E-Mail-Adresse').fill('neu@example.invalid');
+    await auth.page.getByLabel('Passwort', {exact: true}).fill('Testpasswort-123');
+    await auth.page.getByRole('button', {name: 'Konto erstellen'}).click();
+    await visible(auth.page.getByText('Prüfe dein Postfach', {exact: false}));
+    assert.equal(fixture.registered, 1);
+    await auth.page.getByRole('button', {name: 'Zur Anmeldung'}).click();
+    await auth.page.getByRole('button', {name: 'Passwort vergessen'}).click();
+    await auth.page.getByLabel('E-Mail-Adresse').fill('a@example.invalid');
+    await auth.page.getByRole('button', {name: 'Link senden'}).click();
+    await visible(auth.page.getByText('erhältst du einen Link', {exact: false}));
+    assert.equal(fixture.recovered, 1);
+    await auth.page.goto(url + '/?token_hash=fiktiver-link&type=recovery');
+    await auth.page.getByRole('button', {name: 'Link bestätigen'}).click();
+    await auth.page.getByLabel('Neues Passwort', {exact: true}).fill('NeuesTestpasswort-123');
+    await auth.page.getByRole('button', {name: 'Passwort speichern'}).click();
+    await visible(auth.page.locator('#nav button').first());
+    assert.equal(fixture.passwordChanged, true);
+    assert.deepEqual(errors, []);
+  } finally {
+    await Promise.all(contexts.map(context => context.close()));
+    await browser.close();
+    instance.close();
+  }
+});
