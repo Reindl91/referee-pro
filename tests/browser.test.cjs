@@ -259,6 +259,16 @@ test('mobile and desktop app migrate, synchronize, resolve conflicts and export 
     await page.getByRole('button', {name: 'Mit DEB LIVE abgleichen'}).click();
     await visible(page.getByText('Drittel · 1:0 · 1:2 · 1:1'));
     await visible(page.getByText('Penaltyschießen', {exact: false}));
+    const finishedCard = page.locator('#glist [data-game-card]').filter({hasText:'Testheim'});
+    await finishedCard.locator('.rp17-score-team').first().click();
+    const details = page.locator('#modal');
+    await visible(details.getByRole('heading', {name:'Spieldetails'}));
+    assert.equal(new URL(await details.getByRole('link', {name:'Offizieller Spielbericht'}).getAttribute('href')).searchParams.get('gameId'), 'fixture');
+    assert.doesNotMatch(await details.innerText(), /https:\/\/|Offizielle Spiel-ID/);
+    await details.getByText('Weitere Aktionen', {exact:true}).click();
+    await details.getByRole('button', {name:'Ergebnis bearbeiten'}).click();
+    assert.equal(await details.getByLabel('Offizielle Spiel-ID').count(), 0);
+    await details.getByRole('button', {name:'Schließen', exact:true}).click();
     const before = debReads;
     await page.getByRole('button', {name: 'Mit DEB LIVE abgleichen'}).click();
     await visible(page.getByText('Keine offenen Ergebnisse zum Abgleich.'));

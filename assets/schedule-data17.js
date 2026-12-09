@@ -17,7 +17,9 @@ globalThis.RefProScheduleData = (() => {
       const address = new URL(raw);
       if (address.protocol !== 'https:' || address.username || address.password || address.port || address.hash || address.href.length > 420) return '';
       if (address.hostname === 'deb-online.live') {
-        return (type === 'report' ? /^\/spielbericht\// : /^\/(?:liga|turniere)\//).test(address.pathname) ? address.href : '';
+        if (type === 'report') return /^\/spielbericht\/?$/.test(address.pathname) &&
+          address.searchParams.getAll('gameId').length === 1 && id(address.searchParams.get('gameId')) ? address.href : '';
+        return /^\/(?:liga|turniere)\//.test(address.pathname) ? address.href : '';
       }
       if (['www.bev-eissport.de', 'bev-eissport.de'].includes(address.hostname) && address.pathname !== '/') return address.href;
     } catch {}
@@ -31,11 +33,14 @@ globalThis.RefProScheduleData = (() => {
         [value.hs ?? value.home, value.as ?? value.away].join(':') : text(value);
       return /^\d{1,3}\s*:\s*\d{1,3}$/.test(raw) ? raw.replace(/\s/g, '') : '';
     };
-    const rawPeriods = Array.isArray(input.periods) ? input.periods : text(input.periods, 80).split(/\s*[·,;|/]\s*/);
-    const periods = rawPeriods.slice(0, 6).map(pair).filter(Boolean).join(' · ');
+    const rawPeriods = Array.isArray(input.periods) ? input.periods : text(input.periods, 80).replace(/^\(|\)$/g,'').split(/\s*[·,;|/]\s*/);
+    const scores = rawPeriods.slice(0, 6).map(pair);
     const rawFinish = text(input.finish, 30);
     const finish = {OT:'Verlängerung', SO:'Penaltyschießen', PS:'Penaltyschießen', GWS:'Penaltyschießen', REG:'Regulär'}[rawFinish.toUpperCase()] || rawFinish;
-    const overtime = pair(input.overtime), shootout = pair(input.shootout);
+    const extra = ['Verlängerung','Penaltyschießen'].includes(finish);
+    const periods = (extra ? scores.slice(0,3) : scores).filter(Boolean).join(' · ');
+    const overtime = pair(input.overtime) || (finish === 'Verlängerung' || finish === 'Penaltyschießen' && scores.length >= 5 ? scores[3] || '' : '');
+    const shootout = pair(input.shootout) || (finish === 'Penaltyschießen' && scores.length >= 4 ? scores.at(-1) || '' : '');
     return {hs, as, status, finish, periods, overtime, shootout, complete: input.complete === true};
   }
   function row(input) {
@@ -57,7 +62,7 @@ globalThis.RefProScheduleData = (() => {
       homeAliases:names(input.homeAliases), awayAliases:names(input.awayAliases), homeClub:id(input.homeClub), awayClub:id(input.awayClub),
       league, org, age:/^(?:U\s?\d{1,2}|Senioren|Frauen)$/i.test(age) ? age.toUpperCase().replace(/\s/g, '') : '',
       division, phase:text(input.phase, 80), number:text(String(input.number ?? ''), 50),
-      venue:text(input.venue), city:text(input.city, 80), report, scheduleSource:schedule, ...result(input)};
+      venue:text(input.venue), city:text(input.city, 80), address:text(input.address,260), report, scheduleSource:schedule, ...result(input)};
   }
   function coverage(input) {
     const from = day(input?.from), to = day(input?.to);
@@ -67,7 +72,8 @@ globalThis.RefProScheduleData = (() => {
     if (!Array.isArray(input?.games) || input.games.length > 12_000) return null;
     const games = input.games.map(row).filter(Boolean);
     if (input.games.length && !games.length) return null;
-    return {games, coverage:coverage(input.coverage), publishedAt:text(input.publishedAt, 40)};
+    return {games, coverage:coverage(input.coverage), publishedAt:text(input.publishedAt, 40),
+      ...(input.officialRolling === true ? {officialRolling:true} : {})};
   }
   return {day, time, url, row, feed, coverage};
 })();

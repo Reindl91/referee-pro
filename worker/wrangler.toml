@@ -4,6 +4,7 @@ compatibility_date = "2026-11-01"
 compatibility_flags = ["nodejs_compat"]
 workers_dev = false
 preview_urls = false
+keep_vars = true
 
 [observability.logs]
 enabled = true
@@ -12,8 +13,9 @@ invocation_logs = false
 [vars]
 SUPABASE_URL = "https://ricpnsfulcepzcseylnm.supabase.co"
 SUPABASE_PUBLISHABLE_KEY = "sb_publishable_R55YvMmLSmW3hs8v3sYlXw_8TTGqOty"
-DEB_ACCESS_ENABLED = "false"
+DEB_ACCESS_ENABLED = "true"
 DEB_UPSTREAM = "https://referee-pro-deb.reindlflorian2.workers.dev"
+DEB_SCHEDULE_SOURCES = "default"
 ENABLE_CLUB_LOGOS = "false"
 DEB_DAILY_LIMIT = "30"
 CALENDAR_DAILY_LIMIT = "900"

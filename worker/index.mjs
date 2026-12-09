@@ -1,7 +1,8 @@
 import '../assets/schedule-data17.js';
 import {provisionLogos, cachedClubLogo} from './club-logos.mjs';
 import {browserDecision, browserLease, nextUtcDay, quotaError, readBrowserQuota} from './browser-quota.mjs';
-import {legacyFixtures, legacyPlan} from './legacy-schedule.mjs';
+import {legacyFixtures, legacyPlan, mergeLegacyGames} from './legacy-schedule.mjs';
+import defaultDebSources from './deb-sources17.json' with {type:'json'};
 
 const limits = {
   deb: {config: 'DEB_DAILY_LIMIT', max: 30, perUser: 12},
@@ -306,7 +307,7 @@ const scheduleLifetime = 6 * 60 * 60_000;
 const legacySpacing = 15 * 60_000;
 const legacyDay = 24 * 60 * 60_000;
 const scheduleRetention = 7 * 86400_000;
-const configuredPlan = env => legacyPlan(env.DEB_SCHEDULE_SOURCES, debTarget);
+const configuredPlan = env => legacyPlan(env.DEB_SCHEDULE_SOURCES === 'default' ? JSON.stringify(defaultDebSources) : env.DEB_SCHEDULE_SOURCES, debTarget);
 
 function scheduleConfiguration(env) {
   return {
@@ -352,33 +353,57 @@ async function refreshBrowserSchedule(storage, env, previous, now) {
   const configured = JSON.stringify(plan);
   const snapshot = previous.configured === configured ? previous : {};
   const checked = snapshot.sources ?? {};
+  const results = {...snapshot.results};
   const failed = {...snapshot.failed};
   const refreshPeriod = Math.ceil(plan.sources.length / 10) * legacyDay;
-  const due = (entry, sources) => Math.max((sources[entry.url] ?? 0) + refreshPeriod, failed[entry.url] ?? 0);
-  const source = plan.sources.reduce((oldest, candidate) => due(candidate, checked) < due(oldest, checked) ? candidate : oldest);
+  const today = new Date(now).toISOString().slice(0,10);
+  const oldest = new Date(now - 120 * legacyDay).toISOString().slice(0,10);
+  const latest = new Date(now + 90 * legacyDay).toISOString().slice(0,10);
+  const stored = snapshot.payload ? JSON.parse(snapshot.payload).games.filter(game => game.date >= oldest && game.date <= latest) : [];
+  const jobs = (sources, matches) => plan.sources.flatMap(source => {
+    const url = source.url;
+    const tasks = [{source, mode:'schedule', key:url, due:Math.max((sources[url] ?? 0) + refreshPeriod, failed[url] ?? 0)}];
+    const hasOpenResults = matches.some(game => game.scheduleSource === url && game.date <= today &&
+      !['Abgesagt','Abgebrochen','Verschoben'].includes(game.status) &&
+      (game.status !== 'Beendet' || !game.report || !game.complete && game.periods.split(' · ').filter(Boolean).length < 3));
+    if (sources[url] && (!results[url] || hasOpenResults)) {
+      const key = 'results:' + url;
+      tasks.push({source, mode:'results', key, due:Math.max(results[url] ? results[url] + legacyDay : sources[url], failed[key] ?? 0)});
+    }
+    return tasks;
+  }).sort((a,b) => a.due-b.due);
+  const pending = jobs(checked, stored);
+  const warm = Object.keys(checked).length >= Math.min(2, plan.sources.length);
+  const nextMode = snapshot.lastMode === 'schedule' ? 'results' : 'schedule';
+  const nextJob = warm && pending.find(job => job.mode === nextMode && job.due <= now) || pending[0];
+  const {source, mode, key} = nextJob;
+  const current = stored.filter(game => game.scheduleSource === source.url);
   let incoming;
   try {
-    const raw = await legacyDeb('schedule', source.url, env, {id:'shared-browser-schedules'});
-    incoming = legacyFixtures(raw, source);
-    requireValue(incoming, 502, 'Der DEB-Worker liefert für diesen Wettbewerb keine vollständigen Spielplandaten mit gültigen Spiel-IDs.', 3600);
+    const raw = await legacyDeb(mode, source.url, env, {id:'shared-browser-schedules'});
+    incoming = legacyFixtures(raw, source, current, mode === 'results');
+    requireValue(incoming, 502, 'Die offiziellen Spiele dieses Wettbewerbs konnten nicht vollständig gelesen werden.', 3600);
   } catch (error) {
     if (!error.code?.startsWith('BROWSER_') && error.status !== 429) {
-      failed[source.url] = now + Math.max(3600, error.retry || 0) * 1000;
+      failed[key] = now + Math.max(3600, error.retry || 0) * 1000;
       return scheduleProblem(storage, {...snapshot, configured, failed}, error, now, legacySpacing);
     }
     throw error;
   }
-  delete failed[source.url];
-  const sources = {...checked, [source.url]:now};
-  const other = snapshot.payload ? JSON.parse(snapshot.payload).games.filter(game => game.scheduleSource !== source.url &&
-    (sources[game.scheduleSource] ?? 0) > now - scheduleRetention) : [];
-  const matches = [...other, ...incoming];
+  delete failed[key];
+  const sources = {...checked};
+  if (mode === 'results') results[source.url] = now;
+  else sources[source.url] = now;
+  const incomingKeys = new Set(incoming.map(game => game.key));
+  const keep = current.filter(game => mode === 'results' || game.date <= today || incomingKeys.has(game.key));
+  const sourceRetention = Math.max(scheduleRetention, refreshPeriod + 3 * legacyDay);
+  const other = stored.filter(game => game.scheduleSource !== source.url && (sources[game.scheduleSource] ?? 0) > now - sourceRetention);
+  const matches = [...other, ...mergeLegacyGames(keep, incoming)].filter(game => game.date >= oldest && game.date <= latest);
   const coverage = plan.sources.every(entry => (sources[entry.url] ?? 0) > now - refreshPeriod) ? plan.coverage : null;
-  const feed = RefProScheduleData.feed({games:matches, coverage});
+  const feed = RefProScheduleData.feed({games:matches, coverage, officialRolling:true});
   requireValue(feed, 502, 'Der gemeinsame Spielplan enthält zu viele Spiele. Bitte begrenze die freigegebenen Wettbewerbe oder den Zeitraum.');
-  const next = Math.min(...plan.sources.map(entry => due(entry, sources)));
-  return storeSchedule(storage, previous, feed, {configured, sources, failed, checked:now,
-    expires:Math.max(now + legacySpacing, next), availableUntil:now + scheduleRetention});
+  return storeSchedule(storage, previous, feed, {configured, sources, results, failed, checked:now, lastMode:mode,
+    expires:Math.max(now + legacySpacing, jobs(sources,matches)[0].due), availableUntil:now + scheduleRetention});
 }
 
 async function scheduleProblem(storage, previous, error, now, minimum) {
@@ -648,6 +673,13 @@ export default {
         const target = url.searchParams.has('url') ? debTarget(url.searchParams.get('url')) : '';
         requireValue(['competitions', 'feed'].includes(mode) ? !url.searchParams.has('url') : !!target,
           400, 'Ungültige Wettbewerbsadresse.');
+        requireValue(user.role === 'admin', 403, 'Administratorzugriff erforderlich.');
+        if (target) {
+          const sources = configuredPlan(env)?.sources ?? [];
+          requireValue(sources.some(source => source.url === target || mode === 'divisions' &&
+            !new URL(target).search && new URL(source.url).pathname === new URL(target).pathname),
+          403, 'Dieser Wettbewerb ist für den Abruf nicht eingerichtet.');
+        }
         return await debFetch(url, mode, target, env, user, context);
       }
       return response({message: 'Diese Schnittstelle ist nicht verfügbar.'}, 404);

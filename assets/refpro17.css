@@ -59,6 +59,19 @@ button:focus-visible, .btn:focus-visible, a:focus-visible, summary:focus-visible
 .rp17-match-result { --rp17-logo-size: clamp(44px, 12vw, 66px); display: grid; grid-template-columns: minmax(0, 1fr) auto minmax(0, 1fr); align-items: center; gap: .6rem; padding: .5rem 0; }
 .rp17-match-result .metric { white-space: nowrap; text-align: center; }
 .rp17-score-team { display: grid; justify-items: center; align-content: start; gap: .35rem; min-width: 0; text-align: center; overflow-wrap: anywhere; }
+.rp17-game-result { text-align: center; padding: .5rem 0; }
+.rp17-game-result a { margin-top: .5rem; }
+.rp17-result-lines { display: grid; gap: .25rem; }
+.rp17-game-summary { display: grid; grid-template-columns: repeat(auto-fit,minmax(125px,1fr)); gap: .65rem; }
+.rp17-game-summary div { padding: .65rem; border: 1px solid var(--line); border-radius: 12px; }
+.rp17-game-summary dt { font-size: .82rem; color: var(--muted); }
+.rp17-game-summary dd { margin: .25rem 0 0; font-weight: 650; }
+.rp17-secondary-actions { margin-top: .8rem; }
+.rp17-secondary-actions summary { width: fit-content; color: var(--muted); cursor: pointer; padding: .4rem 0; }
+.rp17-editor-group { min-inline-size: 0; border: 1px solid var(--line); border-radius: 12px; margin: .85rem 0; padding: .65rem; }
+.rp17-editor-group legend { padding-inline: .35rem; font-weight: 650; }
+[data-game-card] { cursor: pointer; }
+[data-game-card]:focus-within { outline: 2px solid var(--accent); outline-offset: 2px; }
 .rp17-navigation { padding: .75rem; margin-block: .85rem; border: 1px solid var(--line); border-radius: 12px; }
 .rp17-navigation h3 { margin: 0 0 .4rem; }
 .rp17-navigation address { font-style: normal; }

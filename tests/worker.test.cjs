@@ -109,7 +109,13 @@ test('worker checks account roles, retires routing endpoints and reports upstrea
     assert.equal((await disabledFeed.json()).code, 'DEB_ACCESS_DISABLED');
     assert.equal(disabledFeed.headers.get('Retry-After'), '21600');
     env.DEB_ACCESS_ENABLED = 'true';
-    const failure = await call('deb/results?url=https%3A%2F%2Fdeb-online.live%2Fliga%2Fherren%2Fu17%2F%3FdivisionId%3D1234');
+    const target = 'https://deb-online.live/liga/herren/u17/?divisionId=1234';
+    const resultPath = 'deb/results?url=' + encodeURIComponent(target);
+    assert.equal((await call(resultPath)).status, 403);
+    role = 'admin';
+    assert.equal((await call(resultPath)).status, 403);
+    env.DEB_SCHEDULE_SOURCES = JSON.stringify({sources:[{url:target, league:'U17', org:'DEB'}]});
+    const failure = await call(resultPath);
     assert.equal(failure.status, 502);
     assert.equal(failure.headers.get('Retry-After'), '300');
     assert.match((await failure.json()).message, /DEB-Worker.*502/);
@@ -300,7 +306,7 @@ test('shares the authorized schedule snapshot across accounts and returns 304 wi
   } finally { global.fetch = original; }
 });
 
-test('refreshes allowlisted legacy schedules centrally, rotates sources and keeps the browser quota', async () => {
+test('shares legacy schedules and official results, rotates sources and keeps the browser quota', async () => {
   const {default:worker, Budget} = await import('../worker/index.mjs');
   const originalFetch = global.fetch, originalNow = Date.now;
   const firstUrl = 'https://deb-online.live/liga/herren/oberliga-sued/?divisionId=21614';
@@ -309,7 +315,7 @@ test('refreshes allowlisted legacy schedules centrally, rotates sources and keep
   const sources = [{url:firstUrl, league:'Oberliga Süd', org:'DEB', phase:'Hauptrunde'},
     {url:secondUrl, league:'DNL', org:'DEB', division:'Division 2', age:'U20'}];
   const configure = sourceList => JSON.stringify({sources:sourceList, coverage});
-  let now = Date.UTC(2026, 11, 9), used = 0;
+  let now = Date.UTC(2026, 11, 12), used = 0;
   const env = {SUPABASE_URL:'https://supabase.example.invalid', SUPABASE_PUBLISHABLE_KEY:'fixture',
     DEB_ACCESS_ENABLED:'false', DEB_UPSTREAM:'https://referee-pro-deb.reindlflorian2.workers.dev', DEB_UPSTREAM_TOKEN:'fixture-token',
     DEB_SCHEDULE_SOURCES:configure(sources), BROWSER:{async limits() {
@@ -317,17 +323,20 @@ test('refreshes allowlisted legacy schedules centrally, rotates sources and keep
         allowedBrowserAcquisitions:1, timeUntilNextAllowedBrowserAcquisition:0};
     }}};
   env.BUDGET = budgetFixture(Budget, env);
-  const requests = [];
+  const requests = [], routes = [];
   Date.now = () => now;
   global.fetch = async (input, options) => {
     const url = new URL(input);
     if (url.hostname === 'supabase.example.invalid') return Response.json({status:'active', role:'referee',
       id:options.headers.Authorization.includes('first') ? '00000000-0000-4000-8000-000000000001' : '00000000-0000-4000-8000-000000000002'});
     assert.equal(url.hostname, 'referee-pro-deb.reindlflorian2.workers.dev');
-    assert.equal(url.pathname, '/schedule');
     assert.equal(options.headers.Authorization, 'Bearer fixture-token');
     const target = url.searchParams.get('url');
     requests.push(target);
+    routes.push(url.pathname);
+    if (url.pathname === '/results') return Response.json({success:true, games:[{id:'first-fixture', hs:2, as:1,
+      periods:'(0:0,1:1,0:0,0:0,1:0)', finish:'SO', source:'https://deb-online.live/spielbericht/?gameId=first-fixture'}]});
+    assert.equal(url.pathname, '/schedule');
     return Response.json({success:true, games:[{id:target === firstUrl ? 'first-fixture' : 'second-fixture',
       date:'Fr. 11.12.2026', time:'19:30 Uhr', home:'Test Heim', away:'Test Gast', venue:'Testarena', token:'discarded'}]});
   };
@@ -355,12 +364,19 @@ test('refreshes allowlisted legacy schedules centrally, rotates sources and keep
     assert.deepEqual(full.games.map(game => game.league), ['Oberliga Süd','DNL']);
     assert.equal(full.games[1].division, 'Division 2');
     assert.deepEqual(requests, [firstUrl, secondUrl]);
+    now += 16 * 60_000;
+    const finalized = await (await fetchSchedule('first')).json();
+    const result = finalized.games.find(game => game.id === 'first-fixture');
+    assert.deepEqual(routes, ['/schedule','/schedule','/results']);
+    assert.deepEqual([result.status,result.hs,result.as,result.periods,result.overtime,result.shootout],
+      ['Beendet',2,1,'0:0 · 1:1 · 0:0','0:0','1:0']);
+    assert.equal(result.report, 'https://deb-online.live/spielbericht/?gameId=first-fixture');
     used = 600;
     now += 86400_000;
     const cached = await fetchSchedule('second');
     assert.equal(cached.headers.get('X-RefPro-Schedule-Stale'), '1');
     assert.equal((await cached.json()).games.length, 2);
-    assert.deepEqual(requests, [firstUrl, secondUrl]);
+    assert.deepEqual(requests, [firstUrl, secondUrl, firstUrl]);
   } finally { global.fetch = originalFetch; Date.now = originalNow; }
 });
 

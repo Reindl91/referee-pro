@@ -11,8 +11,9 @@ globalThis.RefProOfficial = (() => {
     if (prepared?.revision === serial && prepared?.content === central15) return prepared.index;
     const central = central15?.schedule17 && RefProScheduleData.feed(central15.schedule17);
     const currentSnapshot = snapshot?.read > Date.now() - 7 * 86400_000 ? snapshot : null;
-    const source = currentSnapshot ? {...currentSnapshot.data, coverage:currentSnapshot.stale ? null : currentSnapshot.data.coverage} : null;
-    const index = RefProSchedule.index([central, source]);
+    const source = currentSnapshot ? {...currentSnapshot.data,
+      coverage:currentSnapshot.stale ? null : currentSnapshot.data.coverage, officialRolling:!currentSnapshot.stale && currentSnapshot.data.officialRolling} : null;
+    const index = RefProSchedule.index([central && {...central, officialRolling:false}, source]);
     prepared = {revision:serial, content:central15, index};
     return index;
   }
@@ -101,8 +102,7 @@ globalThis.RefProOfficial = (() => {
   function details(game) {
     const metadata = game.deb16 ?? {};
     const choices = reviews.get(game.id) ?? candidates(game).choices;
-    const links = [[RefProScheduleData.url(metadata.source, 'report'), 'Offizieller Spielbericht'],
-      [RefProScheduleData.url(metadata.scheduleSource, 'schedule'), 'Offizieller Spielplan']].filter(([url]) => url);
+    const links = [[RefProScheduleData.url(metadata.scheduleSource, 'schedule'), 'Offizieller Spielplan']].filter(([url]) => url);
     if (!game.officialId15 && !game.calendarUid && !game.officialPending17 && !choices?.length) return '';
     return '<section class="rp17-navigation"><h3>Offizielle Spielzuordnung</h3>' +
       (game.officialId15 ? '<p>' + esc([metadata.org, game.officialLeague17, metadata.age, metadata.division, metadata.phase,
@@ -116,7 +116,8 @@ globalThis.RefProOfficial = (() => {
 
   async function sync(reprice = false) {
     const before = db;
-    const eligible = game => (game.officialId15 && (!isComplete(game) && game.date <= today() || !game.deb16?.org)) ||
+    const eligible = game => (game.officialId15 && ((!isComplete(game) || !game.resultManual15 &&
+      !RefProScheduleData.url(game.result15?.source || game.deb16?.source, 'report')) && game.date <= today() || !game.deb16?.org)) ||
       !game.officialId15 && game.date && game.home && game.away;
     if (!before.games.some(eligible)) {
       const repriced = reprice ? RefProAssignments.reprice() : 0;

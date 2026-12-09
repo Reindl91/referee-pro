@@ -182,6 +182,45 @@ const RP17Features = (() => {
         esc(source) + '">Offizieller Spielbericht</a>' : '') + '</div>';
   }
 
+  function reportLink(game) {
+    const official = RefProScheduleData.url(game.result15?.source,'report') || RefProScheduleData.url(game.deb16?.source,'report');
+    const manual = game.resultManual15 && safeURL15(game.result15?.source);
+    const url = official || manual;
+    return url ? '<a class="btn secondary" target="_blank" rel="noopener noreferrer" href="' + esc(url) + '">' +
+      (official ? 'Offizieller Spielbericht' : 'Spielbericht öffnen') + '</a>' : '';
+  }
+
+  function resultLines(game) {
+    const result = game.result15;
+    if (!result) return '';
+    const lines = [result.periods && 'Drittel · ' + result.periods,
+      result.overtime && 'Verlängerung · ' + result.overtime,
+      result.shootout && 'Penaltyschießen · ' + result.shootout,
+      !result.overtime && !result.shootout && result.finish !== 'Regulär' && result.finish].filter(Boolean);
+    return lines.length ? '<div class="rp17-result-lines">' + lines.map(line => '<small>' + esc(line) + '</small>').join('') + '</div>' : '';
+  }
+
+  function gameDetails(id) {
+    const game = db.games.find(row => row.id === id);
+    if (!game) return;
+    const key = quote(id);
+    const result = game.result15;
+    const heading = result && Number.isInteger(result.hs) && Number.isInteger(result.as) ? '' :
+      '<h3 class="rp17-club-title rp17-club-detail">' + RP17ClubsFor(game,'game-details') + '</h3>';
+    const values = [['Termin',[date(game.date),game.time].filter(Boolean).join(' · ')], ['Spielklasse',RefProAssignments.header(game)],
+      ['Einsatz',[game.role,game.system && RefProAssignments.labelSystem(RefProFees.systemFrom(game.system))].filter(Boolean).join(' · ')],
+      ['Honorar',hasNum(game.fee) ? money(game.fee) : 'Offen']];
+    show('<h2>Spieldetails</h2>' + heading + score15(game) + '<dl class="rp17-game-summary">' + values.map(([label,value]) =>
+      '<div><dt>' + label + '</dt><dd>' + esc(value || 'Offen') + '</dd></div>').join('') + '</dl>' +
+      '<div class="row"><button onclick="editGame(' + key + ')">Bearbeiten</button>' +
+      '<button class="secondary" onclick="receipt(' + key + ')">Abrechnung erstellen</button>' + (!result ? reportLink(game) : '') + '</div>' +
+      RefProNavigation.panel(game) + RefProOfficial.details(game) + '<details class="rp17-secondary-actions"><summary>Fahrt und Ausgaben</summary>' +
+      RP17Reports.perGame(game) + '</details><details class="rp17-secondary-actions"><summary>Weitere Aktionen</summary><div class="row">' +
+      '<button class="secondary" onclick="result15(' + key + ')">Ergebnis bearbeiten</button>' +
+      '<button class="secondary" onclick="docs15(' + key + ')">Dokumente</button>' +
+      '<button class="secondary" onclick="calendar(' + key + ')">Kalender</button></div></details>');
+  }
+
   function archivedReceipts() {
     return '<section class="card"><h2>Archivierte Abrechnungen</h2>' + db.receipts.map(row =>
       '<div class="rp13-exp-row"><div><b>' + esc(row.number) + '</b><small>' + esc([row.g?.home, row.g?.away].filter(Boolean).join(' – ')) +
@@ -231,7 +270,8 @@ const RP17Features = (() => {
   };
 
   return {featuresPanel, changeSetting, setCalendarSummary, fetchCalendarForm, background,
-    manualDeb, feeLookup, gamesPanel, repairCalendarAddresses, officialCard, archivedReceipts, expenses, pickSeason, pickView, refreshResult,
+    manualDeb, feeLookup, gamesPanel, repairCalendarAddresses, officialCard, reportLink, resultLines, gameDetails,
+    archivedReceipts, expenses, pickSeason, pickView, refreshResult,
     syncOfficial: () => debSync(true)};
 })();
 
@@ -250,7 +290,11 @@ render = () => {
       '<div class="card"><h2>Weitere Exporte</h2><button class="secondary" onclick="csv()">Spiele als CSV exportieren</button></div>';
   }
 };
-const score17Base = score15;
-score15 = (game, view) => score17Base(game, view) + RP17Features.officialCard(game) + RP17Reports.perGame(game);
+document.addEventListener('click', event => {
+  const card = event.target.closest?.('[data-game-card]');
+  if (card && !event.target.closest('button,a,input,label,select,textarea,summary') && !getSelection()?.toString()) {
+    RP17Features.gameDetails(card.dataset.gameCard);
+  }
+});
 fetchCalendar = RP17Features.fetchCalendarForm;
 lookupMatch = RP17Features.feeLookup;
