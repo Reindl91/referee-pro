@@ -43,11 +43,12 @@ globalThis.RefProSchedule = (() => {
   }
 
   function index(feeds) {
-    const byKey = new Map(), byDate = new Map(), conflicts = new Map(), coverages = [];
+    const byKey = new Map(), byDate = new Map(), conflicts = new Map(), coveredKeys = new Set(), coverages = [];
     for (const feed of feeds) {
       if (!feed) continue;
       if (feed.coverage) coverages.push(feed.coverage);
       for (const row of feed.games) {
+        if (feed.coverage && row.date >= feed.coverage.from && row.date <= feed.coverage.to) coveredKeys.add(row.key);
         const existing = byKey.get(row.key);
         if (existing && [existing.date, existing.home, existing.away, existing.league].some((value, i) =>
           value !== [row.date, row.home, row.away, row.league][i])) {
@@ -64,7 +65,7 @@ globalThis.RefProSchedule = (() => {
       if (!byDate.has(row.date)) byDate.set(row.date, []);
       byDate.get(row.date).push(row);
     }
-    return {byKey, byDate, conflicts, coverages};
+    return {byKey, byDate, conflicts, coveredKeys, coverages};
   }
 
   function match(game, schedules, content) {
@@ -78,7 +79,7 @@ globalThis.RefProSchedule = (() => {
     const covered = schedules.coverages.some(window => game.date >= window.from && game.date <= window.to);
     const [top, next] = matches;
     if (!top) return {state:covered ? 'unmatched' : 'pending'};
-    if (!covered || next && top.rank - next.rank < 10) return {state:'review', choices:matches.map(choice => choice.row)};
+    if (!schedules.coveredKeys.has(top.row.key) || next && top.rank - next.rank < 10) return {state:'review', choices:matches.map(choice => choice.row)};
     return {state:'matched', row:top.row};
   }
 
@@ -99,11 +100,11 @@ globalThis.RefProSchedule = (() => {
     const next = {...game, officialId15:row.id, officialKey17:row.key, officialPending17:false};
     if (row.league) {
       next.officialLeague17 = row.league;
-      if (!game.league || game.calendarUid || /^unbekannt$/i.test(game.league)) next.league = row.league;
+      if (!game.competitionEdited17 && (!game.league || game.calendarUid || /^unbekannt$/i.test(game.league))) next.league = row.league;
     }
     next.deb16 = {source:row.report, scheduleSource:row.scheduleSource, org:row.org, age:row.age,
       division:row.division, phase:row.phase, number:row.number, home:row.home, away:row.away, venue:row.venue, city:row.city};
-    if (row.phase) next.competitionPhase17 = row.phase;
+    if (row.phase && !game.competitionEdited17) next.competitionPhase17 = row.phase;
     if (!next.number && row.number) next.number = row.number;
     for (const side of ['home', 'away']) {
       const supplied = row[side + 'Club'];
@@ -115,9 +116,8 @@ globalThis.RefProSchedule = (() => {
       const venue = RefProClubs.importVenue({...next, venue:row.venue, city:row.city}, content);
       for (const field of ['venue', 'city', 'address', 'address17', 'arenaId17']) if (venue[field]) next[field] = venue[field];
     }
-    if (fee && row.league && !RefProFees.protectedFee(game) && game.date >= fee.today) {
-      const proposed = fee.quote({...next, tariff:''});
-      if (proposed.fee != null) Object.assign(next, proposed);
+    if (fee && row.league && !(fee.locked ?? RefProFees.protectedFee)(game) && game.date >= fee.today) {
+      Object.assign(next, fee.quote({...next, tariff:''}));
     }
     if (!complete(game) && !game.resultManual15 && row.status !== 'Geplant' &&
         (row.status !== 'Beendet' || row.hs !== null && row.as !== null) &&

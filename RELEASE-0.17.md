@@ -38,6 +38,12 @@ Die [PLZ-Daten](data/postcodes17.json) stammen von [GeoNames](https://www.geonam
 
 Die regulären Sätze aus der DEB-Gebührenordnung und aus Anlage E der BEV-Durchführungsbestimmungen sind standardmäßig verfügbar. Der Betrag folgt aus der Liga, Wettbewerbsphase, Funktion und Besetzung. Die Pauschale enthält den Fahrtkostenanteil des Verbands. Persönliche Kilometerkosten fließen in die eigene Finanzstatistik und den Steuerbericht ein. Sonderfälle wie früher Spielbeginn oder der Ausfall eines Kollegen werden bei Bedarf manuell erfasst. Alte und bestätigte Honorare bleiben erhalten. Bei einer Änderung in der Administration muss der Satz mit Quelle, Fundstelle, Version und Gültigkeit erneut bestätigt werden. [Quellen und Abdeckung](QUELLEN-0.17.md)
 
+## Persönliche Standardeinsätze und Honorarvorschläge
+
+Unter **Profil → Meine Standardeinsätze** können Benutzer je Spielklasse eine in der Gebührenordnung hinterlegte Kombination aus System und Funktion speichern. Die Einstellungen gehören zum persönlichen Konto und synchronisieren sich geräteübergreifend. Ein Standard wird nur übernommen, wenn er zur konkreten Wettbewerbsphase passt. Eigene Gebührensätze haben bei passender Kombination Vorrang.
+
+Die Spieldetails zeigen einen aktualisierten Honorarvorschlag, sobald System, Funktion oder Wettbewerbsphase geändert werden. Bestätigte, abgerechnete und historische Honorare sind vor automatischer Neuberechnung geschützt. Ein ausdrücklich eingegebener Betrag wird als manuelle Abweichung gespeichert. [Spielplanabgleich und zentrale Dateiveröffentlichung](SPIELPLAN-0.17.md)
+
 ## EasyRef-Einteilungen
 
 **Alle übernehmen** speichert alle vorausgewählten neuen Einteilungen und konfliktfreien Änderungen auf einmal. Einzelne Spiele können abgewählt werden. Die Vorschau zählt neue, vorhandene und geänderte Einteilungen und zeigt offene Konflikte. Der automatische EasyRef-Abgleich übernimmt nach Aktivierung neue zukünftige Einteilungen. Persönliche Notizen, Kilometer und bestätigte Honorare bleiben erhalten. Bereits vorhandene eindeutige Spiele lassen sich verknüpfen, damit sie bei weiteren Abrufen als dieselbe Einteilung erkannt werden.

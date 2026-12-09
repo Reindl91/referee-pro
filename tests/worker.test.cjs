@@ -101,6 +101,13 @@ test('worker checks account roles, retires routing endpoints and reports upstrea
     assert.equal((await call('address', {text: 'Stichprobe'})).status, 404);
     assert.ok(accesses.slice(upstreamCount).every(url => url.hostname === 'supabase.example.invalid'));
     assert.equal((await call('deb/results?url=https%3A%2F%2Fexample.invalid%2Fliga%2Fherren')).status, 400);
+    const missingFeed = await call('deb/feed');
+    assert.equal((await missingFeed.json()).code, 'DEB_SCHEDULE_UNCONFIGURED');
+    env.DEB_ACCESS_ENABLED = 'false';
+    const disabledFeed = await call('deb/feed');
+    assert.equal((await disabledFeed.json()).code, 'DEB_ACCESS_DISABLED');
+    assert.equal(disabledFeed.headers.get('Retry-After'), '21600');
+    env.DEB_ACCESS_ENABLED = 'true';
     const failure = await call('deb/results?url=https%3A%2F%2Fdeb-online.live%2Fliga%2Fherren%2Fu17%2F%3FdivisionId%3D1234');
     assert.equal(failure.status, 502);
     assert.equal(failure.headers.get('Retry-After'), '300');

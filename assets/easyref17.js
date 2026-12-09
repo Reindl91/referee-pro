@@ -24,11 +24,11 @@ globalThis.RefProEasyRef = (() => {
     return [...store.values()];
   }
 
-  function compare(row, game) {
+  function compare(row, game, protect) {
     const patch = {}, changes = [], blocked = [];
     const baseline = game.calendar17Original;
     const finished = game.status === 'Absolviert' || game.result15?.status === 'Beendet';
-    const fixedFee = RefProFees.protectedFee(game);
+    const fixedFee = protect(game);
     function check(key, current, previous, incoming) {
       if (same(current, incoming) || same(previous, incoming) || !own(row, key) || !value(incoming) && key !== 'status') return;
       const field = displayFields[key];
@@ -66,7 +66,7 @@ globalThis.RefProEasyRef = (() => {
     return {patch, changes, blocked: blocked.filter(Boolean), baseline: newBaseline};
   }
 
-  function plan(rows, games, content, officialMatch = () => null) {
+  function plan(rows, games, content, officialMatch = () => null, protect = RefProFees.protectedFee) {
     const actions = [], pending = [...games];
     const gameIds = new Map();
     for (const game of games) {
@@ -87,7 +87,7 @@ globalThis.RefProEasyRef = (() => {
           actions.push({row, game, kind:'existing'});
           continue;
         }
-        const diff = compare(row, game);
+        const diff = compare(row, game, protect);
         actions.push({row, game, kind:diff.changes.length || diff.blocked.length || Object.keys(diff.patch).length ? 'changed' : 'existing', ...diff});
         continue;
       }
@@ -125,7 +125,7 @@ globalThis.RefProEasyRef = (() => {
     return action.kind === 'new' || action.kind === 'changed' && Object.keys(action.patch ?? {}).length > 0;
   }
 
-  function apply(actions, games, setupGame, content, newFee) {
+  function apply(actions, games, setupGame, content, newFee, protect = RefProFees.protectedFee) {
     const updated = new Map(games.map(game => [game.id, game]));
     const count = {added:0, changed:0, linked:0};
     for (const entry of actions) {
@@ -136,7 +136,7 @@ globalThis.RefProEasyRef = (() => {
       } else if (entry.kind === 'changed' && selected(entry)) {
         const old = updated.get(entry.game.id);
         const game = RefProClubs.associate({...old,...entry.patch}, content);
-        if (newFee && !RefProFees.protectedFee(old) && feeFields.some(key => key in entry.patch)) {
+        if (newFee && !protect(old) && feeFields.some(key => key in entry.patch)) {
           const proposed = newFee({...game,tariff:''});
           Object.assign(game, {tariff:proposed.tariff, fee:proposed.fee, feeSource:proposed.feeSource});
         }
@@ -187,7 +187,7 @@ globalThis.RefProEasyRef = (() => {
       return answers.get(game);
     };
     return plan(rows, db.games, central15, game => game.officialKey17 ||
-      (game.officialId15 ? 'deb-online.live:' + game.officialId15 : answer(game).row?.key)).map(action => {
+      (game.officialId15 ? 'deb-online.live:' + game.officialId15 : answer(game).row?.key), RefProAssignments.locked).map(action => {
       const official = answer(action.game?.officialId15 ? action.game : action.row);
       if (action.kind === 'new' && official.state === 'duplicate') return {...action, official, kind:'existing'};
       return {...action, official};
@@ -246,7 +246,7 @@ globalThis.RefProEasyRef = (() => {
       const game = setup({...row, officialPending17:true});
       const match = matches.get(row.uid);
       return match ? RefProOfficial.review(game, match) : game;
-    }, central15, autoFee);
+    }, central15, autoFee, RefProAssignments.locked);
     const conflicts = actions.filter(action => action.blocked?.length).map(action=>action.row.uid);
     db.games = next.games;
     db.calendar17Conflicts = [...new Set(conflicts)];

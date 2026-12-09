@@ -1,7 +1,7 @@
 const RP17Features = (() => {
   const msHour = 3_600_000;
   const settings = () => db.ui17 ??= {};
-  let calendarBusy = false, calendarSummary = '', debBusy = false, debMessage = '';
+  let calendarBusy = false, calendarSummary = '', debTask, debMessage = '';
   let nextCalendar = 0, nextDeb = 0;
   const quote = value => esc(JSON.stringify(value));
 
@@ -83,24 +83,33 @@ const RP17Features = (() => {
     finally { calendarBusy = false; }
   }
 
-  async function debSync(manual = false, specificId) {
-    if (debBusy || !RP17.active()) return debMessage;
+  async function debSync(manual = false, specificId, assignments = false) {
+    if (!RP17.active()) return debMessage;
+    if (debTask) {
+      if (!assignments) return debTask;
+      await debTask;
+      return debSync(manual, specificId, assignments);
+    }
     if (!manual && Date.now() < nextDeb) return debMessage;
     if (specificId && db.games.some(game => game.id === specificId && RefProSchedule.complete(game))) return 'Das Endergebnis ist bereits gespeichert.';
-    debBusy = true;
     nextDeb = Date.now() + 15 * 60_000;
-    try { debMessage = await RefProOfficial.sync(); }
-    catch { debMessage = 'Der Spielplanabgleich wird später erneut versucht.'; }
-    finally {
-      debBusy = false;
-      if (tab === 'Spiele' && !$('#modal').open) render();
-    }
-    return debMessage;
+    debTask = (async () => {
+      try {
+        if (assignments && navigator.onLine) await sync15();
+        debMessage = await RefProOfficial.sync(assignments);
+      } catch { debMessage = 'Der Spielplanabgleich wird später erneut versucht.'; }
+      finally {
+        debTask = null;
+        if (tab === 'Spiele' && !$('#modal').open) render();
+      }
+      return debMessage;
+    })();
+    return debTask;
   }
 
-  async function manualDeb(button) {
+  async function manualDeb(button, assignments = false) {
     button.disabled = true;
-    const text = await debSync(true);
+    const text = await debSync(true, null, assignments);
     button.disabled = false;
     const label = $('#rp17-deb-message');
     if (label) label.textContent = text || '';
@@ -126,8 +135,8 @@ const RP17Features = (() => {
   }
 
   function gamesPanel() {
-    return '<div class="card"><h2>Spielergebnisse</h2><p id="rp17-deb-message" class="muted" role="status">' + esc(debMessage) + '</p>' +
-      (RP17.active() ? '<button class="secondary" onclick="RP17Features.manualDeb(this)">Mit DEB LIVE abgleichen</button>' :
+    return '<div class="card"><h2>Spielplan und Ergebnisse</h2><p id="rp17-deb-message" class="muted" role="status">' + esc(debMessage) + '</p>' +
+      (RP17.active() ? '<button class="secondary" onclick="RP17Features.manualDeb(this)">Mit DEB LIVE abgleichen</button> <button class="secondary" onclick="RP17Features.manualDeb(this,true)">Liga und Honorar neu prüfen</button>' :
         '<p>Melde dich für den automatischen Ergebnisabgleich an.</p>') +
       (calendarSummary ? '<p role="status">EasyRef · ' + esc(calendarSummary) + '</p>' : '') +
       (db.calendar17Conflicts?.length ? '<p>' + db.calendar17Conflicts.length +
@@ -204,7 +213,7 @@ render = () => {
   render17Base();
   if (!RP17.nowActive || !$('#nav').children.length) return;
   RP17Reports.preferences();
-  if (tab === 'Profil') $('#main').insertAdjacentHTML('beforeend', RP17Trips.profilePanel() + RP17Features.featuresPanel());
+  if (tab === 'Profil') $('#main').insertAdjacentHTML('beforeend', RefProAssignments.profilePanel() + RP17Trips.profilePanel() + RP17Features.featuresPanel());
   if (tab === 'Spiele') $('#main').insertAdjacentHTML('beforeend', RP17Features.gamesPanel());
   if (tab === 'Statistik') $('#main h1')?.insertAdjacentHTML('afterend', RP17Reports.financePanel());
   if (tab === 'Finanzen') {

@@ -125,3 +125,34 @@ test('reconciles multiple EasyRef assignments and protects notes, mileage and co
   assert.equal(moved.address17, '');
   assert.equal(moved.km, 44);
 });
+
+test('derives only priced system/role combinations and resolves personal defaults and deviations by phase', () => {
+  const fees = content.fees;
+  const dnl = {...game, officialId15:'fixture-dnl', league:'DNL', officialLeague17:'DNL', system:'', role:'',
+    deb16:{org:'DEB', age:'U20', division:'Division 2', phase:'Hauptrunde'}};
+  const systems = RefProFees.classes(fees).find(item => item.key === 'DEB DNL Division 2').pairs;
+  assert.deepEqual(systems.filter(item => item.system === '2'), [{system:'2',role:'Schiedsrichter'}]);
+  assert.deepEqual([...new Set(systems.map(item => item.system))], ['2','3','4']);
+  assert.deepEqual(RefProFees.options({...game, competitionPhase17:'Playoffs'},fees).map(item => item.system), ['4','4']);
+  const preset = {'DEB DNL Division 2':{system:'3',role:'Linienrichter'}};
+  const first = RefProFees.proposal(dnl, fees, [], preset);
+  assert.equal(first.fee, 135);
+  assert.equal(first.tariff, 'DEB DNL Division 2');
+  assert.equal(first.feeConfirmed, false);
+  assert.equal(RefProFees.proposal(dnl, fees, [], {}).fee, null);
+  assert.equal(RefProFees.proposal({...dnl,role:'Hauptschiedsrichter',system:'3'}, fees, [], preset).fee, 240);
+  assert.equal(RefProFees.proposal({...dnl,role:'Hauptschiedsrichter',system:'4'}, fees, [], preset).fee, 160);
+  assert.equal(RefProFees.proposal({...dnl,role:'Linienrichter',system:'2'}, fees, [], preset).fee, null);
+  assert.equal(RefProFees.proposal({...dnl,role:'Schiedsrichter',system:'2'}, fees, [], preset).fee, 250);
+  assert.equal(RefProFees.proposal({...dnl, ...first}, fees, [], {'DEB DNL Division 2':{system:'2',role:'Schiedsrichter'}}).fee, 250);
+  assert.equal(RefProFees.proposal({...dnl, ...first}, fees, [], {}).fee, null);
+  const personal = [{label:'DEB DNL Division 2', season:'2026/27',system:3,role:'Linienrichter',amount:123.45}];
+  assert.equal(RefProFees.proposal(dnl, fees, personal, preset).fee, 123.45);
+  assert.equal(RefProFees.proposal({...game,officialId15:'fixture-no-phase'}, fees).fee, null);
+  assert.equal(RefProFees.proposal({...game,officialId15:'fixture-ol',competitionPhase17:'Hauptrunde',role:'Linienrichter'}, fees).fee, 230);
+  assert.equal(RefProFees.proposal({...game,officialId15:'fixture-ol',competitionPhase17:'Playoffs'}, fees).fee, 340);
+  assert.equal(RefProFees.protectedFee({...game, id:'archive'}, game.date, [{g:{id:'archive'}}]), true);
+  assert.equal(RefProFees.protectedFee({...game, feeManual17:true}), true);
+  assert.equal(RefProFees.protectedFee(game, '2027-01-09'), true);
+  assert.equal(RefProFees.protectedFee(game, '2027-01-07'), false);
+});

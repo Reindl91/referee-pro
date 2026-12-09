@@ -389,8 +389,13 @@
         add('Privater Speicher', number((db.value.bytes / 1024 / 1024).toFixed(2)) + ' MiB');
       } else add('Supabase', RefProAuth.checked(db.reason));
       if (worker.status === 'fulfilled') {
-        const {deb, quotas, browserRun} = worker.value;
+        const {deb, quotas, browserRun, schedule} = worker.value;
         add('DEB LIVE', deb ? 'Eingerichtet' : 'Nicht eingerichtet');
+        if (schedule) {
+          add('Automatischer Spielplanabruf', schedule.accessEnabled ? 'Aktiviert' : 'Deaktiviert · DEB_ACCESS_ENABLED=false');
+          add('Freigegebener Spielplanfeed', schedule.feedConfigured ? 'Adresse hinterlegt' : 'Keine gültige Adresse hinterlegt');
+          add('DEB-Worker mit Browser Run', schedule.browserWorkerConfigured ? 'Zugang hinterlegt · ' + schedule.legacyEndpoints.join(', ') : 'Zugang nicht vollständig hinterlegt');
+        }
         const names = {deb: 'DEB-Abrufe', calendar: 'Kalenderabrufe', logos: 'Logo-Abrufe'};
         for (const [key, quota] of Object.entries(quotas ?? {})) {
           if (!names[key] || !Number.isInteger(quota?.used) || !Number.isInteger(quota.limit)) continue;
@@ -454,18 +459,56 @@
     link.click();
     setTimeout(() => URL.revokeObjectURL(url), 1000);
   };
+  function readScheduleSheet(buffer, extension) {
+    return new Promise((resolve, reject) => {
+      const worker = new Worker(new URL('../assets/import-worker17.js', document.baseURI));
+      const finish = (callback, value) => { clearTimeout(timeout); worker.terminate(); callback(value); };
+      const timeout = setTimeout(() => finish(reject, Error('Der Tabellenleser hat das Zeitlimit erreicht.')), 20_000);
+      worker.onmessage = ({data}) => data.error ? finish(reject, Error(data.error)) : finish(resolve, data.sheets);
+      worker.onerror = event => { event.preventDefault(); finish(reject, Error('Der Tabellenleser konnte nicht gestartet werden.')); };
+      worker.postMessage({buffer, extension}, [buffer]);
+    });
+  }
+
+  $('schedule-template').onclick = () => {
+    const headers = 'Spiel-ID;Datum;Spielbeginn;Heimmannschaft;Gastmannschaft;Liga;Verband;Altersklasse;Division;Wettbewerbsphase;Eishalle;Spielort;Offizieller Spielbericht;Spielplanquelle';
+    const link = el('a');
+    const url = URL.createObjectURL(new Blob(['\ufeff' + headers + '\r\n'], {type:'text/csv;charset=utf-8'}));
+    link.href = url;
+    link.download = 'RefPro-Spielplanvorlage.csv';
+    link.click();
+    setTimeout(() => URL.revokeObjectURL(url), 1000);
+  };
+
   $('schedule-file').onchange = async event => {
     const input = event.target;
     const file = input.files[0];
     if (!content || !file) return;
     try {
-      if (file.size > 1_000_000) throw Error('Die Spielplandatei ist größer als 1 MB.');
+      const extension = file.name.split('.').at(-1).toLowerCase();
+      if (!['json','csv','xlsx','xls'].includes(extension) || file.size > 12_000_000) throw Error('Bitte wähle JSON, CSV, XLSX oder XLS mit höchstens 12 MB.');
       const rights = $('schedule-rights').value.trim();
-      const schedule17 = {...JSON.parse(await file.text()), rights};
+      if (!rights) throw Error('Bitte dokumentiere die Nutzungsberechtigung für diese Spielplandatei.');
+      const defaults = {league:$('schedule-league').value.trim(), scheduleSource:$('schedule-source').value.trim()};
+      const incoming = extension === 'json' ? JSON.parse(await file.text()) :
+        {games:RefProScheduleImport.readRows(await readScheduleSheet(await file.arrayBuffer(), extension), defaults)};
+      if (!Array.isArray(incoming?.games) || !incoming.games.length) throw Error('Die Datei enthält keine gültige Liste offizieller Spiele.');
+      const declared = $('schedule-complete').checked ? {complete:true, from:$('schedule-from').value, to:$('schedule-to').value} : null;
+      const coverage = declared ? RefProScheduleData.coverage(declared) : RefProScheduleData.coverage(incoming.coverage);
+      if (declared && !coverage) throw Error('Gib Anfang und Ende des vollständig abgedeckten Zeitraums an.');
+      const supplied = incoming.games.map(row => ({...defaults, ...row}));
+      if (supplied.some(row => { const game=RefProScheduleData.row(row); return !game?.league || !game.org; }))
+        throw Error('Prüfe Liga, Verband, offizielle Spiel-ID und Quelle der eingelesenen Spiele.');
+      const normalized = RefProScheduleData.feed({games:supplied, coverage});
+      if (!normalized || normalized.games.length !== supplied.length) throw Error('Der Spielplan enthält ungültige Zeilen.');
+      const merged = new Map((content.schedule17?.games ?? []).map(game => [game.key, game]));
+      for (const game of normalized.games) merged.set(game.key, game);
+      const schedule17 = {...normalized, coverage:normalized.coverage ?? RefProScheduleData.coverage(content.schedule17?.coverage),
+        games:[...merged.values()], rights};
       content = validate({...content, schedule17});
       changed = true;
       drawContent();
-      setMessage('Spielplan zum Entwurf hinzugefügt.');
+      setMessage(normalized.games.length + ' offizielle Spielzeilen geladen. Prüfe den Entwurf vor der Veröffentlichung.');
     } catch (error) { showError(error); }
     finally { input.value = ''; }
   };

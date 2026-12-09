@@ -4,7 +4,7 @@ const RP17 = (() => {
   const recoveryKey = 'refpro17-recovery';
   let uid = '', login = null, account = null, engine = null, unlocked = false;
   let message = 'Noch nicht abgeglichen', syncState = '', lastSaved = null, legacy = false;
-  let dirty = false, passkeys = false, authMode = 'login', authMessage = '', contentBusy = false;
+  let dirty = false, passkeys = false, authMode = 'login', authMessage = '', contentTask;
   let recovery = false, authLink = null, openedApp = false, loggingOut = false;
   const legacyRender = render;
   const legacySave = save;
@@ -638,27 +638,34 @@ const RP17 = (() => {
   }
 
   async function refreshContent(manual = false) {
-    if (contentBusy || !unlocked) return;
-    contentBusy = true;
-    try {
-      let central;
-      if (active()) {
-        try { central = (await RefProAuth.request('rp17_get_content'))?.value; }
-        catch (error) { if (manual) throw error; }
+    if (!unlocked) return;
+    if (contentTask) {
+      if (!manual) return contentTask;
+      await contentTask;
+      return refreshContent(true);
+    }
+    contentTask = (async () => {
+      try {
+        let central;
+        if (active()) {
+          try { central = (await RefProAuth.request('rp17_get_content'))?.value; }
+          catch (error) { if (manual) throw error; }
+        }
+        if (!central && (!central15 || !active() || manual)) {
+          const response = await fetch('./data/content.json', {cache: 'no-store'});
+          if (!response.ok) throw Error('Inhalte sind derzeit nicht erreichbar.');
+          central = await response.json();
+        }
+        if (central && (viewReady() || manual)) {
+          install(central);
+          localStorage.setItem('rp-content-sync15', new Date().toLocaleString('de-DE', {timeZone: 'Europe/Berlin'}));
+        }
+        if (manual) alert('Zentrale Inhalte aktualisiert.');
+      } catch (error) {
+        if (manual) alert(RefProAuth.checked(error));
       }
-      if (!central && (!central15 || !active() || manual)) {
-        const response = await fetch('./data/content.json', {cache: 'no-store'});
-        if (!response.ok) throw Error('Inhalte sind derzeit nicht erreichbar.');
-        central = await response.json();
-      }
-      if (central && (viewReady() || manual)) {
-        install(central);
-        localStorage.setItem('rp-content-sync15', new Date().toLocaleString('de-DE', {timeZone: 'Europe/Berlin'}));
-      }
-      if (manual) alert('Zentrale Inhalte aktualisiert.');
-    } catch (error) {
-      if (manual) alert(RefProAuth.checked(error));
-    } finally { contentBusy = false; }
+    })().finally(() => { contentTask = null; });
+    return contentTask;
   }
 
   async function boot() {

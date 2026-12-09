@@ -3,7 +3,7 @@ globalThis.RefProOfficial = (() => {
   const notice = 'Kein freigegebener aktueller Spielplan erreichbar. Die Zuordnung wird beim nächsten Abgleich erneut versucht.';
   let snapshot, cacheTask, fetchTask, nextRead = 0, message = '', serial = 0;
   let prepared, reviews = new Map();
-  const fee = () => ({today:today(), quote:autoFee});
+  const fee = () => ({today:today(), quote:autoFee, locked:RefProAssignments.locked});
   const review = (game, row) => RefProSchedule.apply(game, row, central15, fee());
   const isComplete = RefProSchedule.complete;
 
@@ -105,44 +105,20 @@ globalThis.RefProOfficial = (() => {
       (game.officialId15 ? '<p>' + esc([metadata.org, game.officialLeague17, metadata.age, metadata.division, metadata.phase,
         metadata.number ? 'Spielnummer ' + metadata.number : ''].filter(Boolean).join(' · ')) + '</p>' + links.map(([url, name]) =>
         '<a class="btn secondary" target="_blank" rel="noopener noreferrer" href="' + esc(url) + '">' + name + '</a>').join(' ') :
-        '<p>' + (choices?.length ? 'Wähle die passende Einteilung aus dem offiziellen Spielplan.' : 'Dieses Spiel wartet auf einen eindeutigen Spielplantreffer.') + '</p>') +
+        '<p>' + (choices?.length ? 'Wähle die passende Einteilung aus dem offiziellen Spielplan.' : 'Dieses Spiel wartet auf einen eindeutigen Spielplantreffer.') + '</p>' +
+        (!choices?.length && message ? '<p class="muted">' + esc(message) + '</p>' : '')) +
       (choices ?? []).map(row => '<button type="button" class="secondary" onclick="RefProOfficial.select(' +
-        esc(JSON.stringify(game.id)) + ',' + esc(JSON.stringify(row.key)) + ')">' + esc(label(row)) + '</button>').join('') + feeFields(game) + '</section>';
+        esc(JSON.stringify(game.id)) + ',' + esc(JSON.stringify(row.key)) + ')">' + esc(label(row)) + '</button>').join('') + '</section>';
   }
 
-  function feeFields(game) {
-    if (!game.officialLeague17 || game.date < today() || RefProFees.protectedFee(game)) return '';
-    const assignment = inferAssignment(game);
-    const missingRole = !assignment.role || assignment.role === 'Schiedsrichter' && Number(assignment.system) >= 3;
-    const missingSystem = !assignment.system;
-    if (!missingRole && !missingSystem) return '';
-    return '<form onsubmit="RefProOfficial.saveAssignment(event,' + esc(JSON.stringify(game.id)) + ')">' +
-      '<p>Für den regulären Honorarvorschlag fehlen Angaben zur Besetzung.</p>' +
-      (missingRole ? '<label>Funktion<select name="role" required><option value="">Bitte wählen</option><option>Hauptschiedsrichter</option><option>Linienrichter</option><option>Schiedsrichter</option></select></label>' : '') +
-      (missingSystem ? '<label>Schiedsrichtersystem<select name="system" required><option value="">Bitte wählen</option>' +
-        [1,2,3,4].map(number => '<option value="' + number + '">' + number + 'er-System</option>').join('') + '</select></label>' : '') +
-      '<button class="secondary">Reguläres Honorar vorschlagen</button></form>';
-  }
-
-  function saveAssignment(event, id) {
-    event.preventDefault();
-    const before = db.games;
-    const game = before.find(row => row.id === id);
-    if (!game || RefProFees.protectedFee(game) || game.date < today()) return;
-    const fields = new FormData(event.currentTarget);
-    const updated = {...game, role:fields.get('role') || game.role, system:fields.get('system') || game.system};
-    const proposed = autoFee({...updated, tariff:''});
-    db.games = before.map(row => row.id === id ? {...updated, ...(proposed.fee == null ? {} : proposed)} : row);
-    if (!save()) { db.games = before; return; }
-    if (proposed.fee == null) alert('Für diese Besetzung liegt kein eindeutiger bestätigter Satz vor. Prüfe Funktion und System oder trage das Honorar manuell ein.');
-    editGame(id);
-  }
-
-  async function sync() {
+  async function sync(reprice = false) {
     const before = db;
     const eligible = game => (game.officialId15 && (!isComplete(game) && game.date <= today() || !game.deb16?.org)) ||
       !game.officialId15 && game.date && game.home && game.away;
-    if (!before.games.some(eligible)) return 'Keine offenen Ergebnisse zum Abgleich.';
+    if (!before.games.some(eligible)) {
+      const repriced = reprice ? RefProAssignments.reprice() : 0;
+      return repriced ? repriced + ' Honorare aktualisiert.' : 'Keine offenen Ergebnisse zum Abgleich.';
+    }
     await load();
     if (before !== db) return '';
     let changed = 0, pending = 0, ambiguous = 0;
@@ -163,8 +139,9 @@ globalThis.RefProOfficial = (() => {
       db.games = updated;
       if (!save()) { db.games = originals; return 'Die neuen Spielinformationen konnten nicht gespeichert werden.'; }
     }
-    return changed + ' Spiele aktualisiert.' + (ambiguous ? ' ' + ambiguous + ' Zuordnungen zur Auswahl.' : '') +
+    const repriced = reprice ? RefProAssignments.reprice() : 0;
+    return changed + ' Spiele aktualisiert.' + (repriced ? ' ' + repriced + ' weitere Honorare neu berechnet.' : '') + (ambiguous ? ' ' + ambiguous + ' Zuordnungen zur Auswahl.' : '') +
       (pending ? ' ' + pending + ' Spielzuordnungen oder Ergebnisse warten auf Abgleich.' : '') + (pending && message ? ' ' + message : '');
   }
-  return {load, candidates, select, details, saveAssignment, sync, review, label};
+  return {load, candidates, select, details, sync, review, label};
 })();

@@ -119,6 +119,7 @@ globalThis.RefProData = (() => {
       const name = path.at(-1);
       const atomic = path[0] === 'files' && path.length === 2 ||
         ['personalRoutes17', 'historyImports17'].includes(path[1]) && path.length === 3 ||
+        path[1] === 'profile' && path[2] === 'assignmentDefaults17' && path.length === 4 ||
         ['result15', 'deb16', 'route17', 'profileRoute17'].includes(name);
       const isExistingRecord = path.length >= 3 && collections.includes(path[1]);
       if (!atomic && plain(here) && plain(there) && (plain(before) || before === undefined && !isExistingRecord)) {

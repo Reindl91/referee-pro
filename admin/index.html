@@ -51,7 +51,13 @@
           <legend>Freigegebener öffentlicher Spielplan</legend>
           <p id="schedule-summary"></p>
           <label>Nachweis der Nutzungsberechtigung für den Spielplan<input id="schedule-rights" maxlength="350"></label>
-          <label class="file-label">Spielplan als JSON zum Entwurf hinzufügen<input id="schedule-file" type="file" accept=".json,application/json"></label>
+          <label>Offizielle Spielplanquelle (HTTPS, für Zeilen ohne Quellenangabe)<input id="schedule-source" type="url" placeholder="https://deb-online.live/liga/…"></label>
+          <label>Liga (für Zeilen ohne Liga)<input id="schedule-league"></label>
+          <label><input id="schedule-complete" type="checkbox"> Die Datei deckt im angegebenen Zeitraum alle für RefPro vorgesehenen Wettbewerbe vollständig ab</label>
+          <label>Zeitraum ab<input id="schedule-from" type="date"></label>
+          <label>Zeitraum bis<input id="schedule-to" type="date"></label>
+          <label class="file-label">Spielplandatei zum Entwurf hinzufügen<input id="schedule-file" type="file" accept=".json,.csv,.xlsx,.xls"></label>
+          <button type="button" class="secondary" id="schedule-template">CSV-Vorlage herunterladen</button>
         </fieldset>
         <div id="rows"></div>
         <div class="toolbar actions">
@@ -79,7 +85,10 @@
   <script src="../assets/logo-data17.js"></script>
 <script src="../assets/deb-logo-sources17.js"></script>
 <script src="../assets/clubs17.js"></script>
+  <script src="../assets/address17.js"></script>
+  <script src="../assets/import-core17.js"></script>
   <script src="../assets/schedule-data17.js"></script>
+  <script src="../assets/schedule-import17.js"></script>
   <script src="../assets/admin17.js"></script>
 </body>
 </html>

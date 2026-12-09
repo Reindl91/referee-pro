@@ -72,3 +72,29 @@ test('drops unofficial rows and metadata and handles address encoding', () => {
   assert.equal(RefProSchedule.match({...local, calendarLocation:'', venue:'Musterstra?e Arena', city},
     makeIndex([official({venue:'Musterstraße Arena', city})]), content).state, 'matched');
 });
+
+test('converts an administrator spreadsheet to official rows and enriches a saved EasyRef game in place', () => {
+  require('../assets/import-core17.js');
+  require('../assets/schedule-import17.js');
+  const table = {name:'DEB', start:1, rows:[['Spiel-ID','Datum','Spielbeginn','Heim','Gast','Liga','Verband','Division','Wettbewerbsphase','Spielplanquelle'],
+    ['official-existing','08.01.2027','19:30','EC Bad Tölz','EV Füssen','DNL','DEB','Division 2','Hauptrunde','https://deb-online.live/liga/herren/u20-dnl/']]};
+  const games = RefProScheduleImport.readRows([table]);
+  const schedules = RefProSchedule.index([{games,coverage:{from:local.date,to:local.date,complete:true}}]);
+  const existing = {...local, id:'private-id', calendarUid:'easyref-existing', league:'Unbekannt', km:42, notes:'Privat'};
+  const match = RefProSchedule.match(existing, schedules, content);
+  assert.equal(match.row?.id, 'official-existing');
+  assert.equal(match.row.age, 'U20');
+  const proposal = game => RefProFees.proposal(game, content.fees, [], {'DEB DNL Division 2':{system:'3',role:'Linienrichter'}});
+  const updated = RefProSchedule.apply(existing, match.row, content, {today:'2026-12-09',quote:proposal});
+  assert.equal(updated.id, 'private-id');
+  assert.equal(updated.calendarUid, 'easyref-existing');
+  assert.equal(updated.officialLeague17, 'DNL');
+  assert.equal(updated.deb16.division, 'Division 2');
+  assert.equal(updated.fee, 135);
+  assert.equal(updated.km, 42);
+  assert.equal(updated.notes, 'Privat');
+  const confirmed = RefProSchedule.apply({...existing,fee:88,feeConfirmed:true}, match.row, content, {today:'2026-12-09',quote:proposal});
+  assert.equal(confirmed.fee, 88);
+  const historical = RefProSchedule.apply({...existing,fee:91}, match.row, content, {today:'2027-01-09',quote:proposal});
+  assert.equal(historical.fee, 91);
+});

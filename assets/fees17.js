@@ -24,7 +24,7 @@ globalThis.RefProFees = (() => {
     if (/\b(?:testspiele?|freundschaftsspiele?|sichtung)\b/.test(text) ||
         /\bpokal\b/.test(text) && !/bezirksliga/.test(text)) return null;
     const age = /\bu\s*(7|9|11|13|15|17|20|23)\b/.exec(text)?.[1];
-    const bev = /\b(?:bev|bayernliga|landesliga|bezirksliga)\b/.test(text);
+    const bev = !/^deb\b/.test(text) && /\b(?:bev|bayernliga|landesliga|bezirksliga)\b/.test(text);
     const female = /\b(?:frauen|damen)\b/.test(text);
     const phase = phases(text);
     if (/\bbezirksliga\b/.test(text) && /\bpokal\b/.test(text)) phase.push('pokal');
@@ -34,7 +34,7 @@ globalThis.RefProFees = (() => {
     let division = '';
     if (bev) {
       const level = /\b(bayernliga|landesliga|bezirksliga)\b/.exec(text)?.[1] ?? '';
-      if (age) return {competition: 'BEV U' + age, phase};
+      if (age) return {competition: 'BEV U' + age + (age === '20' && level === 'bayernliga' ? ' Bayernliga' : ''), phase};
       if (level) return {competition: 'BEV ' + level[0].toUpperCase() + level.slice(1) + (female ? ' Frauen' : ' Senioren'), phase};
     } else {
       if (/\boberliga\b/.test(text)) return {competition: 'DEB Oberliga', phase};
@@ -81,11 +81,23 @@ globalThis.RefProFees = (() => {
     return '';
   }
 
+  function competitionFields(game) {
+    const manual = game.competitionEdited17 === true;
+    return {
+      league: !manual && game.officialLeague17 || game.league || '',
+      org: (manual ? game.association ?? game.deb16?.org : game.deb16?.org ?? game.association) || '',
+      age: (manual ? game.competitionAge17 ?? game.deb16?.age : game.deb16?.age ?? game.competitionAge17) || '',
+      division: (manual ? game.competitionDivision17 ?? game.deb16?.division : game.deb16?.division ?? game.competitionDivision17) || '',
+      phase: (manual ? game.competitionPhase17 ?? game.deb16?.phase : game.competitionPhase17 || game.deb16?.phase) || ''
+    };
+  }
+
   function context(game) {
-    const title = [game.officialLeague17 || game.league, game.deb16?.org, game.deb16?.age, game.deb16?.division, game.competitionPhase17].filter(Boolean).join(' ');
+    const fields = competitionFields(game);
+    const title = Object.values(fields).filter(Boolean).join(' ');
     const description = game.calendarDescription17 ?? (!game.calendarUid ? game.notes : '');
     const fromLeague = classification(title);
-    if (game.competitionPhase17 && fromLeague) return fromLeague;
+    if (fields.phase || game.officialId15 || game.competitionEdited17 || game.calendarUid || game.officialPending17) return fromLeague;
     const fromText = classification([title, description].filter(Boolean).join(' '));
     if (fromLeague && fromText?.competition === fromLeague.competition && fromText.phase.length) return fromText;
     return fromLeague ?? fromText;
@@ -119,12 +131,13 @@ globalThis.RefProFees = (() => {
   }
 
   function selectOfficial(values, fees = []) {
-    const explicit = classification([values.officialLeague17 || values.league || values.tariff, values.competitionPhase17].filter(Boolean).join(' '));
-    const phase = values.competitionPhase17 ? explicit?.phase ?? phases(values.competitionPhase17) : [];
+    const fields = competitionFields(values);
+    const explicit = classification([fields.league || values.tariff, fields.org, fields.age, fields.division, fields.phase].filter(Boolean).join(' '));
+    const phase = fields.phase ? explicit?.phase ?? phases(fields.phase) : [];
     const manual = Boolean(values.tariff);
     const assignmentContext = manual ? classification(values.tariff) : context(values);
     let matches = fees.filter(row => row.verified === true && secureSource(row.source) &&
-      row.season === values.season && String(row.system) === String(values.system) && inPeriod(row, values.date));
+      row.season === values.season && inPeriod(row, values.date));
     if (manual) {
       matches = matches.filter(row => row.label === values.tariff || row.aliases?.some(alias => norm(alias) === norm(values.tariff)));
       const requested = phase.length ? phase : assignmentContext?.phase ?? [];
@@ -134,17 +147,53 @@ globalThis.RefProFees = (() => {
         const kind = classification(row.label);
         return kind?.competition === assignmentContext.competition && matchesPhase(assignmentContext.phase, phaseFor(row));
       }) : [];
-      const exact = matches.filter(row => row.label === values.officialLeague17 || row.label === values.league ||
-        row.aliases?.some(alias => norm(alias) === norm(values.officialLeague17 || values.league)));
-      if (exact.length) matches = exact;
     }
-    if (matches.length > 1) {
-      const requested = phase.length ? phase : assignmentContext?.phase ?? [];
+    const requested = phase.length ? phase : assignmentContext?.phase ?? [];
+    if (!manual && requested.some(item => item !== 'hauptrunde')) {
       const specific = matches.filter(row => phaseFor(row).length === requested.length &&
         requested.every(value => phaseFor(row).includes(value)));
       if (specific.length) matches = specific;
     }
+    if (!manual) {
+      const exact = matches.filter(row => row.label === fields.league || row.aliases?.some(alias => norm(alias) === norm(fields.league)));
+      if (exact.length) matches = exact;
+    }
+    matches = matches.filter(row => String(row.system) === systemFrom(values.system));
     return matches.length === 1 ? matches[0] : null;
+  }
+
+  function rolesFor(row) {
+    if (!row) return [];
+    if (Number(row.system) <= 2 && Number.isFinite(row.h) && row.l == null) return ['Schiedsrichter'];
+    return [Number.isFinite(row.h) ? 'Hauptschiedsrichter' : '', Number.isFinite(row.l) ? 'Linienrichter' : ''].filter(Boolean);
+  }
+
+  function needsPhase(game, fees) {
+    const detected = context(game);
+    if (!detected || detected.phase.length || !(game.officialId15 || game.competitionEdited17)) return false;
+    return fees.some(row => row.verified === true && row.season === game.season && inPeriod(row, game.date) &&
+      classification(row.label)?.competition === detected.competition && phaseFor(row).some(phase => !['alle','hauptrunde'].includes(phase)));
+  }
+
+  function options(game, fees) {
+    if (needsPhase(game, fees)) return [];
+    return ['1','2','3','4'].flatMap(system => rolesFor(selectOfficial({...game, tariff:'', system}, fees)).map(role => ({system, role})));
+  }
+
+  function classes(fees) {
+    const groups = new Map();
+    for (const row of fees) {
+      const key = classification(row.label)?.competition;
+      if (!key || row.verified !== true || !secureSource(row.source)) continue;
+      if (!groups.has(key)) groups.set(key, []);
+      for (const role of rolesFor(row)) {
+        const system = String(row.system);
+        const pairs = groups.get(key);
+        if (!pairs.some(item => item.system === system && item.role === role)) pairs.push({system, role});
+      }
+    }
+    return [...groups].map(([key, pairs]) => ({key, pairs:pairs.sort((a,b) => a.system.localeCompare(b.system) || a.role.localeCompare(b.role))}))
+      .sort((a,b) => a.key.localeCompare(b.key, 'de', {numeric:true}));
   }
 
   function quote(values, fees = [], personal = []) {
@@ -153,17 +202,42 @@ globalThis.RefProFees = (() => {
     if (!role) return null;
     const row = selectOfficial(values, fees);
     const label = values.tariff || row?.label;
+    const system = systemFrom(values.system);
+    const compatible = candidate => roleFrom(candidate) === role || Boolean(row && rolesFor(row)[0] === 'Schiedsrichter' &&
+      [roleFrom(candidate), role].every(item => ['Schiedsrichter','Hauptschiedsrichter'].includes(item)));
     const direct = label ? personal.filter(row => row.label === label && row.season === values.season &&
-      String(row.system) === String(values.system) && roleFrom(row.role) === role && Number.isFinite(row.amount) && row.amount >= 0) : [];
-    if (direct.length === 1) return {amount: direct[0].amount, personal: true};
+      systemFrom(row.system) === system && compatible(row.role) && Number.isFinite(row.amount) && row.amount >= 0) : [];
+    if (direct.length === 1) return {amount: direct[0].amount, personal: true, row};
     if (role === 'Schiedsrichter' && row?.l != null) return null;
     const amount = role === 'Linienrichter' ? row?.l : row?.h;
     return Number.isFinite(amount) && amount >= 0 ? {amount, row} : null;
   }
 
-  function protectedFee(game) {
-    return Boolean(game.feeConfirmed || game.feeLocked || game.feeReason || game.excelId || game.status === 'Absolviert' ||
-      game.result15?.status === 'Beendet' || game.fee != null && game.fee !== '' && !game.feeSource);
+  function proposal(game, fees = [], personal = [], defaults = {}) {
+    const assigned = assignment(game);
+    const key = context(game)?.competition;
+    const stored = key ? defaults?.[key] : null;
+    const previous = game.assignmentDefault17;
+    const choices = options(game, fees);
+    const preset = choices.find(item => stored && item.system === String(stored.system) && item.role === stored.role);
+    const systemFromPreset = (!assigned.system || previous?.system === assigned.system) && Boolean(preset);
+    const system = systemFromPreset ? preset.system : previous?.system === assigned.system ? '' : assigned.system;
+    const roleFromPreset = (!assigned.role || previous?.role === assigned.role) && preset?.system === system;
+    let role = roleFromPreset ? preset.role : previous?.role === assigned.role ? '' : assigned.role;
+    const legal = choices.filter(item => item.system === system).map(item => item.role);
+    if (legal.length === 1 && legal[0] === 'Schiedsrichter' && roleFrom(role) === 'Hauptschiedsrichter') role = 'Schiedsrichter';
+    const value = {...game, tariff:'', system, role};
+    const offered = legal.includes(roleFrom(role)) ? quote(value, fees, personal) : null;
+    return {system, role, tariff:offered?.row?.label || '', fee:offered?.amount ?? null,
+      assignmentDefault17:{...(systemFromPreset ? {system} : {}), ...(roleFromPreset ? {role} : {})},
+      feeSource:offered?.personal ? 'Persönlicher Gebührensatz' : offered?.row ? 'Verband · ' + offered.row.version : '',
+      feeConfirmed:false};
+  }
+
+  function protectedFee(game, today = '', receipts = []) {
+    return Boolean(game.feeConfirmed || game.feeLocked || game.feeManual17 || game.feeReason || game.excelId || game.status === 'Absolviert' ||
+      game.result15?.status === 'Beendet' || today && game.date && game.date < today ||
+      game.id && receipts.some(receipt => receipt.g?.id === game.id) || game.fee != null && game.fee !== '' && !game.feeSource);
   }
 
   function withDefaults(content) {
@@ -181,5 +255,6 @@ globalThis.RefProFees = (() => {
       leagues: [...new Set([...(content.leagues ?? []), ...bundle.rows.map(row => row.label)])]};
   }
 
-  return {assignment, classification, phases, selectOfficial, quote, protectedFee, withDefaults};
+  return {assignment, classification, competitionFields, context, phases, selectOfficial, options, needsPhase, classes, quote, proposal,
+    roleFrom, systemFrom, protectedFee, withDefaults};
 })();

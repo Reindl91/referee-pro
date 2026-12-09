@@ -247,6 +247,12 @@ test('mobile and desktop app migrate, synchronize, resolve conflicts and export 
     await waitSynced(page);
     assert.ok(!JSON.stringify(fixture.snapshots.get(ids.a)).includes('fiktiver-alter-schluessel'));
     assert.equal(fixture.snapshots.get(ids.a).snapshot.db.receipts[0].net, 111);
+    const defaults = page.locator('#rp17-assignment-defaults');
+    await defaults.getByLabel('Spielklasse').selectOption('DEB DNL Division 2');
+    await defaults.getByLabel('Standardsystem').selectOption('3');
+    await defaults.getByLabel('Standardfunktion').selectOption('Linienrichter');
+    await defaults.getByRole('button', {name:'Standardeinsatz speichern'}).click();
+    await visible(defaults.getByText('DEB DNL Division 2 · 3-Mann-System · Linienrichter', {exact:false}));
 
     await nav(page, 'Spiele');
     await page.getByRole('button', {name: 'Vergangene Spiele'}).click();
@@ -287,7 +293,18 @@ test('mobile and desktop app migrate, synchronize, resolve conflicts and export 
     await knownClubs.getByRole('button', {name: 'Bearbeiten'}).click();
     const appleDirections = page.getByRole('link', {name: 'Route mit Apple Karten'});
     await visible(appleDirections);
-    await visible(page.getByRole('button', {name:'Reguläres Honorar vorschlagen'}));
+    const pairing = page.locator('#rp17-game-form');
+    assert.equal(await pairing.getByLabel('Honorar €', {exact:true}).inputValue(), '135');
+    assert.equal(await pairing.getByLabel('Schiedsrichtersystem').inputValue(), '3');
+    assert.equal(await pairing.getByLabel('Funktion', {exact:true}).inputValue(), 'Linienrichter');
+    await pairing.getByLabel('Funktion', {exact:true}).selectOption('Hauptschiedsrichter');
+    assert.equal(await pairing.getByLabel('Honorar €', {exact:true}).inputValue(), '240');
+    await pairing.getByLabel('Schiedsrichtersystem').selectOption('4');
+    assert.equal(await pairing.getByLabel('Honorar €', {exact:true}).inputValue(), '160');
+    await pairing.getByLabel('Schiedsrichtersystem').selectOption('2');
+    assert.equal(await pairing.getByLabel('Funktion', {exact:true}).inputValue(), '');
+    await pairing.getByLabel('Funktion', {exact:true}).selectOption('Schiedsrichter');
+    assert.equal(await pairing.getByLabel('Honorar €', {exact:true}).inputValue(), '250');
     assert.ok(new URL(await appleDirections.getAttribute('href')).searchParams.get('daddr').includes('83646 Bad Tölz'));
     assert.equal(await appleDirections.getAttribute('class'), 'btn');
     await page.evaluate(() => closeModal());
@@ -376,6 +393,7 @@ test('mobile and desktop app migrate, synchronize, resolve conflicts and export 
     await visible(pc.page.locator('#nav button').first());
     await nav(pc.page, 'Profil');
     await waitSynced(pc.page);
+    await visible(pc.page.locator('#rp17-assignment-defaults').getByText('DEB DNL Division 2 · 3-Mann-System · Linienrichter', {exact:false}));
     await pc.page.waitForFunction(() => db.games.some(game => game.id === 'legacy-game') && db.expenses?.length === 1);
     await nav(pc.page, 'Finanzen');
     await pc.page.locator('#rp17-tax-year').selectOption('2026');
@@ -701,6 +719,14 @@ test('mobile and desktop app migrate, synchronize, resolve conflicts and export 
     await admin.page.getByLabel('Einzeln freigegebene Vereinslogos anzeigen').check();
     await admin.page.getByRole('button', {name: 'Veröffentlichen', exact: true}).click();
     await visible(admin.page.getByText('Inhalte veröffentlicht. Revision 2.'));
+    await admin.page.getByLabel('Bereich', {exact:true}).selectOption('results');
+    await admin.page.getByLabel('Nachweis der Nutzungsberechtigung für den Spielplan').fill('Fiktiver Nachweis für lokale Tests');
+    await admin.page.getByLabel('Spielplandatei zum Entwurf hinzufügen').setInputFiles({name:'spielplan.csv', mimeType:'text/csv',
+      buffer:Buffer.from('Spiel-ID;Datum;Spielbeginn;Heimmannschaft;Gastmannschaft;Liga;Verband;Wettbewerbsphase;Spielplanquelle\n' +
+        'central-liga;16.01.2027;19:45;Zentraltest Heim;Zentraltest Gast;DNL Division 2;DEB;Hauptrunde;https://deb-online.live/liga/herren/u20-dnl/\n')});
+    await visible(admin.page.getByText('1 offizielle Spielzeilen geladen.', {exact:false}));
+    await admin.page.getByRole('button', {name:'Veröffentlichen', exact:true}).click();
+    await visible(admin.page.getByText('Inhalte veröffentlicht. Revision 3.'));
     await pc.page.reload();
     await visible(pc.page.locator('#nav button').first());
     await nav(pc.page, 'Spiele');
@@ -708,6 +734,22 @@ test('mobile and desktop app migrate, synchronize, resolve conflicts and export 
     const vettedLogo = pc.page.locator('#glist .card').filter({hasText: 'Tölzer Löwen U20'}).locator('.rp17-club-badge img');
     await visible(vettedLogo);
     assert.equal(await vettedLogo.getAttribute('src'), originalImage);
+    await pc.page.evaluate(() => {
+      db.games.push({id:'vorhandener-import', calendarUid:'fixture-central-import', season:'2026/27', date:'2027-01-16', time:'19:45',
+        home:'Zentraltest Heim', away:'Zentraltest Gast', status:'Eingeteilt', league:'Unbekannt', km:24, notes:'Bestehender Testvermerk'});
+      save();
+      go('Spiele');
+    });
+    await pc.page.getByRole('button', {name:'Liga und Honorar neu prüfen'}).click();
+    const centralMatch = pc.page.locator('#glist .card').filter({hasText:'Zentraltest Heim'});
+    await centralMatch.getByRole('button', {name:'Bearbeiten'}).click();
+    const scheduleReview = pcTrip.locator('section').filter({has:pc.page.getByRole('heading', {name:'Offizielle Spielzuordnung'})});
+    const scheduleMatches = scheduleReview.getByRole('button', {name:/DNL Division 2.*Hauptrunde.*19:45/i});
+    assert.equal(await scheduleMatches.count(), 1, await scheduleReview.innerText());
+    await scheduleMatches.click();
+    await pc.page.waitForFunction(() => db.games.some(game => game.id === 'vorhandener-import' && game.officialId15 === 'central-liga' &&
+      game.fee === 135 && game.notes === 'Bestehender Testvermerk' && game.km === 24));
+    await pcTrip.getByRole('button', {name:'Abbrechen', exact:true}).click();
     await pc.page.locator('#glist .card').filter({hasText: 'Tölzer Löwen U20'}).getByRole('button', {name: 'Bearbeiten'}).click();
     assert.equal(await pcTrip.locator('.rp17-club-badge img').count(), 1);
     await pcTrip.getByRole('button', {name: 'Abbrechen', exact: true}).click();

@@ -48,13 +48,15 @@ globalThis.RefProScheduleData = (() => {
     const org = ['DEB', 'BEV'].includes(input.org) ? input.org : /\/liga\/lev\/bev\//.test(schedule) || /^BEV\b/i.test(league) ? 'BEV' :
       /^DEB\b|\b(?:Oberliga|DNL|DFEL)\b/i.test(league) || /\/liga\/(?:herren|damen)\//.test(schedule) ? 'DEB' : '';
     if (!gameId || !date || !home || !away || !report && !schedule) return null;
-    const age = text(input.age, 20);
+    const division = text(input.division, 80) || text(/\b(?:division|gruppe|pool)\s+(?:[1-9]\d?|[A-Z]|I{1,3})(?:\s+(?:Nord|Süd|Ost|West))?\b/i.exec(league)?.[0],80);
+    const age = text(input.age, 20) || /\bU\s?\d{1,2}\b/i.exec([league, division].join(' '))?.[0] ||
+      (/\bDNL\b/i.test(league) ? 'U20' : /\b(?:DFEL|Frauen|Damen)\b/i.test(league) ? 'Frauen' : /\b(?:Oberliga|Senioren)\b/i.test(league) ? 'Senioren' : '');
     const names = value => Array.isArray(value) ? value.slice(0, 8).map(alias => text(alias)).filter(Boolean) : [];
     const provider = new URL(report || schedule).hostname.replace(/^www\./, '');
     return {id:gameId, key:provider + ':' + gameId, date, time:time(input.time), home, away,
       homeAliases:names(input.homeAliases), awayAliases:names(input.awayAliases), homeClub:id(input.homeClub), awayClub:id(input.awayClub),
       league, org, age:/^(?:U\s?\d{1,2}|Senioren|Frauen)$/i.test(age) ? age.toUpperCase().replace(/\s/g, '') : '',
-      division:text(input.division, 80), phase:text(input.phase, 80), number:text(String(input.number ?? ''), 50),
+      division, phase:text(input.phase, 80), number:text(String(input.number ?? ''), 50),
       venue:text(input.venue), city:text(input.city, 80), report, scheduleSource:schedule, ...result(input)};
   }
   function coverage(input) {

@@ -279,9 +279,19 @@ async function debFetch(url, mode, target, env, user, context) {
 const scheduleCacheName = 'official-schedule-v1';
 const scheduleLifetime = 6 * 60 * 60_000;
 
+function scheduleConfiguration(env) {
+  return {
+    accessEnabled: env.DEB_ACCESS_ENABLED === 'true',
+    feedConfigured: Boolean(asHttps(env.DEB_FEED_URL)),
+    browserWorkerConfigured: Boolean(asHttps(env.DEB_UPSTREAM, legacyHost) && env.DEB_UPSTREAM_TOKEN),
+    legacyEndpoints: ['competitions','divisions','schedule','results']
+  };
+}
+
 async function sharedSchedule(request, env) {
-  requireValue(env.DEB_ACCESS_ENABLED === 'true' && asHttps(env.DEB_FEED_URL), 503,
-    'Für DEB und BEV ist noch kein freigegebener Spielplanfeed hinterlegt.', 21_600);
+  const config = scheduleConfiguration(env);
+  if (!config.accessEnabled) throw new ServiceError(503, 'Der automatische DEB-/BEV-Spielplanabruf ist deaktiviert. Zentral importierte Spielpläne sind weiterhin verfügbar.', 21_600, 'DEB_ACCESS_DISABLED');
+  if (!config.feedConfigured) throw new ServiceError(503, 'Für die automatische Spielklassenerkennung fehlt ein freigegebener DEB-/BEV-Spielplanfeed. Zentral importierte Spielpläne sind weiterhin verfügbar.', 21_600, 'DEB_SCHEDULE_UNCONFIGURED');
   requireValue(env.BUDGET, 503, 'Der gemeinsame Spielplanspeicher ist nicht verbunden.');
   const object = env.BUDGET.get(env.BUDGET.idFromName(scheduleCacheName));
   return object.fetch(new Request('https://budget.invalid/official-schedule', {
@@ -471,6 +481,7 @@ export default {
           deb: env.DEB_ACCESS_ENABLED === 'true' && Boolean(env.DEB_FEED_URL || env.DEB_UPSTREAM_TOKEN),
           browserRun: used.browserRun,
           feed: env.DEB_ACCESS_ENABLED === 'true' && !!env.DEB_FEED_URL,
+          schedule: scheduleConfiguration(env),
           quotas: Object.fromEntries(Object.keys(limits).map(name => [name, {used:name === 'logos' ? logos.used : used[name], limit:dailyLimit(env, name)}])),
           timezone: 'UTC'
         });
