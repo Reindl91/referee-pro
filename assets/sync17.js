@@ -11,7 +11,9 @@ globalThis.RefProSync = (() => {
     const blob = value instanceof Blob ? value : new Blob([JSON.stringify(value)], {type: 'application/json'});
     if (blob.size > sizeLimit) throw Error('Dateien dürfen höchstens 50 MB groß sein.');
     const type = knownTypes.test(blob.type) ? blob.type : 'application/octet-stream';
-    return {key, value, blob, descriptor: {hash: await hash(await blob.arrayBuffer()), type, size: blob.size,
+    // Storage checks the MIME type on the multipart file part.
+    const uploadBlob = blob.type === type ? blob : blob.slice(0, blob.size, type);
+    return {key, value, blob: uploadBlob, descriptor: {hash: await hash(await blob.arrayBuffer()), type, size: blob.size,
       format: value instanceof Blob ? 'blob' : 'json'}};
   }
 

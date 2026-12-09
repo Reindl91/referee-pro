@@ -1,19 +1,53 @@
+-- RefPro 0.17. Run the entire file in the Supabase SQL Editor.
+-- Set the bucket limit and MIME types in the Storage Dashboard first.
 begin;
+set local lock_timeout = '10s';
 
--- Keep the existing identity model and any records written by earlier clients.
 do $$
 begin
+  if to_regnamespace('rp17_private') is not null then
+    raise exception 'RefPro 0.17: Das Schema rp17_private existiert bereits. Bitte zuerst die Prüfabfrage ausführen.';
+  end if;
   if to_regclass('public.rp_users') is null or to_regclass('public.rp_records') is null
      or to_regclass('public.rp_content') is null then
-    raise exception 'RefPro 0.17 requires the existing rp_users, rp_records and rp_content tables.';
+    raise exception 'RefPro 0.17: Die bestehenden Tabellen rp_users, rp_records und rp_content fehlen.';
   end if;
-  if not exists (select 1 from storage.buckets where id = 'rp-documents' and not public) then
-    raise exception 'RefPro 0.17 requires the private rp-documents bucket.';
+  if exists (
+    select 1
+    from (values
+      ('public.rp_users'::regclass, 'id'), ('public.rp_users'::regclass, 'email'),
+      ('public.rp_users'::regclass, 'display_name'), ('public.rp_users'::regclass, 'created_at'),
+      ('public.rp_users'::regclass, 'role'), ('public.rp_users'::regclass, 'status'),
+      ('public.rp_records'::regclass, 'user_id')
+    ) as required(relation, column_name)
+    where not exists (
+      select 1 from pg_attribute a where a.attrelid = required.relation
+        and a.attname = required.column_name and a.attnum > 0 and not a.attisdropped
+    )
+  ) then
+    raise exception 'RefPro 0.17: Mindestens eine benötigte Spalte in rp_users oder rp_records fehlt.';
+  end if;
+  if exists (
+    select 1 from pg_class where oid in ('public.rp_users'::regclass, 'public.rp_records'::regclass, 'storage.objects'::regclass)
+    and not relrowsecurity
+  ) then
+    raise exception 'RefPro 0.17: RLS muss auf rp_users, rp_records und storage.objects bereits aktiv sein.';
+  end if;
+  if not exists (
+    select 1 from storage.buckets
+    where id = 'rp-documents' and not public and file_size_limit >= 52428800
+      and allowed_mime_types @> array[
+        'application/pdf', 'application/json', 'application/octet-stream',
+        'image/jpeg', 'image/png', 'image/gif', 'image/webp', 'image/heic', 'image/heif',
+        'image/avif', 'image/bmp', 'image/tiff'
+      ]::text[]
+  ) then
+    raise exception 'RefPro 0.17: rp-documents im Storage Dashboard auf privat, 50 MB und die MIME-Liste aus der Anleitung einstellen.';
   end if;
 end;
 $$;
 
-create schema if not exists rp17_private;
+create schema rp17_private;
 revoke all on schema rp17_private from public, anon, authenticated;
 grant usage on schema rp17_private to authenticated;
 
@@ -31,28 +65,50 @@ $$;
 revoke all on function rp17_private.active_user(), rp17_private.active_admin() from public, anon, authenticated;
 grant execute on function rp17_private.active_user(), rp17_private.active_admin() to authenticated;
 
--- Any legacy permissive policies are intersected with these rules.
-alter table public.rp_records enable row level security;
+-- Add restrictions without changing the existing RLS flags, policies or grants.
 create policy rp17_legacy_records_owner on public.rp_records as restrictive for all to authenticated
   using ((select rp17_private.active_user()) and user_id = (select auth.uid()))
   with check ((select rp17_private.active_user()) and user_id = (select auth.uid()));
-revoke all on public.rp_records from anon;
-alter table public.rp_users enable row level security;
+create policy rp17_legacy_records_anon on public.rp_records as restrictive for all to anon
+  using (false) with check (false);
 create policy rp17_users_self on public.rp_users as restrictive for select to authenticated
   using (id = (select auth.uid()));
-revoke all on public.rp_users from anon;
-revoke insert, update, delete, truncate on public.rp_users from public, anon, authenticated;
-revoke update (id, role, status), insert (id, role, status) on public.rp_users from public, anon, authenticated;
+create policy rp17_users_anon on public.rp_users as restrictive for all to anon
+  using (false) with check (false);
+create policy rp17_users_no_insert on public.rp_users as restrictive for insert to authenticated
+  with check (false);
+create policy rp17_users_no_update on public.rp_users as restrictive for update to authenticated
+  using (false) with check (false);
+create policy rp17_users_no_delete on public.rp_users as restrictive for delete to authenticated
+  using (false);
+
+-- TRUNCATE does not pass through RLS.
+create function rp17_private.guard_legacy_truncate()
+returns trigger language plpgsql set search_path = ''
+as $$
+begin
+  if auth.uid() is not null or current_setting('role', true) in ('anon', 'authenticated') then
+    raise exception 'RefPro: Zugriff verweigert.' using errcode = '42501';
+  end if;
+  return null;
+end;
+$$;
+revoke all on function rp17_private.guard_legacy_truncate() from public, anon, authenticated;
+create trigger rp17_guard_users_truncate before truncate on public.rp_users
+  for each statement execute function rp17_private.guard_legacy_truncate();
+create trigger rp17_guard_records_truncate before truncate on public.rp_records
+  for each statement execute function rp17_private.guard_legacy_truncate();
 
 create function rp17_private.guard_profile_changes()
 returns trigger language plpgsql security definer set search_path = ''
 as $$
 declare caller uuid := auth.uid();
 begin
-  if caller is not null and (new.id is distinct from old.id or new.role is distinct from old.role
+  if (caller is null and current_setting('role', true) in ('anon', 'authenticated'))
+    or (caller is not null and (new.id is distinct from old.id or new.role is distinct from old.role
     or (new.status is distinct from old.status and (
       old.id = caller or old.role::text <> 'referee' or not rp17_private.active_admin()
-    ))) then
+    )))) then
     raise exception 'RefPro: Zugriff verweigert.' using errcode = '42501';
   end if;
   return new;
@@ -68,11 +124,12 @@ returns trigger language plpgsql security definer set search_path = ''
 as $$
 declare caller uuid := auth.uid();
 begin
-  if caller is not null and (
-    not rp17_private.active_user()
-    or (tg_op <> 'INSERT' and old.user_id is distinct from caller)
-    or (tg_op <> 'DELETE' and new.user_id is distinct from caller)
-  ) then
+  if (caller is null and current_setting('role', true) in ('anon', 'authenticated'))
+    or (caller is not null and (
+      not rp17_private.active_user()
+      or (tg_op <> 'INSERT' and old.user_id is distinct from caller)
+      or (tg_op <> 'DELETE' and new.user_id is distinct from caller)
+    )) then
     raise exception 'RefPro: Zugriff verweigert.' using errcode = '42501';
   end if;
   if tg_op = 'DELETE' then return old; end if;
@@ -248,7 +305,7 @@ grant execute on function public.rp17_profile(), public.rp17_pull(), public.rp17
   public.rp17_get_content(), public.rp17_publish(bigint,jsonb), public.rp17_admin_users(uuid),
   public.rp17_admin_set_status(uuid,text), public.rp17_admin_status() to authenticated;
 
--- No signed links and no administration override. Objects remain immutable for safe retries.
+-- The app uses authenticated downloads. Objects remain immutable for safe retries.
 create policy rp17_doc_owner_guard on storage.objects as restrictive for all to authenticated
   using (bucket_id <> 'rp-documents' or
     ((select rp17_private.active_user()) and (storage.foldername(name))[1] = (select auth.uid())::text))
