@@ -117,7 +117,8 @@ globalThis.RefProSchedule = (() => {
       for (const field of ['venue', 'city', 'address', 'address17', 'arenaId17']) if (venue[field]) next[field] = venue[field];
     }
     if (fee && row.league && !(fee.locked ?? RefProFees.protectedFee)(game) && game.date >= fee.today) {
-      Object.assign(next, fee.quote({...next, tariff:''}));
+      const proposed = fee.quote({...next, tariff:''});
+      if (proposed.fee != null || game.feeSource) Object.assign(next, proposed);
     }
     if (!complete(game) && !game.resultManual15 && row.status !== 'Geplant' &&
         (row.status !== 'Beendet' || row.hs !== null && row.as !== null) &&

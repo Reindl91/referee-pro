@@ -62,6 +62,8 @@ test('holds official ID and personal data through result enrichment and only quo
   assert.ok(RefProSchedule.complete(result));
   assert.equal(RefProSchedule.complete({...result, result15:{...result.result15, finish:'', shootout:''}}), false);
   assert.equal(RefProSchedule.apply({...local, role:'Linienrichter'}, match.row, content, fee).fee, undefined);
+  const staleProposal = {...local, role:'Linienrichter', fee:240, feeSource:'Verband · Alte Zuordnung'};
+  assert.equal(RefProSchedule.apply(staleProposal, match.row, content, fee).fee, null);
 });
 
 test('drops unofficial rows and metadata and handles address encoding', () => {
