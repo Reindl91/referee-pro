@@ -110,7 +110,7 @@ test('worker checks account roles, retires routing endpoints and reports upstrea
     const health = await call('health');
     assert.equal(health.status, 200);
     const healthData = await health.json();
-    assert.deepEqual(Object.keys(healthData.quotas).sort(), ['calendar', 'deb']);
+    assert.deepEqual(Object.keys(healthData.quotas).sort(), ['calendar', 'deb', 'logos']);
     assert.equal(healthData.routing, undefined);
     assert.equal(healthData.routingMetrics, undefined);
     assert.equal(healthData.browserRun.usedSeconds, 0);
@@ -224,5 +224,75 @@ test('shares the authorized schedule snapshot across accounts and returns 304 wi
     env.DEB_ACCESS_ENABLED = 'false';
     assert.equal((await fetchSchedule('first')).status, 503);
     assert.equal(requests, 1);
+  } finally { global.fetch = original; }
+});
+
+test('shares licensed original logos, checks publication and never forwards user-provided asset URLs', async () => {
+  const {default:worker, Budget} = await import('../worker/index.mjs');
+  const original = global.fetch;
+  const image = require('node:fs').readFileSync(require('node:path').join(__dirname, '../icon.png'));
+  const club = 'bad-toelz';
+  const asset = RefProDebLogos[club].asset;
+  const env = {SUPABASE_URL:'https://supabase.example.invalid', SUPABASE_PUBLISHABLE_KEY:'fixture'};
+  env.BUDGET = budgetFixture(Budget, env);
+  let downloads = 0, central = null, account = 'active';
+  global.fetch = async (input, options) => {
+    const url = new URL(input);
+    if (url.pathname === '/rest/v1/rpc/rp17_profile') return Response.json({status:account, role:'referee', id:'00000000-0000-4000-8000-000000000001'});
+    if (url.pathname === '/rest/v1/rpc/rp17_get_content') return Response.json({value:central});
+    assert.equal(url.href, asset);
+    assert.equal(options.redirect, 'manual');
+    assert.equal(options.headers.Authorization, undefined);
+    downloads++;
+    return new Response(image, {headers:{'Content-Type':'image/png', ETag:'"source-png"'}});
+  };
+  const request = (clubs, token = 'token.'.repeat(12)) => worker.fetch(new Request('https://preview.example.invalid/api/refpro/logos', {
+    method:'POST', headers:{'Content-Type':'application/json', Authorization:'Bearer ' + token},
+    body:JSON.stringify({clubs, asset:'https://example.invalid/ignore'})
+  }), env, {});
+  try {
+    assert.equal((await request([club], 'missing')).status, 401);
+    assert.deepEqual((await (await request(['unmapped-team'])).json()).logos, []);
+    const results = await Promise.all([request([club]), request([club])]);
+    const [{logos:[first]}, {logos:[second]}] = await Promise.all(results.map(item => item.json()));
+    assert.equal(downloads, 1);
+    assert.equal(first.data, 'data:image/png;base64,' + image.toString('base64'));
+    assert.equal(second.data, first.data);
+    assert.ok(first.refresh < first.until);
+    central = {clubLogosEnabled:false};
+    assert.deepEqual((await (await request([club])).json()).logos, []);
+    account = 'blocked';
+    assert.equal((await request([club])).status, 403);
+    assert.equal(downloads, 1);
+  } finally { global.fetch = original; }
+});
+
+test('revalidates cached DEB LIVE artwork conditionally and preserves the original through a source pause', async () => {
+  const {cachedClubLogo} = await import('../worker/club-logos.mjs');
+  const original = global.fetch;
+  const asset = RefProDebLogos.fuessen.asset;
+  const image = require('node:fs').readFileSync(require('node:path').join(__dirname, '../icon.png'));
+  let saved, pause, responses = 0;
+  const state = {storage:{async get() { return saved; }, async put(_, value) { saved = value; }, async setAlarm() {}}};
+  const helpers = {response:(data, status=200) => Response.json(data, {status}), boundedBody:async body => new Uint8Array(await new Response(body).arrayBuffer()),
+    reserve:async () => {}, retryAfter:Number, pause:async value => { pause = value; }};
+  global.fetch = async (_, options) => {
+    responses++;
+    if (responses > 1) assert.equal(options.headers['If-None-Match'], '"source-png"');
+    if (responses === 3) return new Response(null, {status:429, headers:{'Retry-After':'7200'}});
+    if (responses === 2) return new Response(null, {status:304});
+    return new Response(image, {headers:{'Content-Type':'image/png', ETag:'"source-png"'}});
+  };
+  try {
+    const first = await (await cachedClubLogo(state, asset, helpers)).json();
+    saved.next = 0;
+    const fresh = await (await cachedClubLogo(state, asset, helpers)).json();
+    assert.equal(fresh.data, first.data);
+    saved.next = 0;
+    const delayed = await (await cachedClubLogo(state, asset, helpers)).json();
+    assert.equal(delayed.data, first.data);
+    assert.equal(pause, 7_200_000);
+    await cachedClubLogo(state, asset, helpers);
+    assert.equal(responses, 3);
   } finally { global.fetch = original; }
 });

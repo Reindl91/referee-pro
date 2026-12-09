@@ -183,7 +183,8 @@ globalThis.RP17Import = (() => {
           option('replace', 'Wert aus Tabelle verwenden · ' + showValue(conflict.incoming), conflict.choice === 'replace') + '</select></label>';
       }
     }
-    return '<article class="rp17-import-review">' + origin + '<h3>' + esc(name || 'Eintrag') + '</h3>' + body + '</article>';
+    const caption = row.game?.home || row.game?.away ? RefProClubs.title(row.game, central15, 'import') : esc(name || 'Eintrag');
+    return '<article class="rp17-import-review">' + origin + '<h3 class="rp17-club-title">' + caption + '</h3>' + body + '</article>';
   }
 
   function decision(key, options, chosen) {

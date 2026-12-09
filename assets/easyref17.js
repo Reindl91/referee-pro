@@ -175,7 +175,7 @@ globalThis.RefProEasyRef = (() => {
     const row = RefProOfficial.candidates(raw).choices?.find(item => item.key === select.value);
     const game = row ? RefProOfficial.review(raw, row) : raw;
     const card = select.closest('.rp17-easyref-row');
-    card.querySelector('[data-easyref-teams]').innerHTML = RP17ClubsFor(game);
+    card.querySelector('[data-easyref-teams]').innerHTML = RP17ClubsFor(game, 'import');
     card.querySelector('[data-easyref-official]').textContent = row ?
       [RefProOfficial.label(row), game.fee != null ? money(game.fee) : 'Besetzung für Honorar prüfen'].join(' · ') : '';
   }
@@ -213,7 +213,7 @@ globalThis.RefProEasyRef = (() => {
       const options = action.kind === 'new' && official.choices?.length ? '<label>Offizielles Spiel auswählen<select onchange="RefProEasyRef.showChoice(this)" name="official:' +
         esc(source.uid) + '"><option value="">Später zuordnen</option>' + official.choices.map(row => '<option value="' +
           esc(row.key) + '">' + esc(RefProOfficial.label(row)) + '</option>').join('') + '</select></label><small data-easyref-official aria-live="polite"></small>' : '';
-      return '<div class="rp17-easyref-row"><label>' + controls + '<span><strong data-easyref-teams>' + RP17ClubsFor(g) + '</strong><small>' +
+      return '<div class="rp17-easyref-row"><label>' + controls + '<span><strong data-easyref-teams>' + RP17ClubsFor(g, 'import') + '</strong><small>' +
         esc([date(g.date), g.time, summaries].filter(Boolean).join(' · ')) +
         '</small></span><span class="pill">' + category[action.kind] + '</span></label>' + options +
         (action.changes?.length ? '<small>Änderungen in EasyRef · ' + esc(review(action.changes)) + '</small>' : '') +

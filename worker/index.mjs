@@ -1,8 +1,10 @@
 import '../assets/schedule-data17.js';
+import {provisionLogos, cachedClubLogo} from './club-logos.mjs';
 import {browserDecision, browserLease, nextUtcDay, quotaError, readBrowserQuota} from './browser-quota.mjs';
 
 const limits = {
   deb: {config: 'DEB_DAILY_LIMIT', max: 30, perUser: 12},
+  logos: {config: 'DEB_LOGO_DAILY_LIMIT', max: 96, perUser: 96},
   calendar: {config: 'CALENDAR_DAILY_LIMIT', max: 250, perUser: 12}
 };
 const ttlSeconds = {competitions: 86400, divisions: 86400, schedule: 3600, results: 2700, feed: 3600};
@@ -127,7 +129,7 @@ function dailyLimit(env, name) {
 async function budget(env, mode, body = {}) {
   requireValue(env.BUDGET, 503, 'Die Begrenzung für externe Abrufe fehlt.');
   const day = new Date().toISOString().slice(0, 10);
-  const object = env.BUDGET.get(env.BUDGET.idFromName(day));
+  const object = env.BUDGET.get(env.BUDGET.idFromName(mode.startsWith('logo-') ? 'club-logo-network' : day));
   const result = await object.fetch('https://budget.invalid/' + mode, {method: 'POST', body: JSON.stringify(body)});
   requireValue(result.ok, 503, 'Das Abfragelimit kann derzeit nicht geprüft werden.');
   return result.json();
@@ -135,6 +137,12 @@ async function budget(env, mode, body = {}) {
 async function reserve(env, name, user) {
   const allowed = await budget(env, 'reserve', {name, uid: user.id, limit: dailyLimit(env, name)});
   if (!allowed.ok) throw new ServiceError(429, 'Das Tageslimit für diesen Dienst ist erreicht. Versuche es morgen erneut.', allowed.retryAfter);
+}
+
+async function reserveLogo(env) {
+  const allowed = await budget(env, 'logo-reserve', {limit:dailyLimit(env, 'logos')});
+  if (!allowed.ok) throw new ServiceError(429, 'Der gemeinsame Logoabruf wird später fortgesetzt.', allowed.retryAfter);
+  if (allowed.delay > 0) await new Promise(resolve => setTimeout(resolve, allowed.delay));
 }
 const retrySeconds = time => Math.max(1, Math.ceil((time - Date.now()) / 1000));
 function browserPause(decision) {
@@ -367,6 +375,40 @@ export class Budget {
     const action = new URL(request.url).pathname;
     if (action === '/official-schedule' && request.method === 'GET') return this.schedule(request);
     const body = await request.json();
+    if (action === '/club-logo' && request.method === 'POST') return cachedClubLogo(this, body.asset, {response, boundedBody, retryAfter,
+      reserve:() => reserveLogo(this.env), pause:delay => budget(this.env, 'logo-pause', {delay})});
+    if (action === '/logo-pause') {
+      if (!Number.isFinite(body.delay) || body.delay < 0 || body.delay > 86400_000) return response({}, 400);
+      await this.storage.transaction(async tx => {
+        const now = Date.now();
+        const previous = await tx.get('logo:pause') || 0;
+        await tx.put('logo:pause', Math.max(previous, now + body.delay));
+      });
+      return response({ok:true});
+    }
+    if (action === '/logo-reserve') {
+      const {limit} = body;
+      if (!Number.isInteger(limit) || limit < 0 || limit > limits.logos.max) return response({}, 400);
+      const permitted = await this.storage.transaction(async tx => {
+        const now = Date.now();
+        const day = new Date(now).toISOString().slice(0, 10);
+        const values = await tx.get(['logo:day', 'total:logos', 'logo:next', 'logo:pause']);
+        const pause = values.get('logo:pause') || 0;
+        if (pause > now) return {ok:false, retryAfter:retrySeconds(pause)};
+        const count = values.get('logo:day') === day ? values.get('total:logos') ?? 0 : 0;
+        if (count >= limit) return {ok:false, retryAfter:retrySeconds(nextUtcDay())};
+        const start = Math.max(now, values.get('logo:next') || 0);
+        if (start - now > 3500) return {ok:false, retryAfter:600};
+        await tx.put({'logo:day':day, 'total:logos':count + 1, 'logo:next':start + 400});
+        return {ok:true, delay:start - now};
+      });
+      return response(permitted);
+    }
+    if (action === '/logo-status') {
+      const state = await this.storage.get(['logo:day', 'total:logos']);
+      const today = new Date().toISOString().slice(0, 10);
+      return response({used:state.get('logo:day') === today ? state.get('total:logos') ?? 0 : 0});
+    }
     if (action === '/status') {
       const counts = await this.storage.get([...Object.keys(limits).map(name => 'total:' + name), 'browser']);
       const usage = await readBrowserQuota(this.env.BROWSER);
@@ -420,15 +462,16 @@ export default {
       const endpoint = url.pathname.replace(/^\/api\/refpro\//, '');
       const [service, mode] = endpoint.split('/');
       const user = await profile(request, env);
+      if (endpoint === 'logos' && request.method === 'POST') return await provisionLogos(request, env, {jsonBody, response, requireValue, boundedBody});
       if (endpoint === 'calendar' && request.method === 'POST') return await calendar(request, env, user);
       if (endpoint === 'health' && request.method === 'GET') {
         requireValue(user.role === 'admin', 403, 'Administratorzugriff erforderlich.');
-        const used = await budget(env, 'status');
+        const [used, logos] = await Promise.all([budget(env, 'status'), budget(env, 'logo-status')]);
         return response({
           deb: env.DEB_ACCESS_ENABLED === 'true' && Boolean(env.DEB_FEED_URL || env.DEB_UPSTREAM_TOKEN),
           browserRun: used.browserRun,
           feed: env.DEB_ACCESS_ENABLED === 'true' && !!env.DEB_FEED_URL,
-          quotas: Object.fromEntries(Object.keys(limits).map(name => [name, {used: used[name], limit: dailyLimit(env, name)}])),
+          quotas: Object.fromEntries(Object.keys(limits).map(name => [name, {used:name === 'logos' ? logos.used : used[name], limit:dailyLimit(env, name)}])),
           timezone: 'UTC'
         });
       }

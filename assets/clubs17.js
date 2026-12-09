@@ -119,12 +119,18 @@ globalThis.RefProClubs = (() => {
     return RefProAddress.importedVenue(fields, venues, entry);
   }
 
+  const maxLogoBytes = 500_000;
+  const debLogoViews = new Set(['home', 'games', 'game-details', 'import', 'statistics']);
+
   function safeLogo(value) {
-    if (typeof value !== 'string' || value.length > 33_000) return '';
+    if (typeof value !== 'string' || value.length > Math.ceil(maxLogoBytes / 3) * 4 + 30) return '';
     const match = /^data:image\/(png|jpeg|webp);base64,([A-Za-z0-9+/]+={0,2})$/.exec(value);
     if (!match) return '';
+    const encoded = match[2];
+    const bytes = encoded.length * 3 / 4 - (encoded.endsWith('==') ? 2 : encoded.endsWith('=') ? 1 : 0);
+    if (encoded.length % 4 || bytes > maxLogoBytes) return '';
     try {
-      const head = atob(match[2].slice(0, 24));
+      const head = atob(encoded.slice(0, 24));
       if (match[1] === 'png' && head.startsWith('\x89PNG\r\n\x1a\n') ||
           match[1] === 'jpeg' && head.startsWith('\xff\xd8\xff') ||
           match[1] === 'webp' && head.startsWith('RIFF') && head.slice(8, 12) === 'WEBP') return value;
@@ -148,9 +154,11 @@ globalThis.RefProClubs = (() => {
         row.officialTeams !== undefined && (!Array.isArray(row.officialTeams) || row.officialTeams.length > 150 ||
           row.officialTeams.some(team => !team || ![team.name, team.league, team.source].every(value => isText(value) && value.trim()) ||
             team.alias != null && !isText(team.alias))) ||
-        ['city', 'arena', 'address', 'rights', 'source', 'logoSource'].some(key => row[key] != null && !isText(row[key])) ||
+        ['city', 'arena', 'address', 'rights', 'source', 'logoSource', 'logoAsset'].some(key => row[key] != null && !isText(row[key])) ||
+        row.logoGrant != null && !['', 'deb-platform'].includes(row.logoGrant) ||
+        row.logoOriginal != null && typeof row.logoOriginal !== 'boolean' || row.logoDisabled != null && typeof row.logoDisabled !== 'boolean' ||
         row.logo && !safeLogo(row.logo) || row.logoApproved != null && typeof row.logoApproved !== 'boolean' ||
-        row.logoApproved && (!row.logo || !clean(row.rights))) return false;
+        row.logoApproved && (!row.logo && !row.logoAsset || !clean(row.rights))) return false;
       ids.add(row.id);
       return true;
     });
@@ -163,9 +171,19 @@ globalThis.RefProClubs = (() => {
     } catch { return false; }
   }
 
-  function permittedLogo(club, content) {
-    return content?.clubLogosEnabled === true && club?.logoApproved === true && clean(club.rights) && logoSource(club.logoSource) ?
-      safeLogo(club.logo) : '';
+  function validLogoApproval(club) {
+    if (!clean(club?.rights) || !logoSource(club.logoSource)) return false;
+    if (club.logoAsset) return club.logoGrant === 'deb-platform' && RefProLogoData.source(club.logoSource) && !!RefProLogoData.asset(club.logoAsset);
+    if (!safeLogo(club.logo)) return false;
+    if (club.logoGrant !== 'deb-platform') return true;
+    const host = new URL(club.logoSource).hostname.replace(/^www\./, '');
+    return club.logoOriginal === true && ['deb-online.de', 'deb-online.live'].includes(host);
+  }
+
+  function permittedLogo(club, content, view) {
+    if (content?.clubLogosEnabled === false || club?.logoDisabled === true || club?.logoAsset || club?.logoApproved !== true || !validLogoApproval(club)) return '';
+    if (club.logoGrant !== 'deb-platform' && content?.clubLogosEnabled !== true) return '';
+    return club.logoGrant !== 'deb-platform' || debLogoViews.has(view) ? club.logo : '';
   }
 
   function gameClub(game, side, content) {
@@ -173,25 +191,27 @@ globalThis.RefProClubs = (() => {
     return stored && index(content).ids.get(stored) || resolve(game[side], game.officialLeague17 || game.league, content);
   }
 
-  function badge(club, content) {
-    const image = permittedLogo(club, content);
+  function badge(club, content, view) {
+    const image = permittedLogo(club, content, view);
+    const asset = !image && debLogoViews.has(view) ? globalThis.RefProLogoData?.approvedAsset(club?.id, content) : '';
     const placeholder = '<span class="rp17-club-placeholder" aria-hidden="true">◆</span>';
-    return '<span class="rp17-club-badge" aria-hidden="true">' + placeholder +
+    const remote = asset ? ' data-logo-club="' + esc(club.id) + '" data-logo-asset="' + esc(asset) + '"' : '';
+    return '<span class="rp17-club-badge" aria-hidden="true"' + remote + '>' + placeholder +
       (image ? '<img width="34" height="34" alt="" loading="lazy" decoding="async" src="' + esc(image) +
         '" onerror="this.remove()">' : '') + '</span>';
   }
 
-  function title(game, content) {
-    const team = (side, name) => '<span class="rp17-club-team">' + badge(gameClub(game, side, content), content) +
+  function title(game, content, view) {
+    const team = (side, name) => '<span class="rp17-club-team">' + badge(gameClub(game, side, content), content, view) +
       '<span>' + esc(name) + '</span></span>';
     return team('home', game.home || game.away && 'Heimteam' || 'Spiel') + (game.away ?
       '<span class="rp17-club-vs" aria-hidden="true">–</span>' + team('away', game.away) : '');
   }
 
-  function scoreboard(game, content) {
+  function scoreboard(game, content, view) {
     const result = game.result15;
     if (!result || !Number.isInteger(result.hs) || !Number.isInteger(result.as)) return '';
-    const team = side => '<span class="rp17-score-team">' + badge(gameClub(game, side, content), content) +
+    const team = side => '<span class="rp17-score-team">' + badge(gameClub(game, side, content), content, view) +
       '<span>' + esc(game[side] || (side === 'home' ? 'Heimteam' : 'Gastteam')) + '</span></span>';
     return '<div class="rp17-match-result">' + team('home') + '<div class="metric" aria-label="Ergebnis">' +
       result.hs + ' : ' + result.as + '</div>' + team('away') + '</div>';
@@ -214,9 +234,9 @@ globalThis.RefProClubs = (() => {
     }
     return '<section class="card"><h2>Vereinsstatistik</h2>' + (records.size ?
       '<ul class="rp17-club-stat">' + [...records.values()].sort((a, b) => b.count - a.count || a.name.localeCompare(b.name, 'de'))
-        .map(row => '<li>' + badge(row.club, content) + '<span>' + esc(row.name) + '</span><strong>' +
+        .map(row => '<li>' + badge(row.club, content, 'statistics') + '<span>' + esc(row.name) + '</span><strong>' +
           row.count + '</strong></li>').join('') + '</ul>' : '<p class="muted">In dieser Auswahl sind keine Mannschaften erfasst.</p>') + '</section>';
   }
 
-  return {list, norm, resolve, associate, importVenue, safeLogo, logoSource, validate, permittedLogo, badge, title, scoreboard, statistics, withDefaults};
+  return {list, norm, resolve, associate, importVenue, maxLogoBytes, safeLogo, validLogoApproval, validate, permittedLogo, title, scoreboard, statistics, withDefaults};
 })();

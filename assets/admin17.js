@@ -13,6 +13,7 @@
     source: 'Offizielle Quelle', sourceNote: 'Dokumentabschnitt und Seite', phase: 'Wettbewerbsphase', verified: 'Satz anhand der angegebenen offiziellen Quelle geprüft', city: 'Ort',
     address: 'Vollständige Adresse', name: 'Name', aliases: 'Alternative Namen', text: 'Nachricht', id: 'Spiel-ID', clubId: 'Stabile Vereinskennung', leagues: 'Spielklassen (mit Komma trennen)', arena: 'Eishalle',
     rights: 'Nachweis der Nutzungsberechtigung', logoApproved: 'Nutzung dieses Logos ist geklärt', logoSource: 'Offizielle Logoquelle',
+    logoGrant: 'Geltungsbereich der Logofreigabe', logoAsset: 'Direkter DEB-LIVE-Bildlink', logoDisabled: 'Logo für diesen Verein ausblenden',
     excludedAliases: 'Beim Abgleich ignorierte Mannschaftsnamen (mit Komma trennen)', arenaIds: 'Hallenkennungen (mit Komma trennen)',
     venueId: 'Stabile Hallenkennung', venueSource: 'Offizieller Beleg für die Spielstätte', addressVerified: 'Hallenadresse mit offizieller Quelle geprüft',
     date: 'Spieldatum', time: 'Uhrzeit', league: 'Spielklasse', home: 'Heimteam', away: 'Gastteam',
@@ -21,7 +22,7 @@
   const fields = {
     fees: ['label', 'season', 'phase', 'system', 'h', 'l', 'from', 'to', 'version', 'source', 'sourceNote', 'verified'],
     rules: ['title', 'org', 'season', 'category', 'language', 'version', 'published', 'from', 'to', 'url'],
-    clubs: ['clubId', 'name', 'aliases', 'excludedAliases', 'leagues', 'city', 'arenaIds', 'arena', 'address', 'source', 'logoSource', 'rights', 'logoApproved'],
+    clubs: ['clubId', 'name', 'aliases', 'excludedAliases', 'leagues', 'city', 'arenaIds', 'arena', 'address', 'source', 'logoSource', 'logoAsset', 'logoGrant', 'rights', 'logoApproved', 'logoDisabled'],
     venues: ['venueId', 'city', 'address', 'name', 'aliases', 'venueSource', 'source', 'addressVerified'],
     messages: ['title', 'text'],
     leagues: ['name'],
@@ -30,7 +31,8 @@
   const types = {
     system: 'number', h: 'number', l: 'number', hs: 'number', as: 'number',
     published: 'date', from: 'date', to: 'date', date: 'date', time: 'time',
-    url: 'url', source: 'url', venueSource: 'url', logoSource: 'url', verified: 'checkbox', logoApproved: 'checkbox', text: 'textarea'
+    url: 'url', source: 'url', venueSource: 'url', logoSource: 'url', logoAsset: 'url', logoGrant: 'select',
+    verified: 'checkbox', logoApproved: 'checkbox', logoDisabled: 'checkbox', text: 'textarea'
   };
   const call = RefProAuth.request;
   let section = 'users', ready = false, users = [], hasMore = false, listBusy = false, changed = false;
@@ -159,8 +161,8 @@
       return true;
     }, 'Ort, öffentliche Adresse und eindeutige Hallenkennung prüfen. Eine bestätigte Adresse benötigt eine HTTPS-Quelle.');
     each('clubs', 'Vereine', row => (row.arenaIds ?? []).every(id => arenaIds.has(id)) &&
-      (row.logoApproved !== true || RefProClubs.logoSource(row.logoSource)),
-    'Verknüpfte Hallenkennungen und für die Logofreigabe eine offizielle HTTPS-Logoquelle prüfen.');
+      (row.logoApproved !== true || RefProClubs.validLogoApproval(row)),
+    'Verknüpfte Hallenkennungen und die Logofreigabe prüfen. Die DEB-Freigabe benötigt die offizielle DEB-Quelle und das Originalbild oder einen gültigen DEB-LIVE-Bildlink.');
     each('messages', 'Mitteilungen', row => text(row.title) && text(row.text), 'Titel und Nachricht ergänzen.');
     each('leagues', 'Spielklassen', text, 'Namen ergänzen.');
     each('results', 'Ergebnisse', row => row.date && validDate(row.date) && baseUrl(row.source) && [row.league, row.home, row.away].every(text) &&
@@ -168,7 +170,7 @@
       (row.status !== 'Beendet' || [row.hs, row.as].every(value => Number.isInteger(value) && value >= 0)),
     'Datum, Wettbewerb, Teams, Quelle und Status mit gültigem Endstand ergänzen.');
     value.clubs ??= structuredClone(RefProClubSeed);
-    if (new Blob([JSON.stringify(value)]).size > 1_000_000) throw Error('Die Inhaltsdatei ist zu groß. Verkleinere Vereinslogos oder andere Einträge.');
+    if (new Blob([JSON.stringify(value)]).size > 1_000_000) throw Error('Die Inhaltsdatei überschreitet 1 MB. Entferne Einträge oder verwende die kleinere Originaldatei des Herausgebers.');
     return value;
   }
 
@@ -187,8 +189,16 @@
       const key = ['clubId', 'venueId'].includes(labelKey) ? 'id' : labelKey === 'addressVerified' ? 'verified' : labelKey;
       const type = types[key] || 'text';
       const label = el('label', labels[labelKey], key === 'text' || ['source', 'url', 'address'].includes(key) ? 'wide' : '');
-      const input = el(type === 'textarea' ? 'textarea' : 'input');
+      const input = el(['textarea', 'select'].includes(type) ? type : 'input');
+      if (key === 'logoGrant') {
+        const individual = el('option', 'Individuelle Freigabe für die App');
+        individual.value = '';
+        const deb = el('option', 'DEB-Online · Anzeige innerhalb von RefPro');
+        deb.value = 'deb-platform';
+        input.append(individual, deb);
+      }
       if (input.tagName === 'INPUT') input.type = type;
+      input.name = key;
       if (type === 'number') { input.min = '0'; input.step = ['h', 'l'].includes(key) ? '0.01' : '1'; }
       const value = kind === 'leagues' ? item : item[key];
       if (type === 'checkbox') input.checked = value === true;
@@ -199,9 +209,9 @@
         if (kind === 'leagues') content.leagues[index] = entered;
         else {
           item[key] = entered;
-          if (kind === 'clubs' && ['rights', 'logoSource'].includes(key)) {
+          if (kind === 'clubs' && ['rights', 'logoSource', 'logoAsset', 'logoGrant'].includes(key)) {
             item.logoApproved = false;
-            group.querySelector('input[type=checkbox]').checked = false;
+            group.querySelector('[name=logoApproved]').checked = false;
           }
           if (kind === 'fees' && ['label', 'season', 'phase', 'system', 'h', 'l', 'from', 'to', 'source', 'version', 'sourceNote'].includes(key)) {
             item.verified = false;
@@ -248,43 +258,58 @@
 
   function logoInput(item, group) {
     const wrap = el('div', undefined, 'wide');
-    const label = el('label', 'Logo hochladen (PNG, JPEG oder WebP)');
+    const label = el('label', 'Original-Logo hochladen (PNG, JPEG oder WebP)');
     const file = el('input');
     file.type = 'file';
     file.accept = 'image/png,image/jpeg,image/webp';
-    const note = el('small', item.logo ? 'Logo hinterlegt.' : 'Kein Logo hinterlegt.');
+    const note = el('small', item.logoOriginal ? 'Originaldatei hinterlegt.' : item.logo ? 'Logo hinterlegt.' : 'Kein Logo hinterlegt.');
     function clearApproval() {
       item.logoApproved = false;
-      group.querySelector('input[type=checkbox]').checked = false;
+      group.querySelector('[name=logoApproved]').checked = false;
       changed = true;
     }
     file.onchange = async () => {
       const selected = file.files[0];
       if (!selected) return;
       try {
-        if (selected.size > 2_000_000 || !['image/png', 'image/jpeg', 'image/webp'].includes(selected.type)) {
-          throw Error('Bitte wähle ein Rasterbild mit höchstens 2 MB.');
+        if (selected.size > RefProClubs.maxLogoBytes || !['image/png', 'image/jpeg', 'image/webp'].includes(selected.type)) {
+          throw Error('Bitte wähle eine Originaldatei im Format PNG, JPEG oder WebP mit höchstens 500 KB.');
         }
-        const image = await createImageBitmap(selected);
-        const canvas = document.createElement('canvas');
-        const scale = Math.min(120 / image.width, 120 / image.height, 1);
-        canvas.width = Math.max(1, Math.round(image.width * scale));
-        canvas.height = Math.max(1, Math.round(image.height * scale));
-        canvas.getContext('2d').drawImage(image, 0, 0, canvas.width, canvas.height);
-        image.close();
-        const value = canvas.toDataURL('image/webp', 0.8);
-        if (!RefProClubs.safeLogo(value)) throw Error('Das Logo konnte nicht in ein kleines Rasterbild umgewandelt werden.');
+        const value = await new Promise((resolve, reject) => {
+          const reader = new FileReader();
+          reader.onload = () => resolve(reader.result);
+          reader.onerror = () => reject(Error('Die Originaldatei konnte nicht gelesen werden.'));
+          reader.readAsDataURL(selected);
+        });
+        if (!RefProClubs.safeLogo(value)) throw Error('Die Datei entspricht keinem unterstützten Bildformat.');
+        const image = new Image();
+        image.src = value;
+        try { await image.decode(); }
+        catch { throw Error('Die Originaldatei konnte nicht als Bild geöffnet werden.'); }
         item.logo = value;
+        item.logoOriginal = true;
+        if (item.logoAsset) {
+          delete item.logoAsset;
+          group.querySelector('[name=logoAsset]').value = '';
+        }
         clearApproval();
-        note.textContent = 'Logo hinterlegt. Bitte Nutzungsrecht dokumentieren und bestätigen.';
+        note.textContent = 'Originaldatei unverändert hinterlegt. Bitte Nutzungsrecht dokumentieren und bestätigen.';
       } catch (error) { showError(error); }
       finally { file.value = ''; }
     };
     const remove = el('button', 'Logo entfernen', 'secondary');
     remove.type = 'button';
-    remove.onclick = () => { delete item.logo; clearApproval(); note.textContent = 'Kein Logo hinterlegt.'; };
+    remove.onclick = () => { delete item.logo; delete item.logoOriginal; clearApproval(); note.textContent = 'Kein Logo hinterlegt.'; };
     label.append(file);
     wrap.append(label, note, remove);
+    const defaultLogo = RefProDebLogos[item.id];
+    if (defaultLogo) {
+      const source = el('a', 'Automatisch zugeordnetes Logo bei DEB LIVE ansehen');
+      source.href = defaultLogo.source;
+      source.target = '_blank';
+      source.rel = 'noopener noreferrer';
+      wrap.append(el('br'), source);
+    }
     return wrap;
   }
 
@@ -296,7 +321,7 @@
     $('schedule-summary').textContent = content.schedule17 ? content.schedule17.games.length + ' offizielle Spielzeilen im Entwurf.' :
       'Für diesen Bereich liegt noch kein veröffentlichter Spielplan vor.';
     $('schedule-rights').value = content.schedule17?.rights || $('schedule-rights').value;
-    $('club-logos-enabled').checked = content.clubLogosEnabled === true;
+    $('club-logos-enabled').checked = content.clubLogosEnabled !== false;
     $('content-details').textContent = (revision ? 'Cloud-Revision ' + revision : 'Ausgangsdaten aus dem Projekt') +
       ' · ' + content[kind].length + ' Einträge' +
       (kind === 'fees' ? '. Automatische Vorschläge verwenden bestätigte Sätze.' : '.');
@@ -366,7 +391,7 @@
       if (worker.status === 'fulfilled') {
         const {deb, quotas, browserRun} = worker.value;
         add('DEB LIVE', deb ? 'Eingerichtet' : 'Nicht eingerichtet');
-        const names = {deb: 'DEB-Abrufe', calendar: 'Kalenderabrufe'};
+        const names = {deb: 'DEB-Abrufe', calendar: 'Kalenderabrufe', logos: 'Logo-Abrufe'};
         for (const [key, quota] of Object.entries(quotas ?? {})) {
           if (!names[key] || !Number.isInteger(quota?.used) || !Number.isInteger(quota.limit)) continue;
           add(names[key] + ' (RefPro, pro UTC-Tag)', number(quota.used) + ' / ' + number(quota.limit) + ' · ' +

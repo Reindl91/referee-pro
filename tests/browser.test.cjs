@@ -5,6 +5,7 @@ const {existsSync} = require('node:fs');
 const http = require('node:http');
 const path = require('node:path');
 const {chromium, devices} = require('playwright');
+require('../assets/deb-logo-sources17.js');
 
 const root = path.resolve(__dirname, '..');
 const types = {'.html': 'text/html', '.js': 'application/javascript', '.mjs': 'application/javascript', '.css': 'text/css', '.json': 'application/json', '.png': 'image/png'};
@@ -161,7 +162,8 @@ test('mobile and desktop app migrate, synchronize, resolve conflicts and export 
   const executablePath = process.env.REFPRO_CHROMIUM || (existsSync('/usr/bin/chromium') ? '/usr/bin/chromium' : undefined);
   const browser = await chromium.launch({executablePath, headless: true, args: ['--no-sandbox']});
   const fixture = mocks(), errors = [];
-  let debReads = 0, retiredRequests = 0;
+  let debReads = 0, retiredRequests = 0, logosAvailable = false, deliveredLogos = 0;
+  const originalImage = 'data:image/png;base64,' + (await fs.readFile(path.join(root, 'icon.png'))).toString('base64');
   const contexts = [];
   async function device(viewport) {
     const context = await browser.newContext({...viewport, acceptDownloads: true});
@@ -178,6 +180,13 @@ test('mobile and desktop app migrate, synchronize, resolve conflicts and export 
       },
         browserRun: {state: 'exhausted', usedSeconds: 612, limitSeconds: 600, activeSessions: 0, maximumSessions: 3}
       }});
+      if (endpoint.endsWith('/logos')) {
+        const ids = route.request().postDataJSON().clubs;
+        const logos = logosAvailable && ids.includes('bad-toelz') ? [{id:'bad-toelz', asset:RefProDebLogos['bad-toelz'].asset,
+          data:originalImage, refresh:Date.now() + 3600000, until:Date.now() + 86400000}] : [];
+        deliveredLogos += logos.length;
+        return route.fulfill({json:{logos}});
+      }
       if (endpoint.endsWith('/deb/feed')) { debReads++; return route.fulfill({json: {coverage:{from:'2026-09-01', to:'2027-02-01', complete:true}, games: [{
         id: 'fixture-official', date: '2026-09-10', time: '19:30', league: 'DEB U17', home: 'Testheim', away: 'Testgast',
         status: 'Beendet', hs: 4, as: 3, finish: 'SO', periods: [[1, 0], [1, 2], [1, 1]],
@@ -684,8 +693,9 @@ test('mobile and desktop app migrate, synchronize, resolve conflicts and export 
     const club = admin.page.locator('details.content-row').filter({has: admin.page.locator('summary', {hasText: /^EV Füssen ·/})});
     await club.locator('summary').first().click();
     await club.getByLabel('Logo hochladen', {exact: false}).setInputFiles(path.join(root, 'icon.png'));
-    await visible(club.getByText('Logo hinterlegt. Bitte Nutzungsrecht dokumentieren und bestätigen.'));
-    await club.getByLabel('Offizielle Logoquelle').fill('https://example.invalid/logoquelle');
+    await visible(club.getByText('Originaldatei unverändert hinterlegt. Bitte Nutzungsrecht dokumentieren und bestätigen.'));
+    await club.getByLabel('Offizielle Logoquelle').fill('https://deb-online.live/liga/herren/oberliga-sued/');
+    await club.getByLabel('Geltungsbereich der Logofreigabe').selectOption('deb-platform');
     await club.getByLabel('Nachweis der Nutzungsberechtigung').fill('Schriftliche Testfreigabe');
     await club.getByLabel('Nutzung dieses Logos ist geklärt').check();
     await admin.page.getByLabel('Einzeln freigegebene Vereinslogos anzeigen').check();
@@ -697,7 +707,7 @@ test('mobile and desktop app migrate, synchronize, resolve conflicts and export 
     await pc.page.getByRole('button', {name: 'Einteilung', exact: true}).click();
     const vettedLogo = pc.page.locator('#glist .card').filter({hasText: 'Tölzer Löwen U20'}).locator('.rp17-club-badge img');
     await visible(vettedLogo);
-    assert.match(await vettedLogo.getAttribute('src'), /^data:image\/webp;base64,/);
+    assert.equal(await vettedLogo.getAttribute('src'), originalImage);
     await pc.page.locator('#glist .card').filter({hasText: 'Tölzer Löwen U20'}).getByRole('button', {name: 'Bearbeiten'}).click();
     assert.equal(await pcTrip.locator('.rp17-club-badge img').count(), 1);
     await pcTrip.getByRole('button', {name: 'Abbrechen', exact: true}).click();
@@ -705,6 +715,18 @@ test('mobile and desktop app migrate, synchronize, resolve conflicts and export 
     await pc.page.getByRole('button', {name: 'Gesamt mit aktueller Einteilung'}).click();
     const standings = pc.page.locator('section.card').filter({has: pc.page.getByRole('heading', {name: 'Vereinsstatistik'})});
     await visible(standings.locator('li').filter({hasText: 'EV Füssen'}).locator('img'));
+    logosAvailable = true;
+    await pending.page.evaluate(() => {
+      db.games = [{id:'logo-test-game', date:'2027-01-08', season, home:'Tölzer Löwen', away:'Fiktive Gäste', status:'Eingeteilt'}];
+      go('Home');
+    });
+    const remoteLogo = pending.page.locator('#main [data-logo-club=bad-toelz] img');
+    await visible(remoteLogo);
+    assert.equal(await remoteLogo.getAttribute('src'), originalImage);
+    assert.equal(deliveredLogos, 1);
+    await nav(pending.page, 'Spiele');
+    await visible(remoteLogo);
+    assert.equal(deliveredLogos, 1);
     await admin.page.getByRole('button', {name: 'Systemstatus'}).click();
     await visible(admin.page.getByText('Privater Speicher', {exact: true}));
     await visible(admin.page.getByText('Kalenderabrufe (RefPro, pro UTC-Tag)', {exact: true}));

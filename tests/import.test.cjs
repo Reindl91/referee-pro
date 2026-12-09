@@ -6,6 +6,8 @@ const XLSX = require('../assets/vendor/xlsx.js');
 require('../assets/data17.js');
 require('../assets/address17.js');
 require('../assets/clubs17-data.js');
+require('../assets/logo-data17.js');
+require('../assets/deb-logo-sources17.js');
 require('../assets/clubs17.js');
 require('../assets/import-core17.js');
 require('../assets/import-workbook17.js');
@@ -44,6 +46,24 @@ test('maps future EasyRef clubs locally and gates each raster logo by documented
   assert.equal(permittedLogo(vetted, {clubLogosEnabled: true}), demoLogo);
   assert.equal(safeLogo('https://api.example.invalid/club.png'), '');
   assert.equal(safeLogo('data:image/svg+xml;base64,PHN2Zz4='), '');
+});
+
+test('uses only documented DEB LIVE sources and displays approved original files across the app', () => {
+  const {permittedLogo, validate} = RefProClubs;
+  const original = {...RefProClubs.resolve('EVF', '', content), logo:demoLogo, logoSource:'https://deb-online.live/liga/herren/oberliga-sued/',
+    rights:'Fiktive DEB-Freigabe', logoApproved:true, logoGrant:'deb-platform', logoOriginal:true};
+  for (const view of ['home', 'games', 'game-details', 'import', 'statistics']) assert.equal(permittedLogo(original, {}, view), demoLogo);
+  assert.equal(permittedLogo(original, {}, 'export'), '');
+  assert.equal(permittedLogo({...original, logoOriginal:false}, {}, 'games'), '');
+  assert.equal(permittedLogo({...original, logoSource:'https://example.invalid/quelle'}, {}, 'home'), '');
+  assert.equal(permittedLogo(original, {clubLogosEnabled:false}, 'games'), '');
+  assert.ok(validate({clubs:[original]}));
+  const asset = RefProDebLogos.fuessen.asset;
+  assert.equal(RefProLogoData.approvedAsset('fuessen'), asset);
+  assert.equal(RefProLogoData.approvedAsset('fuessen', {clubLogosEnabled:false}), '');
+  assert.equal(RefProLogoData.approvedAsset('fuessen', {clubs:[{id:'fuessen', logoDisabled:true}]}), '');
+  assert.equal(RefProLogoData.approvedAsset('fuessen', {clubs:[original]}), '');
+  assert.equal(RefProLogoData.asset(asset + '?width=32'), '');
 });
 
 test('parses German CSV, quoted fields and unknown data without inventing finances', () => {

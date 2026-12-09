@@ -215,6 +215,6 @@ render = () => {
   }
 };
 const score17Base = score15;
-score15 = game => score17Base(game) + RP17Features.officialCard(game) + RP17Reports.perGame(game);
+score15 = (game, view) => score17Base(game, view) + RP17Features.officialCard(game) + RP17Reports.perGame(game);
 fetchCalendar = RP17Features.fetchCalendarForm;
 lookupMatch = RP17Features.feeLookup;
