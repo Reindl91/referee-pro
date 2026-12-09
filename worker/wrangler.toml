@@ -5,6 +5,10 @@ compatibility_flags = ["nodejs_compat"]
 workers_dev = false
 preview_urls = false
 
+[observability.logs]
+enabled = true
+invocation_logs = false
+
 [vars]
 SUPABASE_URL = "https://ricpnsfulcepzcseylnm.supabase.co"
 SUPABASE_PUBLISHABLE_KEY = "sb_publishable_R55YvMmLSmW3hs8v3sYlXw_8TTGqOty"

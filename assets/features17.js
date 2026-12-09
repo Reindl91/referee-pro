@@ -2,7 +2,7 @@ const RP17Features = (() => {
   const msHour = 3_600_000;
   const settings = () => db.ui17 ??= {};
   const timeZone = 'Europe/Berlin';
-  const debCache = new Map(), debBackoff = new Map(), routeBusy = new Set();
+  const debCache = new Map(), debBackoff = new Map(), routeBusy = new Set(), routeRetry = new Map();
   let routeCycle = false, calendarBusy = false, debBusy = false, debMessage = '', feeChecked = null;
   let nextCalendar = 0, nextDeb = 0, nextRoute = 0;
   let cursor = 0;
@@ -165,8 +165,14 @@ const RP17Features = (() => {
 
   async function fillRoutes(manual = false) {
     if (routeCycle || !navigator.onLine || !RP17.nowActive) return;
-    const list = (manual ? games() : db.games).filter(game => ['future', 'done', 'unconfirmed'].includes(state12(game)) &&
-      !game.excelId && number(game.km) === null && destination(game) && !routeBusy.has(game.id));
+    const now = Date.now();
+    for (const [id, stop] of routeRetry) if (stop.until <= now) routeRetry.delete(id);
+    const list = (manual ? games() : db.games).filter(game => {
+      const target = destination(game), stop = routeRetry.get(game.id);
+      return ['future', 'done', 'unconfirmed'].includes(state12(game)) && !game.excelId &&
+        number(game.km) === null && target && !routeBusy.has(game.id) &&
+        (manual || !stop || stop.target !== target || stop.origin !== safeOrigin());
+    });
     if (!list.length) {
       if (manual) alert('Keine fehlenden Strecken mit bekannter Hallenadresse.');
       return;
@@ -184,12 +190,14 @@ const RP17Features = (() => {
           if (!live || number(live.km) !== null || destination(live) !== result.destination || state12(live) === 'excluded') continue;
           storeRoute(live, result);
           if (save()) count++;
+          routeRetry.delete(game.id);
         } catch (error) {
           firstError ||= error.message;
-          if (error.retryAfter || error.status === 503) {
-            nextRoute = Date.now() + Math.max(error.retryAfter * 1000 || 0, msHour);
+          if (error.retryAfter || [401, 403, 429, 503].includes(error.status)) {
+            nextRoute = Date.now() + Math.max(error.retryAfter * 1000 || 0, 60_000);
             break;
           }
+          routeRetry.set(game.id, {target: destination(game), origin: safeOrigin(), until: Date.now() + msHour});
         } finally { routeBusy.delete(game.id); }
       }
       if (!$('#modal').open && tab !== 'Profil' && count) render();
@@ -639,10 +647,7 @@ const RP17Features = (() => {
 
   const background = () => {
     if (!RP17.active() || !navigator.onLine || $('#modal').open) return;
-    if (settings().routing && Date.now() >= nextRoute) {
-      nextRoute = Date.now() + msHour;
-      fillRoutes();
-    }
+    if (settings().routing && Date.now() >= nextRoute) fillRoutes();
     automaticCalendar();
     debSync();
   };

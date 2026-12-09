@@ -165,6 +165,8 @@ test('mobile and desktop app migrate, synchronize, resolve conflicts and export 
       if (endpoint.endsWith('/route')) return route.fulfill({json: {outbound: {meters: 42500, seconds: 2400},
         inbound: {meters: 45500, seconds: 2520}, provider: 'HeiGIT / OpenStreetMap'}});
       if (endpoint.endsWith('/health')) return route.fulfill({json: {routing: true, deb: true, quotas: {route: {used: 1, limit: 150}},
+        routingMetrics: {geocoding: {requests: 2, providerQuota: {limit: 100, remaining: 97, observedAt: Date.now()}},
+          directions: {requests: 1, providerQuota: null}},
         browserRun: {state: 'exhausted', usedSeconds: 612, limitSeconds: 600, activeSessions: 0, maximumSessions: 3}
       }});
       if (endpoint.endsWith('/deb/feed')) { debReads++; return route.fulfill({json: {success: true, logos: false, games: [{
@@ -316,6 +318,16 @@ test('mobile and desktop app migrate, synchronize, resolve conflicts and export 
     assert.equal(await page.evaluate(() => db.games.find(game => game.home === 'Route Heim').route17.inboundKm), 45.5);
 
     await nav(page, 'Profil');
+    await page.getByLabel('Fehlende Fahrtstrecken automatisch ergänzen').check();
+    await nav(page, 'Spiele');
+    await page.getByRole('button', {name: '+ Neu'}).click();
+    await page.getByLabel('Heimmannschaft').fill('Auto Heim');
+    await page.getByLabel('Gastmannschaft').fill('Auto Gast');
+    await page.getByLabel('Adresse Spielort').fill('Eisweg 2, 54322 Neudorf');
+    await page.getByRole('dialog').getByRole('button', {name: 'Speichern', exact: true}).click();
+    await page.waitForFunction(() => db.games.find(game => game.home === 'Auto Heim')?.route17?.totalKm === 88);
+
+    await nav(page, 'Profil');
     await page.getByRole('button', {name: 'Abmelden', exact: true}).click();
     await page.waitForFunction(() => !localStorage.getItem('refpro-auth-v17') && !!document.querySelector('.rp17-login-call'));
     await login(page, url, 'b');
@@ -358,7 +370,10 @@ test('mobile and desktop app migrate, synchronize, resolve conflicts and export 
     await visible(admin.page.getByText('Inhalte veröffentlicht.', {exact: false}));
     await admin.page.getByRole('button', {name: 'Systemstatus'}).click();
     await visible(admin.page.getByText('Privater Speicher', {exact: true}));
-    await visible(admin.page.getByText('Routingabrufe (pro UTC-Tag)', {exact: true}));
+    await visible(admin.page.getByText('Routingabrufe (RefPro, pro UTC-Tag)', {exact: true}));
+    await visible(admin.page.getByText('HeiGIT-Adresssuche · Anfragen von RefPro (UTC-Tag)', {exact: true}));
+    await visible(admin.page.getByText('3 / 100 · 97 frei', {exact: false}));
+    await visible(admin.page.getByText('Keine aktuellen Anbieterdaten', {exact: true}));
     await visible(admin.page.getByText('Browser Run · Heute (UTC)', {exact: true}));
     await visible(admin.page.getByText('10:12 Min. / 10:00 Min.', {exact: true}));
 

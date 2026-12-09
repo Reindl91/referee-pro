@@ -9,6 +9,10 @@ const ttlSeconds = {competitions: 86400, divisions: 86400, schedule: 3600, resul
 const debHost = 'deb-online.live';
 const legacyHost = 'referee-pro-deb.reindlflorian2.workers.dev';
 const heigit = 'https://api.heigit.org';
+const heigitEndpoints = {
+  geocoding: '/pelias/v1/search',
+  directions: '/openrouteservice/v2/directions/driving-car/json'
+};
 const pendingDeb = new Map();
 
 class ServiceError extends Error {
@@ -74,18 +78,51 @@ async function profile(request, env) {
   requireValue(/^Bearer [\w.-]{30,8192}$/.test(authorization), 401, 'Bitte melde dich erneut an.');
   const host = asHttps(env.SUPABASE_URL);
   requireValue(host && env.SUPABASE_PUBLISHABLE_KEY, 503, 'Supabase ist noch nicht konfiguriert.');
-  let check;
-  try {
-    check = await fetch(new URL('/rest/v1/rpc/rp17_profile', host), {
-      method: 'POST', redirect: 'error', signal: AbortSignal.timeout(8000),
-      headers: {apikey: env.SUPABASE_PUBLISHABLE_KEY, Authorization: authorization, 'Content-Type': 'application/json'}, body: '{}'
-    });
-  } catch { throw new ServiceError(503, 'Die Kontoüberprüfung ist derzeit nicht erreichbar.'); }
-  if (check.status === 401) throw new ServiceError(401, 'Bitte melde dich erneut an.');
-  requireValue(check.ok, 503, 'Der Kontostatus kann derzeit nicht geprüft werden.');
-  const user = await check.json();
-  requireValue(user?.status === 'active' && /^[a-f0-9-]{36}$/i.test(user.id), 403, 'Dein Konto ist nicht freigeschaltet.');
-  return user;
+  const url = new URL('/rest/v1/rpc/rp17_profile', host);
+  const headers = {apikey: env.SUPABASE_PUBLISHABLE_KEY, Authorization: authorization, Accept: 'application/json'};
+
+  // This stable, read-only RPC still verifies the caller's JWT and current profile on every request.
+  for (let attempt = 1; attempt <= 2; attempt++) {
+    let code, status, exception;
+    const signal = AbortSignal.timeout(attempt === 1 ? 6000 : 9000);
+    try {
+      const check = await fetch(url.href, {method: 'GET', redirect: 'manual', cache: 'no-store', signal, headers});
+      status = check.status;
+      if (status === 401) throw new ServiceError(401, 'Bitte melde dich erneut an.');
+      if (status === 403) throw new ServiceError(403, 'Dein Konto hat keinen Zugriff auf den RefPro-Dienst.');
+      if (check.ok) {
+        const payload = await boundedBody(check.body, 16_384);
+        let user;
+        try { user = JSON.parse(new TextDecoder().decode(payload)); }
+        catch { throw new ServiceError(503, 'Supabase hat keine gültige Kontoantwort geliefert.', 0, 'PROFILE_RESPONSE'); }
+        requireValue(user?.status === 'active' && /^[a-f0-9-]{36}$/i.test(user.id), 403, 'Dein Konto ist nicht freigeschaltet.');
+        return user;
+      }
+      await check.body?.cancel().catch(() => {});
+      if ([502, 503, 504].includes(status)) code = 'PROFILE_UPSTREAM';
+      else if (status === 429) throw new ServiceError(503, 'Supabase begrenzt gerade Kontoabfragen. Bitte versuche es gleich erneut.', 30, 'PROFILE_RATE');
+      else if (status >= 300 && status < 400) {
+        throw new ServiceError(503, 'Supabase leitet die Kontoabfrage unerwartet um. Bitte prüfe die Dienstkonfiguration.', 0, 'PROFILE_REDIRECT');
+      } else throw new ServiceError(503, 'Supabase hat die Kontoabfrage mit einem unerwarteten Status beantwortet.', 0, 'PROFILE_UPSTREAM');
+    } catch (error) {
+      if (error instanceof ServiceError) {
+        if (error.code) console.warn('refpro.profile', {code: error.code, attempt, status});
+        throw error;
+      }
+      code = signal.aborted || error?.name === 'TimeoutError' ? 'PROFILE_TIMEOUT' : 'PROFILE_TRANSPORT';
+      if (['TypeError', 'TimeoutError', 'AbortError', 'NetworkError'].includes(error?.name)) exception = error.name;
+    }
+    console.warn('refpro.profile', {code, attempt, status, exception});
+    if (attempt === 1) await new Promise(resolve => setTimeout(resolve, 200));
+    else {
+      const messages = {
+        PROFILE_TIMEOUT: 'Supabase hat bei der Kontoüberprüfung nicht rechtzeitig geantwortet.',
+        PROFILE_TRANSPORT: 'Die Verbindung zu Supabase ist bei der Kontoüberprüfung fehlgeschlagen.',
+        PROFILE_UPSTREAM: 'Supabase ist bei der Kontoüberprüfung vorübergehend ausgefallen.'
+      };
+      throw new ServiceError(503, messages[code], 15, code);
+    }
+  }
 }
 function dailyLimit(env, name) {
   const policy = limits[name];
@@ -111,10 +148,15 @@ function browserPause(decision) {
 }
 const dailyBrowserError = text => /browser time limit exceeded|daily.{0,30}browser.{0,30}(?:time|limit)|browser.{0,30}tageslimit/i.test(text);
 
-async function upstreamJson(url, options, provider, limit = 2_000_000, browserBacked = false) {
+async function upstreamJson(url, options, provider, {browserBacked = false, observe} = {}) {
+  // Workers flags redirect:error separately. Keep redirects manual so credentials stay on the original host.
   let upstream;
-  try { upstream = await fetch(url, {redirect: 'error', signal: AbortSignal.timeout(16_000), ...options}); }
-  catch { throw new ServiceError(502, provider + ' ist derzeit nicht erreichbar.', 300); }
+  try { upstream = await fetch(url, {redirect: 'manual', signal: AbortSignal.timeout(16_000), ...options}); }
+  catch {
+    observe?.();
+    throw new ServiceError(502, provider + ' ist derzeit nicht erreichbar.', 300);
+  }
+  observe?.(upstream.headers);
   if (!upstream.ok) {
     if (browserBacked && [429, 500, 502, 503].includes(upstream.status)) {
       const details = await boundedBody(upstream.body, 16_384).then(bytes => new TextDecoder().decode(bytes)).catch(() => '');
@@ -128,13 +170,27 @@ async function upstreamJson(url, options, provider, limit = 2_000_000, browserBa
     if ([401, 403].includes(upstream.status)) throw new ServiceError(503, 'Der Zugang zu ' + provider + ' ist nicht freigeschaltet.', 900);
     throw new ServiceError(502, provider + ' antwortet mit HTTP ' + upstream.status + '.', 300);
   }
-  try { return JSON.parse(new TextDecoder().decode(await boundedBody(upstream.body, limit))); }
+  try { return JSON.parse(new TextDecoder().decode(await boundedBody(upstream.body, 2_000_000))); }
   catch { throw new ServiceError(502, provider + ' hat keine gültigen Daten geliefert.', 300); }
 }
-async function geocode(address, token) {
-  const url = new URL('/geocoding/v1/search', heigit);
+function providerObservation(headers) {
+  const integer = key => {
+    const value = headers?.get(key);
+    return /^\d+$/.test(value ?? '') && Number.isSafeInteger(Number(value)) ? Number(value) : null;
+  };
+  const limit = integer('X-RateLimit-Limit'), remaining = integer('X-RateLimit-Remaining');
+  if (limit === null || limit <= 0 || remaining === null || remaining > limit) return null;
+  const reset = integer('X-RateLimit-Reset');
+  const observedAt = Date.now();
+  // Only interpret reset values that clearly represent Unix seconds.
+  const resetAt = reset && reset >= 1_000_000_000 && reset <= 4_000_000_000 ? reset * 1000 : null;
+  return {limit, remaining, observedAt, resetAt};
+}
+
+async function geocode(address, token, observe) {
+  const url = new URL(heigitEndpoints.geocoding, heigit);
   url.search = new URLSearchParams({text: address, size: '4', 'boundary.country': 'DE'});
-  const data = await upstreamJson(url, {headers: {Authorization: token}}, 'HeiGIT');
+  const data = await upstreamJson(url, {headers: {Authorization: token}}, 'HeiGIT-Adresssuche', {observe});
   const postcode = address.match(/\b\d{5}\b/)?.[0];
   const house = address.match(/\b(\d{1,4}[a-z]?)\s*[,·]?\s*(?=\d{5}\b)/i)?.[1];
   const matches = (data.features || []).filter(feature => {
@@ -154,22 +210,41 @@ async function geocode(address, token) {
   }
   return point;
 }
-async function route(request, env, user) {
+async function route(request, env, user, context) {
   requireValue(env.HEIGIT_API_KEY, 503, 'Die automatische Fahrtberechnung ist noch nicht eingerichtet.');
   const {origin, destination} = (await jsonBody(request)) || {};
   requireValue([origin, destination].every(value => typeof value === 'string' && value.trim().length >= 5 &&
     value.length <= 280 && !/[\u0000-\u001f]/.test(value)), 400, 'Bitte gib vollständige Start- und Zieladressen ein.');
   await reserve(env, 'route', user);
-  const points = await Promise.all([geocode(origin, env.HEIGIT_API_KEY), geocode(destination, env.HEIGIT_API_KEY)]);
-  const data = await upstreamJson(heigit + '/openrouteservice/v2/directions/driving-car/json', {
-    method: 'POST', headers: {Authorization: env.HEIGIT_API_KEY, 'Content-Type': 'application/json'},
-    body: JSON.stringify({coordinates: [points[0], points[1], points[0]], instructions: false, geometry: false})
-  }, 'HeiGIT');
-  const segments = data.routes?.[0]?.segments;
-  requireValue(segments?.length === 2 && segments.every(segment => Number.isFinite(segment.distance) &&
-    Number.isFinite(segment.duration) && segment.distance >= 0 && segment.duration >= 0), 422, 'Für diese Adressen wurde keine Straßenroute gefunden.');
-  const [outbound, inbound] = segments.map(segment => ({meters: Math.round(segment.distance), seconds: Math.round(segment.duration)}));
-  return response({outbound, inbound, provider: 'HeiGIT / OpenStreetMap'});
+  const metrics = {};
+  const observe = name => headers => {
+    const reading = metrics[name] ??= {requests: 0};
+    reading.requests++;
+    const quota = providerObservation(headers);
+    if (quota) reading.quota = quota;
+  };
+  const geocoding = observe('geocoding');
+  try {
+    // Let both lookups settle so the final usage report includes a concurrent failed or slow lookup.
+    const lookups = await Promise.allSettled([geocode(origin, env.HEIGIT_API_KEY, geocoding),
+      geocode(destination, env.HEIGIT_API_KEY, geocoding)]);
+    const failure = lookups.find(lookup => lookup.status === 'rejected');
+    if (failure) throw failure.reason;
+    const [start, end] = lookups.map(lookup => lookup.value);
+    const data = await upstreamJson(heigit + heigitEndpoints.directions, {
+      method: 'POST', headers: {Authorization: env.HEIGIT_API_KEY, 'Content-Type': 'application/json'},
+      body: JSON.stringify({coordinates: [start, end, start], instructions: false, geometry: false})
+    }, 'HeiGIT-Routing', {observe: observe('directions')});
+    const segments = data.routes?.[0]?.segments;
+    requireValue(segments?.length === 2 && segments.every(segment => Number.isFinite(segment.distance) &&
+      Number.isFinite(segment.duration) && segment.distance >= 0 && segment.duration >= 0), 422, 'Für diese Adressen wurde keine Straßenroute gefunden.');
+    const [outbound, inbound] = segments.map(segment => ({meters: Math.round(segment.distance), seconds: Math.round(segment.duration)}));
+    return response({outbound, inbound, provider: 'HeiGIT / OpenStreetMap'});
+  } finally {
+    context.waitUntil(budget(env, 'routing-metrics', metrics).catch(() => {
+      console.warn('refpro.routing', {code: 'ROUTING_METRICS_UNAVAILABLE'});
+    }));
+  }
 }
 async function calendar(request, env, user) {
   const body = await jsonBody(request);
@@ -177,7 +252,7 @@ async function calendar(request, env, user) {
   requireValue(url && url.href.length < 2000, 400, 'Bitte gib eine gültige EasyRef-HTTPS-Adresse ein.');
   await reserve(env, 'calendar', user);
   let upstream;
-  try { upstream = await fetch(url, {redirect: 'error', signal: AbortSignal.timeout(10000), headers: {Accept: 'text/calendar'}}); }
+  try { upstream = await fetch(url, {redirect: 'manual', signal: AbortSignal.timeout(10000), headers: {Accept: 'text/calendar'}}); }
   catch { throw new ServiceError(502, 'EasyRef ist derzeit nicht erreichbar. Du kannst weiterhin eine ICS-Datei importieren.'); }
   requireValue(upstream.ok, 502, 'EasyRef konnte den Kalender nicht liefern. Prüfe deinen Kalenderlink.');
   const bytes = await boundedBody(upstream.body, 1_000_000);
@@ -211,7 +286,7 @@ async function legacyDeb(mode, target, env, user) {
     if (target) upstream.searchParams.set('url', target);
     const data = await upstreamJson(upstream, {
       headers: {Authorization: 'Bearer ' + env.DEB_UPSTREAM_TOKEN}, signal: AbortSignal.timeout(50_000)
-    }, 'Der DEB-Worker', 2_000_000, true);
+    }, 'Der DEB-Worker', {browserBacked: true});
     if (data?.success !== true && dailyBrowserError(JSON.stringify(data))) {
       throw browserPause(quotaError('exhausted', nextUtcDay()));
     }
@@ -311,16 +386,32 @@ export class Budget {
     const action = new URL(request.url).pathname;
     const body = await request.json();
     if (action === '/status') {
-      const counts = await this.storage.get([...Object.keys(limits).map(name => 'total:' + name), 'browser']);
+      const counts = await this.storage.get([...Object.keys(limits).map(name => 'total:' + name), 'browser', 'routing-metrics']);
       const usage = await readBrowserQuota(this.env.BROWSER);
       const decision = browserDecision(usage, counts.get('browser'));
       return response({
         ...Object.fromEntries(Object.keys(limits).map(name => [name, counts.get('total:' + name) ?? 0])),
+        routingMetrics: counts.get('routing-metrics') ?? {},
         browserRun: {
           ...usage, state: decision.ok ? 'available' : decision.reason,
           retryAt: decision.ok ? null : decision.retryAt
         }
       });
+    }
+    if (action === '/routing-metrics') {
+      await this.storage.transaction(async tx => {
+        const stored = await tx.get('routing-metrics') ?? {};
+        for (const name of Object.keys(heigitEndpoints)) {
+          const reading = body[name];
+          if (!Number.isInteger(reading?.requests) || reading.requests < 1 || reading.requests > 2) continue;
+          const previous = stored[name] ?? {requests: 0};
+          const quota = reading.quota;
+          stored[name] = {...previous, requests: previous.requests + reading.requests};
+          if (quota && (!previous.quota || quota.observedAt >= previous.quota.observedAt)) stored[name].quota = quota;
+        }
+        await tx.put('routing-metrics', stored);
+      });
+      return response({ok: true});
     }
     if (action === '/browser-start') {
       const decision = await this.startBrowser();
@@ -363,7 +454,7 @@ export default {
       const endpoint = url.pathname.replace(/^\/api\/refpro\//, '');
       const [service, mode] = endpoint.split('/');
       const user = await profile(request, env);
-      if (endpoint === 'route' && request.method === 'POST') return await route(request, env, user);
+      if (endpoint === 'route' && request.method === 'POST') return await route(request, env, user, context);
       if (endpoint === 'calendar' && request.method === 'POST') return await calendar(request, env, user);
       if (endpoint === 'health' && request.method === 'GET') {
         requireValue(user.role === 'admin', 403, 'Administratorzugriff erforderlich.');
@@ -371,6 +462,12 @@ export default {
         return response({
           routing: !!env.HEIGIT_API_KEY, deb: env.DEB_ACCESS_ENABLED === 'true' && Boolean(env.DEB_FEED_URL || env.DEB_UPSTREAM_TOKEN),
           browserRun: used.browserRun,
+          routingMetrics: Object.fromEntries(Object.keys(heigitEndpoints).map(name => {
+            const reading = used.routingMetrics?.[name];
+            const quota = reading?.quota;
+            const current = quota && (!quota.resetAt || quota.resetAt > Date.now());
+            return [name, {requests: reading?.requests ?? 0, providerQuota: current ? quota : null}];
+          })),
           feed: env.DEB_ACCESS_ENABLED === 'true' && !!env.DEB_FEED_URL, logos: env.ENABLE_CLUB_LOGOS === 'true',
           quotas: Object.fromEntries(Object.keys(limits).map(name => [name, {used: used[name], limit: dailyLimit(env, name)}])),
           timezone: 'UTC'

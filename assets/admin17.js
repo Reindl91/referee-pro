@@ -253,11 +253,26 @@
         add('Privater Speicher', number((db.value.bytes / 1024 / 1024).toFixed(2)) + ' MiB');
       } else add('Supabase', RefProAuth.checked(db.reason));
       if (worker.status === 'fulfilled') {
-        const {routing, deb, quotas, browserRun} = worker.value;
+        const {routing, deb, quotas, routingMetrics, browserRun} = worker.value;
         add('Routing', routing ? 'Eingerichtet' : 'Nicht eingerichtet');
         add('DEB LIVE', deb ? 'Eingerichtet' : 'Nicht eingerichtet');
         const names = {route: 'Routingabrufe', deb: 'DEB-Abrufe', calendar: 'Kalenderabrufe'};
-        for (const [key, quota] of Object.entries(quotas ?? {})) add(names[key] + ' (pro UTC-Tag)', quota.used + ' / ' + quota.limit);
+        for (const [key, quota] of Object.entries(quotas ?? {})) {
+          if (!names[key] || !Number.isInteger(quota?.used) || !Number.isInteger(quota.limit)) continue;
+          add(names[key] + ' (RefPro, pro UTC-Tag)', number(quota.used) + ' / ' + number(quota.limit) + ' · ' +
+            number(Math.max(0, quota.limit - quota.used)) + ' frei');
+        }
+        for (const [key, name] of [['geocoding', 'HeiGIT-Adresssuche'], ['directions', 'HeiGIT-Routing']]) {
+          const metrics = routingMetrics?.[key];
+          if (!metrics || !routing) continue;
+          add(name + ' · Anfragen von RefPro (UTC-Tag)', number(metrics.requests));
+          const quota = metrics.providerQuota;
+          if (quota) {
+            const observed = new Date(quota.observedAt).toLocaleTimeString('de-DE', {hour: '2-digit', minute: '2-digit', timeZone: 'Europe/Berlin'});
+            add(name + ' · Kontingent laut Anbieter', number(quota.limit - quota.remaining) + ' / ' + number(quota.limit) +
+              ' · ' + number(quota.remaining) + ' frei · Stand ' + observed);
+          } else add(name + ' · Kontingent laut Anbieter', 'Keine aktuellen Anbieterdaten');
+        }
         if (browserRun) {
           const time = seconds => Math.floor(seconds / 60) + ':' + String(Math.floor(seconds % 60)).padStart(2, '0') + ' Min.';
           const states = {
