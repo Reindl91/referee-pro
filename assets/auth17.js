@@ -62,7 +62,7 @@ globalThis.RefProAuth = (() => {
     if (!login) throw Error('Bitte zuerst anmelden.');
     let response;
     const controller = new AbortController();
-    const timeout = setTimeout(() => controller.abort(), path.startsWith('deb/') ? 60_000 : path === 'route' ? 50_000 : 45_000);
+    const timeout = setTimeout(() => controller.abort(), path.startsWith('deb/') ? 60_000 : path === 'route' ? 55_000 : 45_000);
     try {
       response = await fetch(new URL(config.api + path, document.baseURI), {
         method, cache: 'no-store', credentials: 'omit', redirect: 'error',

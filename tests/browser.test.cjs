@@ -154,7 +154,7 @@ test('mobile and desktop app migrate, synchronize, resolve conflicts and export 
   const executablePath = process.env.REFPRO_CHROMIUM || (existsSync('/usr/bin/chromium') ? '/usr/bin/chromium' : undefined);
   const browser = await chromium.launch({executablePath, headless: true, args: ['--no-sandbox']});
   const fixture = mocks(), errors = [];
-  let debReads = 0;
+  let debReads = 0, addressReads = 0;
   const contexts = [];
   async function device(viewport) {
     const context = await browser.newContext({...viewport, acceptDownloads: true});
@@ -162,6 +162,13 @@ test('mobile and desktop app migrate, synchronize, resolve conflicts and export 
     await context.route('https://ricpnsfulcepzcseylnm.supabase.co/**', fixture.intercept);
     await context.route('**/api/refpro/**', route => {
       const endpoint = new URL(route.request().url()).pathname;
+      if (endpoint.endsWith('/address')) {
+        addressReads++;
+        return route.fulfill({json: {suggestions: [{
+          label: 'Hallengasse 12, 14532 Kleinmachnow', street: 'Hallengasse', houseNumber: '12',
+          postalCode: '14532', city: 'Kleinmachnow', country: 'DEU'
+        }]}});
+      }
       if (endpoint.endsWith('/route')) return route.fulfill({json: {outbound: {meters: 42500, seconds: 2400},
         inbound: {meters: 45500, seconds: 2520}, provider: 'HeiGIT / OpenStreetMap'}});
       if (endpoint.endsWith('/health')) return route.fulfill({json: {routing: true, deb: true, quotas: {route: {used: 1, limit: 150}},
@@ -177,7 +184,7 @@ test('mobile and desktop app migrate, synchronize, resolve conflicts and export 
       if (endpoint.endsWith('/calendar')) return route.fulfill({json: {ics: [
         'BEGIN:VCALENDAR', 'VERSION:2.0', 'BEGIN:VEVENT', 'UID:fixture-ics@example.invalid',
         'DTSTART:20270108T193000', 'SUMMARY:Kalender Heim – Kalender Gast',
-        'LOCATION:Testhalle Testweg 1 54321 Neudorf', 'END:VEVENT', 'END:VCALENDAR'
+        'LOCATION:Eisstadion Bad Tölz', 'END:VEVENT', 'END:VCALENDAR'
       ].join('\r\n')}});
       return route.fulfill({json: {success: true, games: [], competitions: [], divisions: []}});
     });
@@ -226,7 +233,8 @@ test('mobile and desktop app migrate, synchronize, resolve conflicts and export 
     await page.getByRole('button', {name: 'Jetzt abrufen'}).click();
     await visible(page.getByRole('heading', {name: 'Import prüfen'}));
     await page.getByRole('button', {name: 'Auswahl importieren'}).click();
-    await page.waitForFunction(() => db.games.some(game => game.calendarUid === 'fixture-ics@example.invalid'));
+    await page.waitForFunction(() => db.games.some(game => game.calendarUid === 'fixture-ics@example.invalid' &&
+      game.address17?.postalCode === '83646' && game.address17?.houseNumber === '2'));
 
     await nav(page, 'Finanzen');
     await page.getByRole('button', {name: 'Ausgabe erfassen'}).click();
@@ -310,7 +318,16 @@ test('mobile and desktop app migrate, synchronize, resolve conflicts and export 
     await page.getByRole('button', {name: '+ Neu'}).click();
     await page.getByLabel('Heimmannschaft').fill('Route Heim');
     await page.getByLabel('Gastmannschaft').fill('Route Gast');
-    await page.getByLabel('Adresse Spielort').fill('Hallengasse 1, 54321 Neudorf');
+    await page.getByLabel('Straße', {exact: true}).fill('Hallengasse');
+    await page.getByLabel('Hausnummer', {exact: true}).fill('1');
+    await page.getByLabel('PLZ', {exact: true}).fill('14532');
+    await page.getByRole('button', {name: 'Kleinmachnow', exact: true}).click();
+    assert.equal(await page.getByLabel('Ort', {exact: true}).inputValue(), 'Kleinmachnow');
+    assert.equal(addressReads, 0);
+    await page.getByLabel('Während der Eingabe Vorschläge von HeiGIT abrufen').check();
+    await page.getByLabel('Hausnummer', {exact: true}).fill('12');
+    await page.getByRole('button', {name: 'Hallengasse 12, 14532 Kleinmachnow', exact: true}).click();
+    assert.equal(addressReads, 1);
     await page.getByRole('button', {name: 'Straßenroute berechnen'}).click();
     await page.waitForFunction(() => document.querySelector('#rp17-route-status')?.textContent.includes('88 km'));
     assert.equal(await page.getByLabel('Hinfahrt km', {exact: true}).inputValue(), '42.5');
@@ -323,7 +340,9 @@ test('mobile and desktop app migrate, synchronize, resolve conflicts and export 
     await page.getByRole('button', {name: '+ Neu'}).click();
     await page.getByLabel('Heimmannschaft').fill('Auto Heim');
     await page.getByLabel('Gastmannschaft').fill('Auto Gast');
-    await page.getByLabel('Adresse Spielort').fill('Eisweg 2, 54322 Neudorf');
+    await page.getByLabel('Eishalle', {exact: true}).fill('SAP Garden');
+    await page.getByRole('button', {name: /SAP Garden.*80809 München/}).click();
+    assert.equal(await page.getByLabel('Hausnummer', {exact: true}).inputValue(), '4');
     await page.getByRole('dialog').getByRole('button', {name: 'Speichern', exact: true}).click();
     await page.waitForFunction(() => db.games.find(game => game.home === 'Auto Heim')?.route17?.totalKm === 88);
 

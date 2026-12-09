@@ -256,7 +256,7 @@
         const {routing, deb, quotas, routingMetrics, browserRun} = worker.value;
         add('Routing', routing ? 'Eingerichtet' : 'Nicht eingerichtet');
         add('DEB LIVE', deb ? 'Eingerichtet' : 'Nicht eingerichtet');
-        const names = {route: 'Routingabrufe', deb: 'DEB-Abrufe', calendar: 'Kalenderabrufe'};
+        const names = {address: 'Adressvorschläge', route: 'Routingabrufe', deb: 'DEB-Abrufe', calendar: 'Kalenderabrufe'};
         for (const [key, quota] of Object.entries(quotas ?? {})) {
           if (!names[key] || !Number.isInteger(quota?.used) || !Number.isInteger(quota.limit)) continue;
           add(names[key] + ' (RefPro, pro UTC-Tag)', number(quota.used) + ' / ' + number(quota.limit) + ' · ' +

@@ -6,7 +6,7 @@ const RP17Features = (() => {
   let routeCycle = false, calendarBusy = false, debBusy = false, debMessage = '', feeChecked = null;
   let nextCalendar = 0, nextDeb = 0, nextRoute = 0;
   let cursor = 0;
-  const safeOrigin = () => [db.profile.street, db.profile.city, db.profile.country].filter(Boolean).join(', ');
+  const safeOrigin = () => RefProAddress.format(RefProAddress.fromProfile(db.profile));
   const number = RefProData.number;
   const round = RefProData.round;
   const normalized = value => String(value || '').normalize('NFKD').replace(/\p{M}/gu, '').toLowerCase().replace(/ß/g, 'ss').replace(/[^a-z0-9]/g, '');
@@ -44,13 +44,21 @@ const RP17Features = (() => {
       (db.backupAlternatives17?.length ? '<button class="secondary" onclick="RP17.backupReview()">Abweichungen aus Datensicherung prüfen</button>' : '') + '</div>';
   }
 
+  function destinationAddress(game) {
+    const given = RefProAddress.fromGame(game);
+    if (RefProAddress.routeReady(given)) return given;
+    return RefProAddress.matchVenue(game, central15?.venues ?? [])?.address ?? given;
+  }
+
   function destination(game) {
-    return String(game.address || address13(game) || centralVenue15(game)?.address || '').trim();
+    const address = destinationAddress(game);
+    return RefProAddress.routeReady(address) ? RefProAddress.format(address) : '';
   }
 
   async function route(game) {
-    const origin = safeOrigin(), target = destination(game);
-    if (!origin || !target) throw Error('Bitte ergänze deine Anschrift im Profil und die Adresse der Eishalle.');
+    const originAddress = RefProAddress.fromProfile(db.profile), targetAddress = destinationAddress(game);
+    const origin = RefProAddress.format(originAddress), target = RefProAddress.format(targetAddress);
+    if (!RefProAddress.routeReady(originAddress) || !RefProAddress.routeReady(targetAddress)) throw Error('Bitte ergänze deine Anschrift im Profil und die Adresse der Eishalle.');
     const signature = await RefProSync.hash(new TextEncoder().encode(origin.toLowerCase() + '\n' + target.toLowerCase()));
     const reusable = settings().routingReuse !== false;
     const known = reusable && (db.routeCache17?.[signature] || db.games.find(g => g.route17?.signature === signature)?.route17);
@@ -62,7 +70,9 @@ const RP17Features = (() => {
       }
       throw Error('Für die automatische Straßenroute melde dich bei RefPro an.');
     }
-    const result = await RefProAuth.service('route', {origin, destination: target});
+    const result = await RefProAuth.service('route', {origin, destination: target,
+      originCountry: RefProAddress.countryCode(originAddress.country),
+      destinationCountry: RefProAddress.countryCode(targetAddress.country)});
     const {outbound, inbound} = result;
     if (![outbound?.meters, outbound?.seconds, inbound?.meters, inbound?.seconds].every(value => Number.isFinite(value) && value >= 0)) {
       throw Error('Der Dienst hat keine vollständige Hin- und Rückfahrt geliefert.');
@@ -109,7 +119,9 @@ const RP17Features = (() => {
 
   async function proposeRoute(button) {
     const form = button.form;
-    const values = Object.fromEntries(new FormData(form));
+    const previous = db.games.find(game => game.id === form.dataset.gameId);
+    const values = {...previous, ...Object.fromEntries(new FormData(form))};
+    RefProAddress.applyFields(form, values, {always: true});
     const status = form.querySelector('#rp17-route-status');
     if (!settings().routing && RP17.active() && !confirm('Start- und Zieladresse für diese Berechnung an HeiGIT senden?')) return;
     button.disabled = true;
@@ -207,7 +219,20 @@ const RP17Features = (() => {
   }
 
   function calImportMark(game) {
-    return {date: game.date, time: game.time, venue: game.venue, calendarLocation: game.calendarLocation, status: game.status};
+    return {date: game.date, time: game.time, venue: game.venue, calendarLocation: game.calendarLocation, status: game.status, address: game.address};
+  }
+  function applyCalendarVenue(game, incoming) {
+    if (!incoming.address17 || game.status === 'Absolviert' || game.feeLocked ||
+        game.address && game.address !== game.calendar17Original?.address) return;
+    if (game.address !== incoming.address && game.route17?.provider?.includes('HeiGIT')) {
+      delete game.route17;
+      game.km = null;
+      game.travelTime = '';
+      delete game.routeSource;
+    }
+    game.address = incoming.address;
+    game.address17 = incoming.address17;
+    game.city = incoming.address17.city || game.city;
   }
   async function readCalendarOnline(link) {
     if (RP17.active()) return (await RefProAuth.service('calendar', {url: link})).ics;
@@ -272,6 +297,7 @@ const RP17Features = (() => {
         }
         if (row.status === 'Abgesagt') match.status = 'Abgesagt';
         else if (previous.status === 'Abgesagt' && match.status === 'Abgesagt') match.status = 'Eingeteilt';
+        applyCalendarVenue(match, row);
         match.calendar17Original = calImportMark(row);
       }
       if (!RefProData.equal(before, db.games) || !RefProData.equal(db.calendar17Conflicts || [], conflicts)) {
@@ -652,7 +678,7 @@ const RP17Features = (() => {
     debSync();
   };
 
-  return {featuresPanel, changeSetting, routePanel, proposeRoute, routeFromForm, fillRoutes, calImportMark, fetchCalendarForm, background,
+  return {featuresPanel, changeSetting, routePanel, proposeRoute, routeFromForm, fillRoutes, calImportMark, applyCalendarVenue, fetchCalendarForm, background,
     manualDeb, feeLookup, gamesPanel, officialCard, archivedReceipts, expenses, pickSeason, pickView, refreshResult};
 })();
 

@@ -52,7 +52,7 @@ test('worker checks account roles, validates routes and reports upstream failure
   const ctx = {waitUntil(promise) { background.push(promise); }};
   let accesses = [];
   let status = 'active';
-  let role = 'referee', upstreamAuth = [];
+  let role = 'referee', upstreamAuth = [], routingReplies = [];
   global.fetch = async (raw, options) => {
     const url = new URL(raw);
     accesses.push(url);
@@ -69,6 +69,11 @@ test('worker checks account roles, validates routes and reports upstream failure
       if (planned) return new Response(null, {status: planned, headers: {Location: 'https://elsewhere.invalid'}});
       return Response.json({id: uuid, status, role});
     }
+    if (url.hostname === 'api.heigit.org' && url.pathname === '/pelias/v1/autocomplete') {
+      assert.equal(options.headers.Authorization, 'test-key');
+      return Response.json({features: [{properties: {label: 'Testweg 1, Teststadt', street: 'Testweg',
+        housenumber: '1', postalcode: '12345', locality: 'Teststadt', country_a: 'DEU'}}]});
+    }
     if (url.hostname === 'api.heigit.org' && url.pathname === '/pelias/v1/search') {
       assert.equal(options.headers.Authorization, 'test-key');
       const code = url.searchParams.get('text').match(/\b\d{5}\b/)[0];
@@ -81,7 +86,9 @@ test('worker checks account roles, validates routes and reports upstream failure
     }
     if (url.hostname === 'api.heigit.org') {
       assert.equal(url.pathname, '/openrouteservice/v2/directions/driving-car/json');
-      assert.deepEqual(JSON.parse(options.body).coordinates, [[10, 48], [11, 48], [10, 48]]);
+      assert.deepEqual(JSON.parse(options.body), {coordinates: [[10, 48], [11, 48], [10, 48]],
+        instructions: false, geometry: false, units: 'm'});
+      if (routingReplies.length) return routingReplies.shift();
       return Response.json({routes: [{segments: [{distance: 40100, duration: 1800}, {distance: 50300, duration: 2100}]}]});
     }
     if (url.hostname === 'referee-pro-deb.reindlflorian2.workers.dev') {
@@ -114,6 +121,7 @@ test('worker checks account roles, validates routes and reports upstream failure
     assert.equal((await (await call('route', addresses)).json()).code, 'PROFILE_TIMEOUT');
     assert.equal(accesses.filter(url => url.hostname === 'api.heigit.org').length, 0);
     upstreamAuth = [new TypeError('fetch failed')];
+    routingReplies = [Response.json({error: {code: 2099}}, {status: 503})];
     const route = await call('route', addresses);
     assert.equal(route.status, 200);
     assert.equal(route.headers.get('Cache-Control'), 'no-store');
@@ -133,7 +141,16 @@ test('worker checks account roles, validates routes and reports upstream failure
     assert.equal(routingMetrics.geocoding.requests, 2);
     assert.equal(routingMetrics.geocoding.providerQuota.limit, 120);
     assert.equal(routingMetrics.geocoding.providerQuota.remaining, 106);
-    assert.deepEqual(routingMetrics.directions, {requests: 1, providerQuota: null});
+    assert.deepEqual(routingMetrics.directions, {requests: 2, providerQuota: null});
+    const suggestions = await call('address', {text: 'Testweg, 12345', country: 'DE'});
+    assert.equal((await suggestions.json()).suggestions[0].houseNumber, '1');
+    routingReplies = [Response.json({error: {code: 2099}}, {status: 503, headers: {'Retry-After': '75'}})];
+    const unavailable = await call('route', addresses);
+    assert.equal(unavailable.status, 503);
+    assert.equal(unavailable.headers.get('Retry-After'), '75');
+    assert.equal((await unavailable.json()).code, 'HEIGIT_ROUTING_UNAVAILABLE');
+    assert.equal(accesses.filter(url => url.pathname.endsWith('/driving-car/json')).length, 3);
+    await Promise.all(background);
   } finally { global.fetch = original; }
 });
 

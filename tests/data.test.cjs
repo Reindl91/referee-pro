@@ -72,3 +72,22 @@ test('keeps unknown metrics distinct from zero and parses legacy driving times',
   assert.equal(seasonFor('2027-01-02'), '2026/27');
   assert.equal(seasonFor('2027-07-02'), '2027/28');
 });
+
+test('structured addresses preserve the legacy profile and resolve only unambiguous venues', () => {
+  require('../assets/address17.js');
+  const {parse, fromProfile, importedVenue, matchVenue} = globalThis.RefProAddress;
+  assert.deepEqual(fromProfile({street: 'Musterstraße 4a', city: '01067 Dresden'}), {
+    street: 'Musterstraße', houseNumber: '4a', postalCode: '01067', city: 'Dresden', country: 'Deutschland'
+  });
+  assert.deepEqual(parse('6020, Innsbruck, Olympiastraße 10, Austria'), {
+    street: 'Olympiastraße', houseNumber: '10', postalCode: '6020', city: 'Innsbruck', country: 'Österreich'
+  });
+  const venues = require('../data/content.json').venues;
+  const assigned = importedVenue({venue: 'Eisstadion Bad Tölz', calendarLocation: 'Eisstadion Bad Tölz'}, venues);
+  assert.equal(assigned.address, 'Am Sportpark 2, 83646 Bad Tölz, Deutschland');
+  const ambiguous = [{city: 'Musterstadt', name: 'Südhalle', address: 'Südweg 3, 12345 Musterstadt'},
+    {city: 'Musterstadt', name: 'Nordhalle', aliases: ['Nordeis'], address: 'Nordweg 1, 12345 Musterstadt'}];
+  assert.equal(matchVenue({venue: 'Musterstadt'}, ambiguous), null);
+  assert.equal(matchVenue({venue: 'Nordeis'}, ambiguous).address.street, 'Nordweg');
+  assert.equal(matchVenue({venue: 'Musterstadt', address: 'Eigenweg 4, 12345 Musterstadt'}, ambiguous), null);
+});

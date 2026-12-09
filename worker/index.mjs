@@ -1,6 +1,7 @@
 import {browserDecision, browserLease, nextUtcDay, quotaError, readBrowserQuota} from './browser-quota.mjs';
 
 const limits = {
+  address: {config: 'ADDRESS_DAILY_LIMIT', max: 150, perUser: 25},
   route: {config: 'ROUTING_DAILY_LIMIT', max: 150, perUser: 15},
   deb: {config: 'DEB_DAILY_LIMIT', max: 30, perUser: 12},
   calendar: {config: 'CALENDAR_DAILY_LIMIT', max: 250, perUser: 12}
@@ -148,6 +149,11 @@ function browserPause(decision) {
 }
 const dailyBrowserError = text => /browser time limit exceeded|daily.{0,30}browser.{0,30}(?:time|limit)|browser.{0,30}tageslimit/i.test(text);
 
+const retryAfter = header => {
+  const delay = /^\d+$/.test(header || '') ? Number(header) : Math.ceil((Date.parse(header) - Date.now()) / 1000);
+  return delay > 0 ? Math.min(delay, 86400) : 0;
+};
+
 async function upstreamJson(url, options, provider, {browserBacked = false, observe} = {}) {
   // Workers flags redirect:error separately. Keep redirects manual so credentials stay on the original host.
   let upstream;
@@ -163,9 +169,7 @@ async function upstreamJson(url, options, provider, {browserBacked = false, obse
       if (dailyBrowserError(details)) throw browserPause(quotaError('exhausted', nextUtcDay()));
     }
     if (upstream.status === 429) {
-      const raw = upstream.headers.get('Retry-After');
-      const retry = /^\d+$/.test(raw || '') ? Number(raw) : Math.ceil((Date.parse(raw) - Date.now()) / 1000);
-      throw new ServiceError(429, provider + ' begrenzt gerade neue Abrufe.', retry > 0 ? Math.min(retry, 86400) : 900);
+      throw new ServiceError(429, provider + ' begrenzt gerade neue Abrufe.', retryAfter(upstream.headers.get('Retry-After')) || 900);
     }
     if ([401, 403].includes(upstream.status)) throw new ServiceError(503, 'Der Zugang zu ' + provider + ' ist nicht freigeschaltet.', 900);
     throw new ServiceError(502, provider + ' antwortet mit HTTP ' + upstream.status + '.', 300);
@@ -187,16 +191,17 @@ function providerObservation(headers) {
   return {limit, remaining, observedAt, resetAt};
 }
 
-async function geocode(address, token, observe) {
+async function geocode(address, token, observe, country) {
   const url = new URL(heigitEndpoints.geocoding, heigit);
-  url.search = new URLSearchParams({text: address, size: '4', 'boundary.country': 'DE'});
+  url.search = new URLSearchParams({text: address, size: '4'});
+  if (country) url.searchParams.set('boundary.country', country);
   const data = await upstreamJson(url, {headers: {Authorization: token}}, 'HeiGIT-Adresssuche', {observe});
-  const postcode = address.match(/\b\d{5}\b/)?.[0];
-  const house = address.match(/\b(\d{1,4}[a-z]?)\s*[,·]?\s*(?=\d{5}\b)/i)?.[1];
-  const matches = (data.features || []).filter(feature => {
+  const postcode = address.match(/\b(\d{4,5})\s+\p{L}/u)?.[1];
+  const house = address.match(/\b(\d{1,4}[a-z]?)(?:\s*[,·]\s*|\s+)(?=\d{4,5}\s+\p{L})/iu)?.[1];
+  const matches = (Array.isArray(data?.features) ? data.features : []).filter(feature => {
     const properties = feature.properties || {};
     const coordinates = feature.geometry?.coordinates;
-    return Array.isArray(coordinates) && coordinates.length === 2 && coordinates.every(Number.isFinite) &&
+    return Array.isArray(coordinates) && coordinates.length === 2 && coordinates.every(Number.isFinite) && Math.abs(coordinates[0]) <= 180 && Math.abs(coordinates[1]) <= 90 &&
       (!postcode || properties.postalcode === postcode) &&
       (!house || String(properties.housenumber || '').toLowerCase() === house.toLowerCase()) &&
       (postcode || Number(properties.confidence) >= 0.8);
@@ -210,9 +215,74 @@ async function geocode(address, token, observe) {
   }
   return point;
 }
+const validCountry = country => typeof country === 'string' && /^(?:[A-Z]{2,3})?$/.test(country);
+
+async function directions(coordinates, token, observe) {
+  const url = heigit + heigitEndpoints.directions;
+  const body = JSON.stringify({coordinates, instructions: false, geometry: false, units: 'm'});
+  for (let attempt = 1; attempt <= 2; attempt++) {
+    let upstream;
+    try {
+      upstream = await fetch(url, {method: 'POST', redirect: 'manual', signal: AbortSignal.timeout(8500),
+        headers: {Authorization: token, 'Content-Type': 'application/json', Accept: 'application/json'}, body});
+    } catch {}
+    observe(upstream?.headers);
+    if (upstream?.ok) {
+      try { return JSON.parse(new TextDecoder().decode(await boundedBody(upstream.body, 2_000_000))); }
+      catch { throw new ServiceError(502, 'HeiGIT hat keine gültigen Routendaten geliefert.', 0, 'HEIGIT_ROUTING_RESPONSE'); }
+    }
+
+    const status = upstream?.status;
+    const wait = retryAfter(upstream?.headers.get('Retry-After'));
+    // ORS can include a numeric error code. Do not retain raw bodies, addresses, tokens or coordinates.
+    const providerCode = await boundedBody(upstream?.body, 8192)
+      .then(bytes => JSON.parse(new TextDecoder().decode(bytes))?.error?.code).catch(() => undefined);
+    console.warn('refpro.heigit.directions', {
+      attempt, status, providerCode: Number.isSafeInteger(providerCode) ? providerCode : undefined, retryAfter: wait || undefined
+    });
+    if ([401, 403].includes(status)) {
+      throw new ServiceError(503, 'HeiGIT hat den Routingzugang abgewiesen. Bitte prüfe die serverseitige Freigabe.', 0, 'HEIGIT_ROUTING_ACCESS');
+    }
+    if (status === 429) throw new ServiceError(429, 'HeiGIT begrenzt gerade neue Routenabrufe.', wait || 60, 'HEIGIT_ROUTING_LIMIT');
+    if (providerCode === 2009 || providerCode === 2010) {
+      throw new ServiceError(422, 'HeiGIT hat für diese Adressen keine befahrbare Verbindung gefunden.', 0, 'HEIGIT_NO_ROUTE');
+    }
+    if (!status || [502, 503, 504].includes(status)) {
+      if (attempt === 1 && wait <= 2) {
+        await new Promise(resolve => setTimeout(resolve, wait ? wait * 1000 : 500));
+        continue;
+      }
+      throw new ServiceError(503, 'HeiGIT kann vorübergehend keine Route berechnen. Kilometer und Fahrtzeit kannst du weiterhin manuell eintragen.',
+        wait || 60, 'HEIGIT_ROUTING_UNAVAILABLE');
+    }
+    throw new ServiceError(502, 'HeiGIT hat die Routenanfrage abgewiesen (HTTP ' + status + ').', 0, 'HEIGIT_ROUTING_UPSTREAM');
+  }
+}
+
+async function addressSuggestions(request, env, user) {
+  requireValue(env.HEIGIT_API_KEY, 503, 'Online-Adressvorschläge sind noch nicht eingerichtet.');
+  const {text, country = 'DE'} = (await jsonBody(request)) || {};
+  requireValue(typeof text === 'string' && text.trim().length >= 5 && text.length <= 180 &&
+    !/[\u0000-\u001f]/.test(text) && validCountry(country), 400, 'Die Suchadresse ist ungültig.');
+  await reserve(env, 'address', user);
+  const url = new URL('/pelias/v1/autocomplete', heigit);
+  url.search = new URLSearchParams({text, size: '5', layers: 'address,street'});
+  if (country) url.searchParams.set('boundary.country', country);
+  const data = await upstreamJson(url, {headers: {Authorization: env.HEIGIT_API_KEY},
+    signal: AbortSignal.timeout(6000)}, 'HeiGIT-Adressvorschläge');
+  const suggestions = (Array.isArray(data?.features) ? data.features : []).slice(0, 5).flatMap(feature => {
+    const p = feature?.properties;
+    const street = p?.street || (p?.layer === 'street' ? p.name : null);
+    if (typeof street !== 'string' || typeof p.label !== 'string') return [];
+    return [{label: p.label, street, houseNumber: p.housenumber, postalCode: p.postalcode,
+      city: p.locality || p.localadmin, country: p.country_a || country}];
+  });
+  return response({suggestions});
+}
 async function route(request, env, user, context) {
   requireValue(env.HEIGIT_API_KEY, 503, 'Die automatische Fahrtberechnung ist noch nicht eingerichtet.');
-  const {origin, destination} = (await jsonBody(request)) || {};
+  const {origin, destination, originCountry = 'DE', destinationCountry = 'DE'} = (await jsonBody(request)) || {};
+  requireValue([originCountry, destinationCountry].every(validCountry), 400, 'Ungültiges Land für die Route.');
   requireValue([origin, destination].every(value => typeof value === 'string' && value.trim().length >= 5 &&
     value.length <= 280 && !/[\u0000-\u001f]/.test(value)), 400, 'Bitte gib vollständige Start- und Zieladressen ein.');
   await reserve(env, 'route', user);
@@ -226,15 +296,12 @@ async function route(request, env, user, context) {
   const geocoding = observe('geocoding');
   try {
     // Let both lookups settle so the final usage report includes a concurrent failed or slow lookup.
-    const lookups = await Promise.allSettled([geocode(origin, env.HEIGIT_API_KEY, geocoding),
-      geocode(destination, env.HEIGIT_API_KEY, geocoding)]);
+    const lookups = await Promise.allSettled([geocode(origin, env.HEIGIT_API_KEY, geocoding, originCountry),
+      geocode(destination, env.HEIGIT_API_KEY, geocoding, destinationCountry)]);
     const failure = lookups.find(lookup => lookup.status === 'rejected');
     if (failure) throw failure.reason;
     const [start, end] = lookups.map(lookup => lookup.value);
-    const data = await upstreamJson(heigit + heigitEndpoints.directions, {
-      method: 'POST', headers: {Authorization: env.HEIGIT_API_KEY, 'Content-Type': 'application/json'},
-      body: JSON.stringify({coordinates: [start, end, start], instructions: false, geometry: false})
-    }, 'HeiGIT-Routing', {observe: observe('directions')});
+    const data = await directions([start, end, start], env.HEIGIT_API_KEY, observe('directions'));
     const segments = data.routes?.[0]?.segments;
     requireValue(segments?.length === 2 && segments.every(segment => Number.isFinite(segment.distance) &&
       Number.isFinite(segment.duration) && segment.distance >= 0 && segment.duration >= 0), 422, 'Für diese Adressen wurde keine Straßenroute gefunden.');
@@ -454,6 +521,7 @@ export default {
       const endpoint = url.pathname.replace(/^\/api\/refpro\//, '');
       const [service, mode] = endpoint.split('/');
       const user = await profile(request, env);
+      if (endpoint === 'address' && request.method === 'POST') return await addressSuggestions(request, env, user);
       if (endpoint === 'route' && request.method === 'POST') return await route(request, env, user, context);
       if (endpoint === 'calendar' && request.method === 'POST') return await calendar(request, env, user);
       if (endpoint === 'health' && request.method === 'GET') {
