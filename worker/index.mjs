@@ -13,6 +13,7 @@ const ttlSeconds = {competitions: 86400, divisions: 86400, schedule: 3600, resul
 const debHost = 'deb-online.live';
 const legacyHost = 'referee-pro-deb.reindlflorian2.workers.dev';
 const pendingDeb = new Map();
+const healthSchema = 1;
 
 class ServiceError extends Error {
   constructor(status, message, retry = 0, code = '') {
@@ -315,10 +316,14 @@ const scheduleRetention = 7 * 86400_000;
 const configuredPlan = env => legacyPlan(env.DEB_SCHEDULE_SOURCES === 'default' ? JSON.stringify(defaultDebSources) : env.DEB_SCHEDULE_SOURCES, debTarget);
 
 function scheduleConfiguration(env) {
+  const browserWorkerUrlConfigured = Boolean(asHttps(env.DEB_UPSTREAM, legacyHost));
+  const browserWorkerTokenPresent = Boolean(env.DEB_UPSTREAM_TOKEN?.trim());
   return {
     accessEnabled: env.DEB_ACCESS_ENABLED === 'true',
     feedConfigured: Boolean(asHttps(env.DEB_FEED_URL)),
-    browserWorkerConfigured: Boolean(asHttps(env.DEB_UPSTREAM, legacyHost) && env.DEB_UPSTREAM_TOKEN),
+    browserWorkerConfigured: browserWorkerUrlConfigured && browserWorkerTokenPresent,
+    browserWorkerUrlConfigured, browserWorkerTokenPresent,
+    cacheBound: Boolean(env.BUDGET),
     browserScheduleSources: configuredPlan(env)?.sources.length ?? 0,
     legacyEndpoints: ['competitions','divisions','schedule','results']
   };
@@ -330,7 +335,7 @@ async function sharedSchedule(request, env) {
   if (!config.feedConfigured && !(config.browserWorkerConfigured && config.browserScheduleSources)) {
     throw new ServiceError(503, 'Für den automatischen Abgleich fehlt ein freigegebener Spielplanfeed oder eine Liste freigegebener Wettbewerbe mit Zugang zum DEB-Worker.', 21_600, 'DEB_SCHEDULE_UNCONFIGURED');
   }
-  requireValue(env.BUDGET, 503, 'Der gemeinsame Spielplanspeicher ist nicht verbunden.');
+  if (!config.cacheBound) throw new ServiceError(503, 'Der gemeinsame Spielplanspeicher ist nicht verbunden.', 3600, 'DEB_CACHE_BINDING_MISSING');
   const legacy = !config.feedConfigured;
   const cacheName = legacy ? browserScheduleCacheName : scheduleCacheName;
   const object = env.BUDGET.get(env.BUDGET.idFromName(cacheName));
@@ -461,7 +466,8 @@ async function refreshSchedule(storage, env, previous) {
       'Der freigegebene Spielplanfeed');
     const feed = RefProScheduleData.feed(data);
     requireValue(feed, 502, 'Der Spielplanfeed enthält kein gültiges Spielverzeichnis.', 3600);
-    return await storeSchedule(storage, previous, feed, {checked:now, expires:now + scheduleLifetime, availableUntil:now + scheduleRetention});
+    return await storeSchedule(storage, previous, feed, {checked:now, loadedGames:feed.games.length,
+      expires:now + scheduleLifetime, availableUntil:now + scheduleRetention});
   } catch (error) {
     return scheduleProblem(storage, previous, error, now, legacySpacing);
   }
@@ -482,8 +488,10 @@ export class Budget {
   constructor(state, env) { this.storage = state.storage; this.env = env; }
 
   async scheduleStatus() {
-    const info = await this.storage.get('schedule:info') ?? {};
-    const plan = configuredPlan(this.env);
+    const [saved, alarm] = await Promise.all([this.storage.get('schedule:info'), this.storage.getAlarm()]);
+    const info = saved ?? {};
+    const feed = asHttps(this.env.DEB_FEED_URL);
+    const plan = feed ? null : configuredPlan(this.env);
     const competitions = plan?.sources.map(source => {
       const {url, org, league, division, phase} = source;
       return {org, league, division, phase, scheduleAt:info.sources?.[url] ?? null, resultsAt:info.results?.[url] ?? null,
@@ -491,9 +499,9 @@ export class Budget {
         ...(info.issues?.['results:' + url] ? {resultIssue:info.issues['results:' + url]} : {})};
     }) ?? [];
     const newest = values => Math.max(0, ...Object.values(values ?? {})) || null;
-    return response({upstream:info.upstream ?? null, scheduleAt:newest(info.sources), resultsAt:newest(info.results),
+    return response({upstream:info.upstream ?? null, scheduleAt:feed ? info.checked ?? null : newest(info.sources), resultsAt:newest(info.results),
       loadedGames:info.loadedGames ?? 0, windowTrimmed:info.windowTrimmed ?? 0,
-      nextAt:info.activeUntil > info.expires ? info.expires ?? null : null, competitions,
+      activeUntil:info.activeUntil ?? null, nextAt:alarm ?? null, competitions,
       ...(info.problem ? {problem:info.problem, problemCode:info.problemCode} : {})});
   }
 
@@ -722,6 +730,41 @@ export class Budget {
   }
 }
 
+async function serviceHealth(env) {
+  const schedule = scheduleConfiguration(env);
+  const issues = [];
+  const cacheName = schedule.feedConfigured ? scheduleCacheName : browserScheduleCacheName;
+  const read = async (label, action) => {
+    try { return await action(); }
+    catch { issues.push(label); return null; }
+  };
+  const [used, logos, calendarProvider, progress] = schedule.cacheBound ? await Promise.all([
+    read('Abrufkontingente und Browser-Run-Status nicht lesbar.', () => budget(env, 'status')),
+    read('Logo-Kontingent nicht lesbar.', () => budget(env, 'logo-status')),
+    read('EasyRef-Anbieterstatus nicht lesbar.', () => budget(env, 'calendar-provider-status')),
+    read('Der gemeinsame Spielplancache antwortet nicht mit einem lesbaren Status.', async () => {
+      const state = await env.BUDGET.get(env.BUDGET.idFromName(cacheName)).fetch('https://budget.invalid/official-schedule-status');
+      if (!state.ok) throw Error('Cache status ' + state.status);
+      return state.json();
+    })
+  ]) : [null, null, null, null];
+  if (!schedule.cacheBound) issues.push('Die Bindung BUDGET für den gemeinsamen Spielplancache und die Kontingente fehlt.');
+  const resetAt = nextUtcDay();
+  const quotas = Object.fromEntries(Object.keys(limits).flatMap(name => {
+    const count = name === 'logos' ? logos?.used : used?.[name];
+    const limit = dailyLimit(env, name);
+    if (!Number.isInteger(count)) return [];
+    return [[name, {used:count, limit, remaining:Math.max(0, limit-count), resetAt,
+      ...(name === 'calendar' ? {perAccountLimit:limits.calendar.perUser, providerRetryAt:calendarProvider?.until > Date.now() ? calendarProvider.until : null} : {})}]];
+  }));
+  const queueLimit = Math.min(dailyLimit(env, 'deb'), limits.deb.perUser);
+  const queueQuota = used ? {used:used.sharedDeb, limit:queueLimit, resetAt,
+    remaining:Math.max(0, Math.min(queueLimit-used.sharedDeb, quotas.deb?.remaining ?? 0))} : null;
+  return response({healthSchema, workerVersion:env.REFPRO_VERSION?.id ?? null,
+    deb:schedule.accessEnabled && (schedule.feedConfigured || schedule.browserWorkerConfigured), feed:schedule.accessEnabled && schedule.feedConfigured,
+    browserRun:used?.browserRun, schedule:{...schedule, progress, queueQuota}, quotas, issues, timezone:'UTC'});
+}
+
 export default {
   async fetch(request, env, context) {
     try {
@@ -733,23 +776,7 @@ export default {
       if (endpoint === 'calendar' && request.method === 'POST') return await calendar(request, env, user);
       if (endpoint === 'health' && request.method === 'GET') {
         requireValue(user.role === 'admin', 403, 'Administratorzugriff erforderlich.');
-        const [used, logos, calendarProvider, scheduleResponse] = await Promise.all([budget(env, 'status'), budget(env, 'logo-status'), budget(env, 'calendar-provider-status'),
-          env.BUDGET.get(env.BUDGET.idFromName(browserScheduleCacheName)).fetch('https://budget.invalid/official-schedule-status')]);
-        const schedule = scheduleConfiguration(env);
-        return response({
-          deb: env.DEB_ACCESS_ENABLED === 'true' && Boolean(env.DEB_FEED_URL || env.DEB_UPSTREAM_TOKEN),
-          browserRun: used.browserRun,
-          feed: env.DEB_ACCESS_ENABLED === 'true' && !!env.DEB_FEED_URL,
-          schedule: {...schedule, progress:scheduleResponse.ok ? await scheduleResponse.json() : null,
-            queueQuota:{used:used.sharedDeb, limit:limits.deb.perUser, remaining:Math.max(0,limits.deb.perUser-used.sharedDeb), resetAt:nextUtcDay()}},
-          quotas: Object.fromEntries(Object.keys(limits).map(name => {
-            const count = name === 'logos' ? logos.used : used[name];
-            const limit = dailyLimit(env, name);
-            return [name, {used:count, limit, remaining:Math.max(0, limit-count), resetAt:nextUtcDay(),
-              ...(name === 'calendar' ? {perAccountLimit:limits.calendar.perUser, providerRetryAt:calendarProvider.until > Date.now() ? calendarProvider.until : null} : {})}];
-          })),
-          timezone: 'UTC'
-        });
+        return await serviceHealth(env);
       }
       if (endpoint === 'deb/feed' && request.method === 'GET' && !url.search) return await sharedSchedule(request, env);
       if (service === 'deb' && endpoint === 'deb/' + mode && request.method === 'GET' && Object.hasOwn(ttlSeconds, mode) && mode !== 'feed') {

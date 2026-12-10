@@ -72,7 +72,9 @@ globalThis.RefProAuth = (() => {
         body: body === undefined ? undefined : JSON.stringify(body)
       });
     } catch {
-      throw Error('Der RefPro-Dienst ist derzeit nicht erreichbar.');
+      const error = Error('Der RefPro-Dienst ist derzeit nicht erreichbar.');
+      error.code = 'REFPRO_NETWORK';
+      throw error;
     } finally { clearTimeout(timeout); }
     const meta = () => ({etag:response.headers.get('ETag') || '',
       refresh:Number(response.headers.get('X-RefPro-Schedule-Refresh')) || 21_600,
@@ -80,10 +82,13 @@ globalThis.RefProAuth = (() => {
     if (options.schedule && response.status === 304) return {data:null, ...meta()};
     const data = await response.json().catch(() => null);
     if (!response.ok || !data) {
-      const error = Error(data?.message || 'Der RefPro-Dienst antwortet mit HTTP ' + response.status + '.');
+      const html = /^text\/html\b/i.test(response.headers.get('Content-Type') || '');
+      const detail = html && response.ok ? 'Cloudflare Pages liefert an der API-Adresse eine Webseite. Prüfe das Pages-Deployment und die API-Route.' :
+        response.ok ? 'Der RefPro-Dienst hat keine gültige JSON-Antwort geliefert.' : 'Der RefPro-Dienst antwortet mit HTTP ' + response.status + '.';
+      const error = Error(data?.message || (path !== 'health' && response.ok ? 'Der RefPro-Dienst ist derzeit nicht erreichbar.' : detail));
       error.retryAfter = Number(response.headers.get('Retry-After')) || 0;
       error.status = response.status;
-      error.code = data?.code || '';
+      error.code = data?.code || (html && response.ok ? 'PAGES_HTML_FALLBACK' : response.ok ? 'REFPRO_INVALID_JSON' : '');
       throw error;
     }
     return options.schedule ? {data, ...meta()} : data;

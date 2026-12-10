@@ -393,14 +393,21 @@
         if (Array.isArray(games)) add('Offiziell zugeordnete Spiele (eigenes Konto)', number(games.filter(game => game.officialId15 && game.deb16?.org).length));
       }
       if (worker.status === 'fulfilled') {
-        const {deb, quotas, browserRun, schedule} = worker.value;
+        const {deb, quotas, browserRun, schedule, healthSchema, workerVersion, issues} = worker.value;
         const resetTime = timestamp => new Date(timestamp).toLocaleString('de-DE', {
           day:'2-digit', month:'2-digit', hour:'2-digit', minute:'2-digit', timeZone:'Europe/Berlin'});
+        add('RefPro-Dienst', healthSchema === 1 ? 'Erreichbar · Worker-Version ' + (workerVersion || 'nicht gemeldet') :
+          'Diese Worker-Version liefert die aktuellen Diagnosedaten nicht. Prüfe, ob die Pages-Vorschau an refpro-api gebunden ist.');
+        for (const issue of issues ?? []) add('Dienstdiagnose', issue);
         add('DEB LIVE', deb ? 'Eingerichtet' : 'Nicht eingerichtet');
         if (schedule) {
           add('Automatischer Spielplanabruf', schedule.accessEnabled ? 'Aktiviert' : 'Deaktiviert · DEB_ACCESS_ENABLED=false');
           add('Freigegebener Spielplanfeed', schedule.feedConfigured ? 'Adresse hinterlegt' : 'Keine gültige Adresse hinterlegt');
           add('DEB-Worker mit Browser Run', schedule.browserWorkerConfigured ? 'Zugang hinterlegt · ' + schedule.legacyEndpoints.join(', ') : 'Zugang nicht vollständig hinterlegt');
+          if (healthSchema === 1 && !schedule.feedConfigured) {
+            add('DEB-Worker-Adresse', schedule.browserWorkerUrlConfigured ? 'Gültig' : 'DEB_UPSTREAM fehlt oder ist ungültig');
+            add('DEB-Worker-Zugangstoken', schedule.browserWorkerTokenPresent ? 'Secret vorhanden' : 'DEB_UPSTREAM_TOKEN fehlt');
+          }
           add('Wettbewerbe für den gemeinsamen Browser-Run-Spielplan', String(schedule.browserScheduleSources ?? 0));
           const progress = schedule.progress;
           if (progress) {
@@ -409,10 +416,15 @@
             add('Erreichbarkeit des DEB-Workers', ({reachable:'Erreichbar',unreachable:'Nicht erreichbar'})[upstream?.reachability] || 'Noch nicht geprüft');
             add('Authentifizierung am DEB-Worker', ({confirmed:'Bestätigt',rejected:'Abgelehnt'})[upstream?.authentication] ||
               (schedule.browserWorkerConfigured ? 'Noch nicht geprüft' : 'Serverzugang fehlt'));
+            if (upstream?.version) add('Antwortversion des DEB-Workers', upstream.version);
             add('Letzter erfolgreicher Spielplanabruf', date(progress.scheduleAt));
             add('Letzter erfolgreicher Ergebnisabruf', date(progress.resultsAt));
             add('Geladene Spiele im gemeinsamen Cache', number(progress.loadedGames));
-            if (progress.nextAt) add('Nächster Versuch der gemeinsamen Warteschlange', date(progress.nextAt));
+            if (!schedule.feedConfigured) {
+              add('Nächster Versuch der gemeinsamen Warteschlange', progress.nextAt ? date(progress.nextAt) :
+                progress.activeUntil > Date.now() ? 'Derzeit kein Folgeabruf geplant. Bei anhaltendem Zustand den Status erneut prüfen.' :
+                  'Kein Folgeabruf geplant. Ein Spielabgleich in der App startet die Warteschlange.');
+            }
             if (progress.problem) add('Letzte allgemeine Abrufstörung', progress.problem + ' (' + (progress.problemCode || 'Abruffehler') + ')');
             if (progress.windowTrimmed) add('Spiele außerhalb des verfügbaren Cachefensters', number(progress.windowTrimmed));
             const competitions = progress.competitions ?? [];
@@ -460,6 +472,15 @@
             day: '2-digit', month: '2-digit', hour: '2-digit', minute: '2-digit', timeZone: 'Europe/Berlin'
           }) : '';
           add('Browser Run · Status', (states[browserRun.state] || 'Unbekannt') + retry);
+          const detail = {
+            'binding-missing':'Die Browser-Run-Bindung BROWSER fehlt.',
+            'binding-unsupported':'Diese Bindung stellt den Cloudflare-Kontingentabruf nicht bereit.',
+            'binding-request-failed':'Cloudflare konnte die Kontingentabfrage nicht abschließen.',
+            'usage-missing':'Cloudflare liefert keine verbrauchte Browserzeit für dieses Konto.',
+            'limits-incomplete':'Cloudflare liefert unvollständige Sitzungslimits.'
+          };
+          if (browserRun.detail) add('Browser Run · Kontingentprüfung', detail[browserRun.detail] ||
+            (/^http-\d{3}$/.test(browserRun.detail) ? 'Cloudflare antwortet mit HTTP ' + browserRun.detail.slice(5) + '.' : 'Unbekannter Fehler'));
           add('Browser Run · Heute (UTC)', browserRun.usedSeconds == null ? 'Nicht verfügbar' :
             time(browserRun.usedSeconds) + ' / ' + time(browserRun.limitSeconds));
           if (browserRun.usedSeconds != null) add('Browser Run · Restkontingent', time(Math.max(0, browserRun.limitSeconds-browserRun.usedSeconds)) +
@@ -468,7 +489,7 @@
             add('Browser Run · Aktive Sitzungen', browserRun.activeSessions + ' / ' + browserRun.maximumSessions);
           }
         }
-      } else add('RefPro-Dienst', worker.reason.message);
+      } else add('RefPro-Dienst', worker.reason.message + (worker.reason.code ? ' (' + worker.reason.code + ')' : ''));
       panel.append(...entries);
       list.replaceChildren(panel);
     } finally { $('refresh-status').disabled = false; }

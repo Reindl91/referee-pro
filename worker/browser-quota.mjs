@@ -20,17 +20,23 @@ export function quotaError(reason, retryAt = 0) {
   return {reason, message: messages[reason], retryAt, ok: false};
 }
 
-// Calling limits() reads the account counters without acquiring a Chromium session.
+// Cloudflare's Puppeteer SDK uses the binding's fetch interface for the read-only limits request.
 export async function readBrowserQuota(binding, now = Date.now()) {
   const baseline = {limitSeconds: freeDailySeconds, reserveSeconds: conservativeReserveSeconds, resetAt: nextUtcDay(now)};
-  if (typeof binding?.limits !== 'function') return {...baseline, usedSeconds: null, reason: 'unavailable'};
+  const unavailable = detail => ({...baseline, usedSeconds: null, reason: 'unavailable', detail});
+  if (!binding) return unavailable('binding-missing');
   try {
-    const limit = await binding.limits();
+    let limit;
+    if (typeof binding.fetch === 'function') {
+      const response = await binding.fetch('https://fake.host/v1/limits');
+      if (!response.ok) return unavailable('http-' + response.status);
+      limit = await response.json();
+    } else if (typeof binding.limits === 'function') limit = await binding.limits();
+    else return unavailable('binding-unsupported');
     const used = limit?.usedBrowserTimeSeconds;
-    if (!Number.isFinite(used) || used < 0 || !Array.isArray(limit.activeSessions) ||
-        !Number.isInteger(limit.allowedBrowserAcquisitions) || !Number.isInteger(limit.maxConcurrentSessions)) {
-      return {...baseline, usedSeconds: null, reason: 'unavailable'};
-    }
+    if (!Number.isFinite(used) || used < 0) return unavailable('usage-missing');
+    if (!Array.isArray(limit.activeSessions) || !Number.isInteger(limit.allowedBrowserAcquisitions) ||
+        !Number.isInteger(limit.maxConcurrentSessions)) return unavailable('limits-incomplete');
     return {
       ...baseline,
       checkedAt: now,
@@ -41,7 +47,7 @@ export async function readBrowserQuota(binding, now = Date.now()) {
       waitMs: Math.max(0, Number(limit.timeUntilNextAllowedBrowserAcquisition) || 0)
     };
   } catch {
-    return {...baseline, usedSeconds: null, reason: 'unavailable'};
+    return unavailable('binding-request-failed');
   }
 }
 

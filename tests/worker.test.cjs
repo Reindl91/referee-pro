@@ -57,8 +57,9 @@ test('the shared alarm advances beyond a failed competition without a second cli
   const env = {SUPABASE_URL:'https://supabase.example.invalid', SUPABASE_PUBLISHABLE_KEY:'fixture', DEB_ACCESS_ENABLED:'true',
     DEB_UPSTREAM:'https://referee-pro-deb.reindlflorian2.workers.dev', DEB_UPSTREAM_TOKEN:'fixture-token',
     DEB_SCHEDULE_SOURCES:JSON.stringify({sources:[{url:failed, org:'DEB', league:'DNL',division:'Division 2'},
-      {url:raw.sourceUrl, org:'DEB', league:'DNL',division:'Division 1'}]}), BROWSER:{async limits() {
-      return {usedBrowserTimeSeconds:0, activeSessions:[], maxConcurrentSessions:2, allowedBrowserAcquisitions:1};
+      {url:raw.sourceUrl, org:'DEB', league:'DNL',division:'Division 1'}]}), BROWSER:{async fetch(endpoint) {
+      assert.equal(endpoint, 'https://fake.host/v1/limits');
+      return Response.json({usedBrowserTimeSeconds:0, activeSessions:[], maxConcurrentSessions:2, allowedBrowserAcquisitions:1});
     }}};
   env.BUDGET = budgetFixture(Budget, env);
   const requests = [], bucket = 'official-schedule-browser-v1';
@@ -85,10 +86,26 @@ test('the shared alarm advances beyond a failed competition without a second cli
     assert.equal(health.progress.upstream.authentication, 'confirmed');
     assert.equal(health.progress.competitions[0].scheduleIssue.code,'DEB_FORMAT');
     assert.equal(health.progress.scheduleAt,now);
+    assert.equal(health.progress.nextAt,env.BUDGET.alarmAt(bucket));
     assert.equal(health.queueQuota.used, 2);
     assert.equal((await (await fetch('deb/feed')).json()).games.length,68);
     assert.equal(requests.length,2);
   } finally { global.fetch = originalFetch; Date.now = originalNow; }
+});
+
+test('Pages forwards the root API request and reports unavailable bindings explicitly', async () => {
+  const {onRequest} = await import('../functions/api/refpro/[[path]].js');
+  const {default:worker} = await import('../worker/index.mjs');
+  const request = new Request('https://preview.example.invalid/api/refpro/health');
+  const missing = await onRequest({request, env:{}});
+  assert.equal(missing.status,503);
+  assert.equal((await missing.json()).code,'PAGES_BINDING_MISSING');
+  const failed = await onRequest({request, env:{REFPRO_API:{async fetch() { throw Error('private configuration'); }}}});
+  assert.equal(failed.status,502);
+  assert.equal((await failed.json()).code,'PAGES_BINDING_FAILED');
+  const bound = await onRequest({request, env:{REFPRO_API:{fetch:forwarded => worker.fetch(forwarded,{}, {})}}});
+  assert.equal(bound.status,401);
+  assert.equal((await bound.json()).message,'Bitte melde dich erneut an.');
 });
 
 test('worker checks account roles, retires routing endpoints and reports upstream failures', async () => {
@@ -100,7 +117,7 @@ test('worker checks account roles, retires routing endpoints and reports upstrea
     SUPABASE_PUBLISHABLE_KEY: 'public-fixture',
     DEB_ACCESS_ENABLED: 'true',
     DEB_UPSTREAM: 'https://referee-pro-deb.reindlflorian2.workers.dev',
-    DEB_UPSTREAM_TOKEN: 'test-upstream-secret'
+    DEB_UPSTREAM_TOKEN: 'test-upstream-secret', REFPRO_VERSION:{id:'version-fixture'}
   };
   env.BROWSER = {async limits() {
     return {usedBrowserTimeSeconds: 0, activeSessions: [], maxConcurrentSessions: 3,
@@ -183,10 +200,18 @@ test('worker checks account roles, retires routing endpoints and reports upstrea
     const health = await call('health');
     assert.equal(health.status, 200);
     const healthData = await health.json();
+    assert.equal(healthData.healthSchema,1);
+    assert.equal(healthData.workerVersion,'version-fixture');
+    assert.equal(healthData.schedule.browserWorkerTokenPresent,true);
+    assert.ok(!JSON.stringify(healthData).includes('test-upstream-secret'));
     assert.deepEqual(Object.keys(healthData.quotas).sort(), ['calendar', 'deb', 'logos']);
     assert.equal(healthData.routing, undefined);
     assert.equal(healthData.routingMetrics, undefined);
     assert.equal(healthData.browserRun.usedSeconds, 0);
+    delete env.BUDGET;
+    const degraded = await call('health');
+    assert.equal(degraded.status,200);
+    assert.match((await degraded.json()).issues.join(' '), /Bindung BUDGET/);
     await Promise.all(background);
   } finally { global.fetch = original; }
 });

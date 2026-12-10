@@ -162,7 +162,7 @@ test('mobile and desktop app migrate, synchronize, resolve conflicts and export 
   const executablePath = process.env.REFPRO_CHROMIUM || (existsSync('/usr/bin/chromium') ? '/usr/bin/chromium' : undefined);
   const browser = await chromium.launch({executablePath, headless: true, args: ['--no-sandbox']});
   const fixture = mocks(), errors = [];
-  let debReads = 0, retiredRequests = 0, logosAvailable = false, deliveredLogos = 0;
+  let debReads = 0, retiredRequests = 0, logosAvailable = false, deliveredLogos = 0, healthHtml = false;
   const originalImage = 'data:image/png;base64,' + (await fs.readFile(path.join(root, 'icon.png'))).toString('base64');
   const contexts = [];
   async function device(viewport) {
@@ -175,7 +175,10 @@ test('mobile and desktop app migrate, synchronize, resolve conflicts and export 
         retiredRequests++;
         return route.abort();
       }
-      if (endpoint.endsWith('/health')) return route.fulfill({json: {deb: true, quotas: {
+      if (endpoint === '/admin/api/refpro/health' || endpoint === '/api/refpro/health' && healthHtml) {
+        return route.fulfill({status:200, contentType:'text/html', body:'<!doctype html><title>RefPro</title>'});
+      }
+      if (endpoint === '/api/refpro/health') return route.fulfill({json: {healthSchema:1, workerVersion:'fixture-worker-version', deb: true, quotas: {
         calendar: {used: 1, limit: 250}, deb: {used: 1, limit: 30}
       },
         schedule:{accessEnabled:true,browserWorkerConfigured:true,browserScheduleSources:1,legacyEndpoints:['schedule','results'],
@@ -833,6 +836,7 @@ test('mobile and desktop app migrate, synchronize, resolve conflicts and export 
 
     await admin.page.getByRole('button', {name: 'Systemstatus'}).click();
     await visible(admin.page.getByText('Privater Speicher', {exact: true}));
+    await visible(admin.page.getByText('Erreichbar · Worker-Version fixture-worker-version', {exact:true}));
     await visible(admin.page.getByText('Kalenderabrufe (RefPro, pro UTC-Tag)', {exact: true}));
     await visible(admin.page.getByText('Geladene Spiele im gemeinsamen Cache', {exact:true}));
     await visible(admin.page.getByText('1 geladen · 0 offen', {exact:true}));
@@ -841,6 +845,9 @@ test('mobile and desktop app migrate, synchronize, resolve conflicts and export 
     assert.equal(await admin.page.getByText(/Routingabrufe|HeiGIT|Adressvorschläge/).count(), 0);
     await visible(admin.page.getByText('Browser Run · Heute (UTC)', {exact: true}));
     await visible(admin.page.getByText('10:12 Min. / 10:00 Min.', {exact: true}));
+    healthHtml = true;
+    await admin.page.getByRole('button', {name:'Aktualisieren', exact:true}).click();
+    await visible(admin.page.getByText(/Cloudflare Pages liefert an der API-Adresse eine Webseite.*PAGES_HTML_FALLBACK/));
 
     const auth = await device({viewport: {width: 760, height: 720}});
     await auth.page.goto(url);
@@ -872,6 +879,7 @@ test('mobile and desktop app migrate, synchronize, resolve conflicts and export 
 
 test('imports a real legacy worker pairing through the shared cache and assigns the DNL fee', {timeout: 45_000}, async () => {
   const {default:worker, Budget} = await import('../worker/index.mjs');
+  const {onRequest} = await import('../functions/api/refpro/[[path]].js');
   const budgetFixture = require('./worker-fixture.cjs');
   const original = global.fetch, originalNow = Date.now;
   let now = Date.UTC(2026, 11, 10, 10);
@@ -882,7 +890,10 @@ test('imports a real legacy worker pairing through the shared cache and assigns 
   const env = {SUPABASE_URL:'https://supabase.example.invalid', SUPABASE_PUBLISHABLE_KEY:'fixture', DEB_ACCESS_ENABLED:'true',
     DEB_UPSTREAM:'https://referee-pro-deb.reindlflorian2.workers.dev', DEB_UPSTREAM_TOKEN:'fixture-token',
     DEB_SCHEDULE_SOURCES:JSON.stringify({sources:[{url:raw.sourceUrl, org:'DEB', league:'DNL', age:'U20', division:'Division 1'}]}),
-    BROWSER:{async limits() { return {usedBrowserTimeSeconds:0, activeSessions:[], maxConcurrentSessions:2, allowedBrowserAcquisitions:1}; }}};
+    BROWSER:{async fetch(endpoint) {
+      assert.equal(new URL(endpoint).pathname, '/v1/limits');
+      return Response.json({usedBrowserTimeSeconds:0, activeSessions:[], maxConcurrentSessions:2, allowedBrowserAcquisitions:1});
+    }}};
   env.BUDGET = budgetFixture(Budget, env);
   const upstreamRequests = [];
   global.fetch = async (input, options) => {
@@ -904,7 +915,8 @@ test('imports a real legacy worker pairing through the shared cache and assigns 
     await context.route('**/api/refpro/**',async route => {
       const target = new URL(route.request().url());
       if (!target.pathname.endsWith('/deb/feed')) return route.fulfill({json:{logos:[]}});
-      const result = await worker.fetch(new Request(target,{headers:route.request().headers()}),env,{});
+      const request = new Request(target,{headers:route.request().headers()});
+      const result = await onRequest({request, env:{REFPRO_API:{fetch:forwarded => worker.fetch(forwarded,env,{})}}});
       return route.fulfill({status:result.status,headers:Object.fromEntries(result.headers),body:await result.text()});
     });
     const page = await context.newPage();
