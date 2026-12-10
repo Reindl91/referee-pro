@@ -1718,6 +1718,8 @@ test('keeps the RefPro home header, private profile photo and statistics usable 
     {id:'done-1',season:'2025/26',date:'2025-11-12',status:'Absolviert',home:'SC Riessersee',away:'EV Füssen',fee:100,feeConfirmed:true,km:50},
     {id:'next-1',season:'2026/27',date:'2027-01-08',status:'Eingeteilt',home:'EC Bad Tölz',away:'EV Füssen',fee:130}
   ],expenses:[],rules:[],receipts:[],coaches:[],rates:{}},files:{}}});
+  fixture.snapshots.set(ids.b,{revision:1,snapshot:{db:{profile:{...profile,name:'Anderer Testnutzer',givenName17:'Anderer'},
+    games:[],expenses:[],rules:[],receipts:[],coaches:[],rates:{}},files:{}}});
   try {
     const mobile = await browser.newContext({...devices['iPhone 13'],colorScheme:'dark'});
     await mobile.route('https://ltvfbktnretrccmqotbv.supabase.co/**',fixture.intercept);
@@ -1763,6 +1765,7 @@ test('keeps the RefPro home header, private profile photo and statistics usable 
     await visible(page.getByText('Servus, Fiktiv!',{exact:true}));
     await page.getByRole('button',{name:'Mein Profil',exact:true}).click();
     await visible(page.getByRole('heading',{name:'Profil & Einstellungen'}));
+    await mobile.setOffline(false);
     const desktop = await browser.newContext({viewport:{width:1366,height:768},colorScheme:'light'});
     await desktop.route('https://ltvfbktnretrccmqotbv.supabase.co/**',fixture.intercept);
     const desktopPage = await desktop.newPage();
@@ -1773,7 +1776,7 @@ test('keeps the RefPro home header, private profile photo and statistics usable 
     await otherContext.route('https://ltvfbktnretrccmqotbv.supabase.co/**',fixture.intercept);
     const otherPage = await otherContext.newPage();
     await login(otherPage,url,'b',true);
-    await otherPage.waitForFunction(() => RP17.active() && document.querySelector('.rp18-header [aria-label="Mein Profil"]'));
+    await visible(otherPage.getByText('Schiedsrichter Anderer',{exact:true}));
     assert.equal(await otherPage.locator('.rp18-header img[src^="data:"]').count(),0);
     await desktopPage.getByRole('button',{name:'Mein Profil',exact:true}).click();
     await waitSynced(desktopPage);
