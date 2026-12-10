@@ -29,14 +29,17 @@ const RP17 = (() => {
       items.forEach((item,index) => {
         const {label,detail} = states[index];
         const text = detail ? label + ' · ' + detail : label;
-        if (item.textContent !== text) item.textContent = text;
+        const status = item.querySelector('[data-file-status-text]');
+        if (status.textContent !== text) status.textContent = text;
+        item.querySelector('button').hidden = label !== 'Upload fehlgeschlagen';
       });
     } catch { /* Leave the pending label visible if IndexedDB is temporarily unavailable. */ }
   }
 
   function fileStatus(key) {
     return uid ? '<small class="muted" role="status" data-file-sync-key="' + esc(key) +
-      '">Synchronisation ausstehend</small>' : '';
+      '"><span data-file-status-text>Synchronisation ausstehend</span> ' +
+      '<button type="button" class="secondary" hidden onclick="RP17.syncNow()">Upload erneut versuchen</button></small>' : '';
   }
   const htmlQuote = value => esc(JSON.stringify(value));
   const contentFiles = ['rules', 'fees', 'venues', 'leagues', 'messages', 'results'];
@@ -44,6 +47,7 @@ const RP17 = (() => {
   function sanitized(value) {
     const clean = RefProData.cleanDb(value);
     clean.profile = {...defaults.profile, ...clean.profile};
+    if (clean.profile.avatar18 !== undefined && !RefProProfile.accepted(clean.profile.avatar18)) delete clean.profile.avatar18;
     return clean;
   }
 
@@ -269,7 +273,10 @@ const RP17 = (() => {
   function showSync(state, text) {
     syncState = state;
     message = text;
-    if (state === 'ok') RP17Setup.afterSync();
+    if (state === 'ok') {
+      if (unlocked && RefProProfile.restore(login?.user.email)) RefProProfile.header(db.profile);
+      RP17Setup.afterSync();
+    }
     RP17Beta.activity(state);
     const label = $('#rp17-sync-status');
     if (label) label.textContent = text;
@@ -304,6 +311,7 @@ const RP17 = (() => {
       (isLogin ? '<label class="rp17-check"><input name="remember" type="checkbox" checked> Angemeldet bleiben</label>' : '') +
       (isSignUp && registration === 'invite' ? (inviteCode ? '<p>Persönliche Einladung erkannt. Verwende die E-Mail-Adresse, an die sie gerichtet ist.</p>' :
         field('Einladungscode','invite','','text','required maxlength="64" autocomplete="off"')) : '') +
+      (isSignUp ? '<details><summary>Profilbild auswählen (optional)</summary>' + RefProProfile.picker() + '</details>' : '') +
       (isSignUp ? '<p>Bestätige deine E-Mail-Adresse.' + (['manual','invite'].includes(registration) ? ' Anschließend schaltet die Administration dein Konto frei.' : '') + '</p>' : '') +
       '<div class="row"><button>' + action + '</button>' +
       (isLogin && passkeys ? '<button class="secondary" type="button" onclick="RP17.passkeyLogin()">Mit Passkey anmelden</button>' : '') + '</div></form>' +
@@ -319,6 +327,7 @@ const RP17 = (() => {
   }
 
   function draw() {
+    RefProProfile.header(unlocked && uid ? db.profile : null);
     if (unlocked && db.ui17) {
       if (['next', 'past'].includes(db.ui17.gameTab)) gameTab14 = db.ui17.gameTab;
       for (const name of ['month', 'league', 'age', 'state']) {
@@ -350,6 +359,8 @@ const RP17 = (() => {
       return;
     }
     legacyRender();
+    if (tab === 'Home' && uid && RefProProfile.firstName(db.profile))
+      $('#main h1')?.insertAdjacentHTML('afterend', '<p class="rp18-greeting">Servus, ' + esc(RefProProfile.firstName(db.profile)) + '!</p>');
     if (tab === 'Profil') $('#main h1')?.insertAdjacentHTML('afterend', accountPanel());
     if (syncState === 'conflict' || uid) $('#main').insertAdjacentHTML('afterbegin',
       '<p id="rp17-conflict-banner" class="card rp14-warning" ' + (syncState !== 'conflict' || tab === 'Profil' ? 'hidden' : '') +
@@ -395,7 +406,7 @@ const RP17 = (() => {
     event.preventDefault();
     const form = event.target;
     const values = new FormData(form);
-    const button = form.querySelector('button');
+    const button = form.querySelector('button:not([type=button])');
     const email = String(values.get('email')).trim(), password = values.get('password');
     const auth = RefProAuth.client.auth;
     button.disabled = true;
@@ -410,6 +421,7 @@ const RP17 = (() => {
         if (RP17Beta.registration()==='closed') throw {code:'signup_disabled'};
         const data = RP17Beta.registration()==='invite' ? {refpro_invite:inviteCode || String(values.get('invite') || '').trim()} : {};
         RefProAuth.result(await auth.signUp({email,password,options:{emailRedirectTo:RefProAuth.redirect(),data}}));
+        RefProProfile.stage(email,values.get('avatar18'));
         inviteCode = '';
         setAuthMessage('Prüfe dein Postfach und bestätige deine E-Mail-Adresse.');
       } else {
@@ -801,6 +813,12 @@ const RP17 = (() => {
       if (value?.schema) install(value);
     } catch {}
     parseLink();
+    if (location.hash === '#profil') {
+      tab = 'Profil';
+      const url = new URL(location.href);
+      url.hash = '';
+      history.replaceState(null,'',url.href);
+    }
     await stripOldSecrets();
     legacy = await legacyAvailable().catch(() => localDataExists());
     login = await RefProAuth.session().catch(() => null);
@@ -870,7 +888,8 @@ const RP17 = (() => {
   render = draw;
   save = saveLocal;
   const oldGo = go;
-  go = target => { if (target==='Coaching' && !RP17Beta.has('coaching')) return; dirty = false; oldGo(target); engine?.schedule(); };
+  const mayNavigate = () => !dirty || confirm('Ungespeicherte Eingaben verwerfen?');
+  go = target => { if (target==='Coaching' && !RP17Beta.has('coaching') || !mayNavigate()) return; dirty = false; oldGo(target); engine?.schedule(); };
   pdfDB = () => RefProSync.open(uid);
   pdfAction = async (mode, key, value) => {
     const result = await RefProSync.file(uid, mode, key, value);
@@ -882,7 +901,7 @@ const RP17 = (() => {
   sync15 = refreshContent;
 
   return {
-    active, boot, authSubmit, openAuth, registrationLoaded, useLocal, verifyLink, cancelLink, changePassword, checkAccount, signOut,
+    active, boot, mayNavigate, authSubmit, openAuth, registrationLoaded, useLocal, verifyLink, cancelLink, changePassword, checkAccount, signOut,
     passkeyLogin, registerPasskey, calendarLink, saveCalendar, sensitiveField, editSensitive, readSensitive, saveProfile, storeProfile, viewReady, fileStatus, refreshFileStatuses, importLocal, review, resolve, backupReview, useBackupItem, exportFile,
     queueSync: () => engine?.schedule(), syncNow: () => engine?.run(undefined, true), showSync, get nowActive() { return unlocked; }, get uid() { return uid; }
   };

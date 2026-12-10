@@ -1,0 +1,74 @@
+const test = require('node:test');
+const assert = require('node:assert/strict');
+const {createHash} = require('node:crypto');
+require('../assets/data17.js');
+require('../assets/statistics18.js');
+
+test('combines season and competition filters and separates planned revenue from paid and recorded amounts', () => {
+  const games = [
+    {id:'a', season:'2026/27', date:'2026-10-12', org:'DEB', league:'U17', state:'done', fee:125, paid:true, km:80, actualTravel17:22, actualExtra:5},
+    {id:'b', season:'2026/27', date:'2026-10-12', org:'DEB', league:'U17', state:'done', fee:100, km:60},
+    {id:'c', season:'2026/27', date:'2026-10-12', org:'BEV', league:'U17', state:'done', fee:80, km:50},
+    {id:'d', season:'2026/27', date:'2026-11-12', org:'DEB', league:'U17', state:'future', fee:115, km:60},
+    {id:'e', season:'2026/27', date:'2026-10-12', org:'DEB', league:'U17', state:'excluded', fee:999, km:50}
+  ];
+  const expenses = [{gameId:'a',season:'2026/27',date:'2026-10-12',amount:3},{season:'2026/27',date:'2026-10-12',amount:21}];
+  const result = RefProStatistics.calculate({games,expenses,defaultRate:.3,filters:{season:'2026/27',org:'DEB',league:'U17'},
+    classifyGame:game=>({...game,month:game.date.slice(0,7)}),stateOf:game=>game.state});
+  assert.equal(result.done.length,2);
+  assert.equal(result.actual.fee,225);
+  assert.equal(result.actual.paidFee,125);
+  assert.equal(result.actual.costRecorded,22);
+  assert.equal(result.actual.costEstimated,18);
+  assert.equal(result.actual.other,8);
+  assert.equal(result.actual.surplus,177);
+  assert.equal(result.planned.fee,115);
+  assert.equal(result.months.length,2);
+});
+
+test('migration simulation resumes verified private documents and leaves an email collision and admin intact', async () => {
+  const {plan,simulate,rollbackSimulation} = await import('../scripts/refpro-migration18.mjs');
+  const id = '00000000-0000-4000-8000-000000000001';
+  const collision = '00000000-0000-4000-8000-000000000002';
+  const admin = '00000000-0000-4000-8000-000000000003';
+  const bytes = Buffer.from('fake private pdf');
+  const hash = createHash('sha256').update(bytes).digest('hex');
+  const path = id + '/v17/' + hash;
+  const user = {id, provider:'email', identities:1, email:'one@example.invalid', passwordHash:'$2b$12$' + 'x'.repeat(53),
+    role:'beta',status:'active',confirmed:true, workspace:{db:{profile:{avatar18:'rink'},games:[{id:'one',fee:125}]},
+      files:{'game15:one':{hash,size:bytes.length,type:'application/pdf'}}},files:[{path,size:bytes.length,sha256:hash}]};
+  const source = {environment:'fixture-source',isolated:true,account: requested => requested === id ? user : {...user,id:requested,
+    email:'protected@example.invalid',role:requested === admin ? 'admin' : 'referee',workspace:{db:{},files:{}},files:[]},
+    read:(owner,key) => owner === id && key === path ? bytes : null};
+  const items = new Map(), files = new Map();
+  const target = {environment:'fixture-target',isolated:true,
+    find:(account,email) => items.get(account) ?? (email === 'protected@example.invalid' ? {id:admin} : null),
+    reserve:(_user,signature) => {
+      if (!items.has(id)) items.set(id,{id,migration:{state:'copying',signature}});
+      return items.get(id).migration;
+    },
+    read:(_marker,key) => files.get(key),
+    write:(_marker,file,data) => files.set(file.path,data),
+    complete:(marker,original) => {
+      marker.state = 'complete';
+      items.get(id).user = structuredClone(original);
+    },
+    rollback:(account,signature) => {
+      if (items.get(account)?.migration.signature !== signature) return false;
+      items.delete(account); files.delete(path); return true;
+    }};
+  const approval = {source,target,approvedIds:[id,collision,admin]};
+  assert.deepEqual((await plan(approval)).accounts.map(row=>row.state),['ready','identity-conflict','protected-role-or-status']);
+  assert.equal(items.size,0);
+  await assert.rejects(simulate({...approval,onProgress:()=>{throw Error('interrupted');}}),/interrupted/);
+  assert.equal((await plan(approval)).accounts[0].state,'copying');
+  const result = await simulate(approval);
+  assert.equal(result.accounts[0].state,'complete');
+  assert.equal(files.size,1);
+  assert.equal(items.get(id).user.workspace.db.games[0].fee,125);
+  assert.equal(items.get(id).user.workspace.db.profile.avatar18,'rink');
+  assert.equal((await simulate(approval)).accounts[0].state,'complete');
+  await assert.rejects(simulate({...approval,target:{...target,isolated:false}}),/isolated/);
+  assert.equal(await rollbackSimulation(target,result.accounts[0]),true);
+  assert.equal(files.size,0);
+});

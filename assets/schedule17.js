@@ -71,7 +71,7 @@ globalThis.RefProSchedule = (() => {
   }
 
   function index(feeds) {
-    const byKey = new Map(), byDate = new Map(), conflicts = new Map(), coveredKeys = new Set(), rollingKeys = new Set(), coverages = [], sourceStates = new Map();
+    const byKey = new Map(), byOfficialId = new Map(), byDate = new Map(), conflicts = new Map(), coveredKeys = new Set(), rollingKeys = new Set(), coverages = [], sourceStates = new Map();
     for (const feed of feeds) {
       if (!feed) continue;
       if (feed.coverage) coverages.push(feed.coverage);
@@ -95,16 +95,20 @@ globalThis.RefProSchedule = (() => {
     }
     for (const row of byKey.values()) {
       if (conflicts.has(row.key)) continue;
+      if (row.key.startsWith('deb-online.live:')) {
+        if (!byOfficialId.has(row.id)) byOfficialId.set(row.id, []);
+        byOfficialId.get(row.id).push(row);
+      }
       if (!byDate.has(row.date)) byDate.set(row.date, []);
       byDate.get(row.date).push(row);
     }
-    return {byKey, byDate, conflicts, coveredKeys, rollingKeys, coverages, sourceStates};
+    return {byKey, byOfficialId, byDate, conflicts, coveredKeys, rollingKeys, coverages, sourceStates};
   }
 
   function match(game, schedules, content) {
     if (game.officialKey17 || game.officialId15) {
       const candidates = game.officialKey17 ? [schedules.byKey.get(game.officialKey17)].filter(Boolean) :
-        [...schedules.byKey.values()].filter(row => row.id === game.officialId15 && row.key.startsWith('deb-online.live:'));
+        schedules.byOfficialId.get(game.officialId15) ?? [];
       return candidates.length === 1 && !schedules.conflicts.has(candidates[0].key) ? {state:'matched', row:candidates[0]} : {state:'pending'};
     }
     const matches = (schedules.byDate.get(game.date) ?? []).map(row => compare(game, row, content)).filter(Boolean)
@@ -116,7 +120,7 @@ globalThis.RefProSchedule = (() => {
     const missingSources = relevant.filter(source => !source.checked || source.incomplete);
     const foundNoGame = relevant.length > 0 && !missingSources.length && relevant.every(source => source.from <= game.date && source.to >= game.date);
     const [top, next] = matches;
-    if (!top) return {state:covered || foundNoGame ? 'unmatched' : 'pending'};
+    if (!top) return {state:covered || foundNoGame ? 'unmatched' : relevant.some(source => source.scheduleError) ? 'error' : 'pending'};
     const coveredMatch = schedules.coveredKeys.has(top.row.key);
     const uniqueStrongMatch = !next && !missingSources.length && top.strong && schedules.rollingKeys.has(top.row.key);
     if (!top.supported || !(coveredMatch || uniqueStrongMatch) || next && top.rank - next.rank < 10) {
@@ -182,5 +186,33 @@ globalThis.RefProSchedule = (() => {
     }
     return next;
   }
-  return {index, match, apply, complete, competitionSources, sourceMatches};
+
+  function priorityTargets(games, sources, content, now = Date.now()) {
+    const hours = 3600_000, lookup = new Map(sources.map(source => [source.url, source]));
+    const fixtures = new Map(), results = new Map();
+    const add = (map, url, weight) => map.set(url, (map.get(url) ?? 0) + weight);
+    for (const game of games) {
+      if (game.historyImport17 || ['Abgesagt', 'Abgelehnt'].includes(game.status)) continue;
+      const hoursAway = (RefProScheduleData.startAt(game) - now)/hours;
+      if (!Number.isFinite(hoursAway) || hoursAway < -72 || hoursAway > 72) continue;
+      if (game.officialId15) {
+        const url = RefProScheduleData.url(game.deb16?.scheduleSource, 'schedule');
+        const source = lookup.get(url);
+        if (url && hoursAway <= -2 && !game.resultManual15 && (!complete(game) || !game.result15?.source) &&
+            (!source?.resultsChecked || source.resultsChecked < now - 4*hours)) add(results, url, 80 - Math.abs(hoursAway));
+        continue;
+      }
+      if (!(game.calendarUid || game.uid) || !game.home || !game.away) continue;
+      const {shared, other} = competitionSources(game, content);
+      for (const url of shared.length ? shared : other) {
+        const state = lookup.get(url);
+        if (state?.archivedBefore && game.date >= state.archivedBefore) continue;
+        if (state?.checked >= now - 24*hours && !state.incomplete) continue;
+        add(fixtures, url, 78 - Math.abs(hoursAway) + (shared.length ? 5 : 0));
+      }
+    }
+    const ranked = map => [...map].sort((a,b) => b[1] - a[1] || a[0].localeCompare(b[0])).slice(0,12).map(([url]) => url);
+    return {urls:ranked(fixtures), resultUrls:ranked(results)};
+  }
+  return {index, match, apply, complete, competitionSources, sourceMatches, priorityTargets};
 })();

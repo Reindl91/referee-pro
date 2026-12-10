@@ -45,7 +45,7 @@ globalThis.RefProVenueStats = (() => {
   const filters = {};
   const number = value => value == null ? '—' : Number(value).toLocaleString('de-DE',{maximumFractionDigits:2});
   function panel() {
-    const games = db.games.filter(game => state12(game) === 'done' && active14(game));
+    const games = RefProStatistics.visibleGames(db.games.filter(game => state12(game) === 'done' && active14(game)));
     const metrics = calculate(games,central15?.venues ?? [],db.profile.cost,filters);
     const filter = (key,label,values) => '<label>' + label + '<select oninput="RefProVenueStats.set(\'' + key + '\',this.value)">' +
       '<option value="">Alle</option>' + [...new Set(values.filter(Boolean))].sort(key === 'league' ? RefProFees.compareClasses : undefined).map(value =>

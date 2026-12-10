@@ -310,7 +310,7 @@ render = () => {
     '<button class="secondary" onclick="RP17Setup.open()">Einrichtungsassistent öffnen</button>');
   RP17Setup.ready();
   if (tab === 'Spiele') $('#main').insertAdjacentHTML('beforeend', RP17Features.gamesPanel());
-  if (tab === 'Statistik') $('#main h1')?.insertAdjacentHTML('afterend', RP17Reports.financePanel() + RefProVenueStats.panel());
+  if (tab === 'Statistik') $('#main').insertAdjacentHTML('beforeend', RefProVenueStats.panel());
   if (tab === 'Finanzen') {
     // Replace legacy payment tracking with the direct-at-game income model.
     $('#main').innerHTML = '<h1>Finanzen</h1>' + RP17Reports.financePanel() + RP17Features.expenses() +

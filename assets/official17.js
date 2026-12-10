@@ -67,26 +67,12 @@ globalThis.RefProOfficial = (() => {
 
   function prioritize(games) {
     if (!RP17.active() || !navigator.onLine || priorityTask) return priorityTask;
-    const weights = new Map();
-    const loaded = snapshot?.stale ? [] : snapshot?.data.sourceStates ?? [];
-    const recent = Date.now() - 3 * 86400_000;
-    const oldest = new Date(Date.now() - 120 * 86400_000).toISOString().slice(0,10);
-    for (const game of games) {
-      if (!(game.calendarUid || game.uid) || game.officialId15 || game.historyImport17 || !game.home || !game.away ||
-          ['Abgesagt','Abgelehnt'].includes(game.status) || game.date < oldest) continue;
-      const {shared, other} = RefProSchedule.competitionSources(game, central15);
-      for (const url of shared.length ? shared : other) {
-        if (loaded.some(source => source.archivedBefore && game.date >= source.archivedBefore && RefProSchedule.sourceMatches(source.url,url))) continue;
-        if (loaded.some(source => RefProSchedule.sourceMatches(source.url,url) && source.checked > recent && !source.incomplete)) continue;
-        weights.set(url, (weights.get(url) ?? 0) + (shared.length ? 3 : 1));
-      }
-    }
-    const urls = [...weights].sort((a,b) => b[1]-a[1]).slice(0,12).map(([url]) => url);
-    const key = [...urls].sort().join('\n');
+    const hints = RefProSchedule.priorityTargets(games, snapshot?.stale ? [] : snapshot?.data.sourceStates ?? [], central15);
+    const key = hints.urls.length || hints.resultUrls.length ? JSON.stringify(hints) : '';
     if (!key || key === priorityKey && Date.now() - priorityAt < 3600_000) return;
     priorityKey = key;
     priorityAt = Date.now();
-    priorityTask = RefProAuth.service('deb/priorities', {urls}).catch(() => {
+    priorityTask = RefProAuth.service('deb/priorities', hints).catch(() => {
       priorityAt = Date.now() - 55 * 60_000;
     }).finally(() => { priorityTask = null; });
     return priorityTask;
@@ -129,6 +115,28 @@ globalThis.RefProOfficial = (() => {
     editGame(gameId);
   }
 
+  function status(game) {
+    if (!game.officialId15 && !(game.calendarUid || game.uid || game.officialPending17) ||
+        game.historyImport17 || ['Abgesagt','Abgelehnt'].includes(game.status)) return '';
+    if (game.officialId15) {
+      if (game.resultManual15) return 'Ergebnis manuell gepflegt';
+      const checked = Date.parse(game.result15?.checked || '');
+      const source = snapshot?.data.sourceStates?.find(row => row.url === game.deb16?.scheduleSource);
+      const time = isComplete(game) ? checked : Math.max(checked || 0, (source?.resultsChecked ?? 0));
+      const when = time > 0 ? new Intl.DateTimeFormat('de-DE',{dateStyle:'medium',timeStyle:'short',timeZone:'Europe/Berlin'}).format(time) : '';
+      const waiting = game.date <= today() && !isComplete(game);
+      const state = waiting && (source?.resultError || message) ? 'Ergebnisabruf gestört' : waiting ? 'Ergebnis ausstehend' : 'Offiziell zugeordnet';
+      return when ? state + ' · Geprüft am ' + when : state;
+    }
+    const answer = candidates(game);
+    if (answer.state === 'review') return answer.ambiguous ? 'Mehrdeutige Zuordnung · Auswahl erforderlich' : 'Spielzuordnung bitte prüfen';
+    if (answer.state === 'duplicate') return 'Begegnung bereits einem anderen Einsatz zugeordnet';
+    if (answer.state === 'unmatched') return 'Keine Begegnung im geprüften Spielplan';
+    if (answer.state === 'error' || message && answer.state === 'pending') return 'Spielplanabruf gestört · erneuter Versuch folgt';
+    if (answer.state === 'matched') return 'Spielzuordnung verfügbar';
+    return 'Spielplanabruf ausstehend';
+  }
+
   function details(game) {
     const metadata = game.deb16 ?? {};
     const choices = reviews.get(game.id) ?? candidates(game).choices;
@@ -138,7 +146,7 @@ globalThis.RefProOfficial = (() => {
       (game.officialId15 ? '<p>' + esc([metadata.org, game.officialLeague17, metadata.age, metadata.division, metadata.phase,
         metadata.number ? 'Spielnummer ' + metadata.number : ''].filter(Boolean).join(' · ')) + '</p>' + links.map(([url, name]) =>
         '<a class="btn secondary" target="_blank" rel="noopener noreferrer" href="' + esc(url) + '">' + name + '</a>').join(' ') :
-        '<p>' + (choices?.length ? 'Wähle die passende Einteilung aus dem offiziellen Spielplan.' : 'Dieses Spiel wartet auf einen eindeutigen Spielplantreffer.') + '</p>' +
+        '<p>' + (choices?.length ? 'Wähle die passende Einteilung aus dem offiziellen Spielplan.' : esc(status(game) || 'Spielplanabruf ausstehend')) + '</p>' +
         (!choices?.length && message ? '<p class="muted">Der offizielle Abgleich wird später erneut versucht.</p>' : '')) +
       (choices ?? []).map(row => '<button type="button" class="secondary" onclick="RefProOfficial.select(' +
         esc(JSON.stringify(game.id)) + ',' + esc(JSON.stringify(row.key)) + ')">' + esc(label(row)) + '</button>').join('') + '</section>';
@@ -179,5 +187,5 @@ globalThis.RefProOfficial = (() => {
       (pending ? ' ' + pending + ' Spielzuordnungen oder Ergebnisse warten auf Abgleich.' : '') +
       (pending && message ? ' Der Abruf wird später erneut versucht.' : '');
   }
-  return {load, prioritize, due:() => Date.now() >= nextRead, candidates, select, details, sync, review, label};
+  return {load, prioritize, due:() => Date.now() >= nextRead, candidates, select, details, status, sync, review, label};
 })();

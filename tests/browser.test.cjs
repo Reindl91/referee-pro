@@ -823,7 +823,7 @@ test('mobile and desktop app migrate, synchronize, resolve conflicts and export 
     assert.equal(await pcTrip.locator('.rp17-club-badge img').count(), 1);
     await pcTrip.getByRole('button', {name: 'Abbrechen', exact: true}).click();
     await nav(pc.page, 'Statistik');
-    await pc.page.getByRole('button', {name: 'Gesamt mit aktueller Einteilung'}).click();
+    await visible(pc.page.getByRole('button', {name: /Zukünftige Einsätze/}));
     const standings = pc.page.locator('section.card').filter({has: pc.page.getByRole('heading', {name: 'Vereinsstatistik'})});
     await visible(standings.locator('li').filter({hasText: 'EV Füssen'}).locator('img'));
     logosAvailable = true;
@@ -1522,11 +1522,14 @@ test('handles Pages redirects and the auth lifecycle after the first service wor
     page.setDefaultTimeout(7500);
     clickConfirm(page);
     page.on('response', response => {
-      if (response.fromServiceWorker()) unexpected.push(response.url());
+      if (response.fromServiceWorker() && response.request().isNavigationRequest()) {
+        const path = new URL(response.url()).pathname;
+        if (response.status() === 200 && !['/','/admin/','/admin/index.html'].includes(path)) unexpected.push(path);
+      }
     });
     await page.goto(url + '/index.html');
     assert.equal(page.url(), url + '/');
-    await visible(page.getByText('EISHOCKEY · 0.17-beta.3', {exact:true}));
+    await visible(page.getByText('EISHOCKEY · 0.18.0-rc.1', {exact:true}));
     const installedApp = await page.evaluate(async () => {
       const manifestURL = document.querySelector('link[rel=manifest]').href;
       const manifest = await (await fetch(manifestURL)).json();
@@ -1567,6 +1570,14 @@ test('handles Pages redirects and the auth lifecycle after the first service wor
     await page.getByRole('link',{name:'Zur App'}).click();
     assert.equal(page.url(),url + '/');
     assert.deepEqual(unexpected,[]);
+    const sheets = await page.evaluate(async () => {
+      const cache = await caches.open('refpro-shell-0.18.0-rc.1');
+      return Promise.all(['/','/admin/','/index.html','/admin/index.html'].map(async path => {
+        const response = await cache.match(path);
+        return response ? [response.status,response.redirected] : null;
+      }));
+    });
+    assert.deepEqual(sheets,[[200,false],[200,false],null,null]);
   } finally { await browser.close(); instance.close(); }
 });
 
@@ -1653,7 +1664,7 @@ test('replaces a worker with cached redirected HTML and retains local data', {ti
       preference:localStorage.getItem('refpro-test-preference')
     }));
     assert.deepEqual(retained,{file:'local document',preference:'kept'});
-    assert.equal((await page.reload()).fromServiceWorker(),false);
+    assert.equal((await page.reload()).status(),200);
   } finally { await browser.close(); instance.close(); }
 });
 
@@ -1663,7 +1674,7 @@ test('offers a service worker update, protects a draft and keeps local files aft
   const {instance,url}=await server((target,response)=>{
     if (target.pathname!=='/sw.js') return false;
     response.writeHead(200,{'Content-Type':'application/javascript','Cache-Control':'no-cache'});
-    response.end(update ? original.replace(/^self\.addEventListener\('install'.*\n/m, '') : original);
+    response.end(update ? original.replace(/const BUILD = '[^']+';/, "const BUILD = '0.18.0-rc.2';") : original);
     return true;
   });
   const executablePath=process.env.REFPRO_CHROMIUM || (existsSync('/usr/bin/chromium') ? '/usr/bin/chromium' : undefined);
@@ -1692,5 +1703,73 @@ test('offers a service worker update, protects a draft and keeps local files aft
     await Promise.all([page.waitForEvent('framenavigated',{timeout:8500}),apply.click()]);
     await visible(page.locator('#nav button').first());
     assert.equal(await page.evaluate(async ()=>(await pdfAction('readonly','game15:update-fixture')).text()),'local document');
+  } finally { await browser.close(); instance.close(); }
+});
+
+test('keeps the RefPro home header, private profile photo and statistics usable on mobile and desktop', {timeout: 38_000}, async () => {
+  const {instance,url} = await server(undefined,true);
+  const browser = await browserForSafariRegression();
+  const fixture = mocks();
+  const profile = {season:'2026/27',name:'Fiktiv Muster',givenName17:'Fiktiv',setup17:{done:true},cost:.3};
+  fixture.snapshots.set(ids.a,{revision:1,snapshot:{db:{profile,games:[
+    {id:'done-1',season:'2025/26',date:'2025-11-12',status:'Absolviert',home:'SC Riessersee',away:'EV Füssen',fee:100,feeConfirmed:true,km:50},
+    {id:'next-1',season:'2026/27',date:'2027-01-08',status:'Eingeteilt',home:'EC Bad Tölz',away:'EV Füssen',fee:130}
+  ],expenses:[],rules:[],receipts:[],coaches:[],rates:{}},files:{}}});
+  try {
+    const mobile = await browser.newContext({...devices['iPhone 13'],colorScheme:'dark'});
+    await mobile.route('https://ltvfbktnretrccmqotbv.supabase.co/**',fixture.intercept);
+    const page = await mobile.newPage();
+    page.setDefaultTimeout(7500);
+    await login(page,url,'a',true);
+    await page.getByRole('button',{name:'Mein Profil',exact:true}).click();
+    await waitSynced(page);
+    await page.getByRole('button',{name:'Profilbild bearbeiten'}).click();
+    const modal = page.locator('#modal');
+    assert.equal(await modal.locator('[data-avatar-option]').count(),8);
+    await modal.getByRole('button',{name:'Schiedsrichter',exact:true}).click();
+    await modal.getByRole('button',{name:'Speichern',exact:true}).click();
+    await visible(page.getByRole('button',{name:'Mein Profil',exact:true}).locator('img[src*="/referee.png"]'));
+    await page.getByRole('button',{name:'Profilbild bearbeiten'}).click();
+    await modal.getByLabel('Foto auswählen').setInputFiles(path.join(root,'assets/avatars/rink.png'));
+    await visible(modal.getByText('Der Ausschnitt ist bereit.'));
+    await modal.getByLabel('Zoom',{exact:true}).press('ArrowRight');
+    await modal.getByRole('button',{name:'Speichern',exact:true}).click();
+    await waitSynced(page);
+    await page.waitForFunction(()=>document.querySelector('[aria-label="Mein Profil"] img')?.src.startsWith('data:image/jpeg;base64,'));
+    await page.getByRole('button',{name:'Jetzt abgleichen',exact:true}).click();
+    for (let attempt=0; attempt<12 && !fixture.snapshots.get(ids.a).snapshot.db.profile.avatar18?.startsWith('data:image/jpeg'); attempt++)
+      await new Promise(resolve=>setTimeout(resolve,300));
+    assert.ok(fixture.snapshots.get(ids.a).snapshot.db.profile.avatar18?.startsWith('data:image/jpeg'));
+    await page.getByRole('button',{name:'Zur Übersicht',exact:true}).click();
+    await visible(page.getByText('Servus, Fiktiv!',{exact:true}));
+    await nav(page,'Statistik');
+    const stats = page.getByRole('region',{name:'Saisonübersicht'});
+    await visible(stats.getByRole('button',{name:'Absolvierte Spiele 1'}));
+    await stats.getByLabel('Saison',{exact:true}).selectOption('2025/26');
+    await visible(stats.getByRole('button',{name:'Zukünftige Einsätze 0'}));
+    await stats.getByRole('button',{name:'Absolvierte Spiele 1'}).click();
+    await visible(modal.getByRole('button',{name:/SC Riessersee.*EV Füssen/}));
+    await modal.getByRole('button',{name:'Schließen',exact:true}).click();
+    await page.waitForFunction(()=>!!navigator.serviceWorker.controller);
+    assert.deepEqual(await page.evaluate(async () => {
+      const cache = await caches.open('refpro-shell-0.18.0-rc.1');
+      return [Boolean(await cache.match('/')),Boolean(await cache.match('/assets/profile18.js')),!!await cache.match('/api/refpro/health')];
+    }),[true,true,false]);
+    await mobile.setOffline(true);
+    await page.reload({waitUntil:'domcontentloaded'});
+    await visible(page.getByText('Servus, Fiktiv!',{exact:true}));
+    await page.getByRole('button',{name:'Mein Profil',exact:true}).click();
+    await visible(page.getByRole('heading',{name:'Profil & Einstellungen'}));
+    const desktop = await browser.newContext({viewport:{width:1366,height:768},colorScheme:'light'});
+    await desktop.route('https://ltvfbktnretrccmqotbv.supabase.co/**',fixture.intercept);
+    const desktopPage = await desktop.newPage();
+    await login(desktopPage,url,'a',true);
+    await visible(desktopPage.getByRole('button',{name:'Mein Profil',exact:true}).locator('img[src^="data:image/jpeg"]'));
+    // A separate context has no profile content or session belonging to the first user.
+    const otherContext = await browser.newContext();
+    await otherContext.route('https://ltvfbktnretrccmqotbv.supabase.co/**',fixture.intercept);
+    const otherPage = await otherContext.newPage();
+    await login(otherPage,url,'b',true);
+    assert.equal(await otherPage.locator('.rp18-header img[src^="data:"]').count(),0);
   } finally { await browser.close(); instance.close(); }
 });

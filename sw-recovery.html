@@ -22,7 +22,7 @@
       channel.port1.onmessage = event => {
         clearTimeout(timeout);
         channel.port1.close();
-        if (event.data === '0.17-beta.3') location.replace(new URL('./', location.href));
+        if (event.data === '0.18.0-rc.1') location.replace(new URL('./', location.href));
       };
       workers.controller.postMessage('REFPRO_BUILD', [channel.port2]);
     }
@@ -33,6 +33,13 @@
       workers.addEventListener('controllerchange', checkController);
       workers.register('./sw.js', {updateViaCache: 'none'}).then(registration => {
         checkController();
+        const activate = () => registration.waiting?.postMessage('SKIP_WAITING');
+        function observe() {
+          registration.installing?.addEventListener('statechange', activate);
+        }
+        observe();
+        activate();
+        registration.addEventListener('updatefound', observe);
         if (!registration.installing && !registration.waiting) return registration.update();
       }).catch(retry);
       setTimeout(retry, 15000);

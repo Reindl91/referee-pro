@@ -180,3 +180,21 @@ test('a historical finding group cannot block a corroborated future roster pairi
   assert.equal(match(group).state,'review');
   assert.equal(match({...group, archivedBefore:'2026-12-10'}).row?.id,official.id);
 });
+
+test('prioritizes open assignments within 72 hours and recent official IDs without repeating checked sources', () => {
+  const fixtures = require('./fixtures/deb-live-easyref-2026-12-10.json').cases;
+  const {calendar,official: fixture} = fixtures[4];
+  const now = RefProScheduleData.startAt({date:'2026-12-19',time:'13:00'});
+  const game = {...calendar,calendarUid:'test-calendar',status:'Eingeteilt'};
+  const sources = RefProSchedule.competitionSources(game,content);
+  const target = (sources.shared.length ? sources.shared : sources.other)[0];
+  assert.ok(target);
+  const finished = {...game,date:'2026-12-18',officialId15:fixture.id,deb16:{scheduleSource:target},result15:{hs:2,as:1}};
+  assert.ok(RefProSchedule.priorityTargets([game,finished],[],content,now).urls.includes(target));
+  assert.deepEqual(RefProSchedule.priorityTargets([finished],[],content,now).resultUrls,[target]);
+  assert.ok(!RefProSchedule.priorityTargets([game,finished],[{url:target,checked:now,resultsChecked:now}],content,now).urls.includes(target));
+  assert.deepEqual(RefProSchedule.priorityTargets([finished],[{url:target,checked:now,resultsChecked:now}],content,now).resultUrls,[]);
+  assert.deepEqual(RefProSchedule.priorityTargets([{...game,date:'2026-12-30'}],[],content,now).urls,[]);
+  assert.equal(new Date(RefProScheduleData.startAt({date:'2026-07-12',time:'13:30'})).toISOString(),'2026-07-12T11:30:00.000Z');
+  assert.equal(new Date(now).toISOString(),'2026-12-19T12:00:00.000Z');
+});

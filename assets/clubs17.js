@@ -432,7 +432,7 @@ globalThis.RefProClubs = (() => {
   }
 
   let statisticsFilters = {};
-  const statsGames = () => db.games.filter(game=>active14(game) && (!statFilters.state || state12(game)===statFilters.state));
+  const statsGames = () => RefProStatistics.visibleGames(db.games.filter(game=>active14(game) && (!statFilters.state || state12(game)===statFilters.state)));
   const attr = value=>esc(JSON.stringify(value));
   function setStatisticsFilter(key, value) {
     if (!['season','org','league','age'].includes(key)) return;

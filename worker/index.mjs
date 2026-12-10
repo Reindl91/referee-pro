@@ -446,6 +446,25 @@ async function refreshBrowserSchedule(storage, env, previous, now, settings, pri
   const inWindow = game => game.date >= (archived.has(game.scheduleSource) ? archiveFloor : oldest) && game.date <= latest;
   const stored = snapshot.payload ? (RefProScheduleData.feed(JSON.parse(snapshot.payload))?.games ?? [])
     .filter(inWindow) : [];
+  const priorityWeight = (url, mode) => {
+    const hint = priorities[mode === 'results' ? 'results:' + url : url];
+    return (typeof hint === 'number' ? hint : hint?.until) > now ? (hint?.weight ?? 1) : 0;
+  };
+  const nowInBerlin = new Intl.DateTimeFormat('sv-SE', {timeZone:'Europe/Berlin',dateStyle:'short'}).format(now);
+  const missingFinal = game => !['Abgesagt','Abgebrochen','Verschoben'].includes(game.status) &&
+    (game.status !== 'Beendet' || !game.report || !game.complete && game.periods.split(' · ').filter(Boolean).length < 3);
+  const opened = new Set(matchesOpen(stored));
+  const recentFrom = now-(settings.recentDays ?? 3)*legacyDay;
+  const upcomingTo = now+(settings.upcomingDays ?? 3)*legacyDay;
+  const recent = new Set(), upcoming = new Set();
+  for (const game of stored) {
+    const start = RefProScheduleData.startAt(game);
+    if (start >= now && start <= upcomingTo) upcoming.add(game.scheduleSource);
+    if (start >= recentFrom && start <= now - 2*3600_000 && missingFinal(game)) recent.add(game.scheduleSource);
+  }
+  function matchesOpen(matches) {
+    return matches.filter(game => game.date <= nowInBerlin && missingFinal(game)).map(game => game.scheduleSource);
+  }
   const jobs = (sources, matches) => plan.sources.flatMap(source => {
     const url = source.url;
     if (archived.has(url)) {
@@ -453,32 +472,22 @@ async function refreshBrowserSchedule(storage, env, previous, now, settings, pri
       return results[url] && !issues[key] ? [] : [{source, mode:'results', key,
         due:Math.max(results[url] ? results[url] + 7 * legacyDay : 0,failed[key] ?? 0), archived:true}];
     }
-    const tasks = [{source, mode:'schedule', key:url, due:Math.max((sources[url] ?? 0) + refreshPeriod, failed[url] ?? 0)}];
-    const hasOpenResults = matches.some(game => game.scheduleSource === url && game.date <= today &&
-      !['Abgesagt','Abgebrochen','Verschoben'].includes(game.status) &&
-      (game.status !== 'Beendet' || !game.report || !game.complete && game.periods.split(' · ').filter(Boolean).length < 3));
-    if (sources[url] && (!results[url] || hasOpenResults)) {
+    const scheduleInterval = priorityWeight(url, 'schedule') ? legacyDay : refreshPeriod;
+    const tasks = [{source, mode:'schedule', key:url, due:Math.max((sources[url] ?? 0) + scheduleInterval, failed[url] ?? 0)}];
+    const wanted = priorityWeight(url, 'results');
+    if (sources[url] && (!results[url] || wanted || matches.has(url))) {
       const key = 'results:' + url;
-      tasks.push({source, mode:'results', key, due:Math.max(results[url] ? results[url] + legacyDay : sources[url], failed[key] ?? 0)});
+      const interval = wanted || recent.has(url) ? 4*3600_000 : legacyDay;
+      tasks.push({source, mode:'results', key, due:Math.max(results[url] ? results[url] + interval : sources[url], failed[key] ?? 0)});
     }
     return tasks;
   }).sort((a,b) => a.due-b.due);
-  const pending = jobs(checked, stored);
+  const pending = jobs(checked, opened);
   const warm = Object.keys(checked).length >= Math.min(2, plan.sources.length);
   const nextMode = snapshot.lastMode === 'schedule' ? 'results' : 'schedule';
   const ready = pending.filter(job => job.due <= now);
-  const recentFrom = new Date(now-(settings.recentDays ?? 3)*legacyDay).toISOString().slice(0,10);
-  const upcomingTo = new Date(now+(settings.upcomingDays ?? 3)*legacyDay).toISOString().slice(0,10);
-  const upcoming = new Set(), recent = new Set();
-  for (const game of stored) {
-    if (game.date>=today && game.date<=upcomingTo) upcoming.add(game.scheduleSource);
-    if (game.date>=recentFrom && game.date<=today && (game.status!=='Beendet' || !game.report)) recent.add(game.scheduleSource);
-  }
-  const weight = job => {
-    const hint = priorities[job.source.url];
-    const currentHint = (typeof hint==='number'?hint:hint?.until) > now ? (hint?.weight ?? 1) : 0;
-    return job.mode==='schedule' ? currentHint + (upcoming.has(job.source.url)?2:0) : (recent.has(job.source.url)?2:0);
-  };
+  const weight = job => priorityWeight(job.source.url, job.mode) * 4 +
+    (job.mode === 'schedule' ? (upcoming.has(job.source.url) ? 2 : 0) : (recent.has(job.source.url) ? 3 : 0));
   const active = ready.filter(job => !job.archived);
   const nextJob = active.filter(job=>(warm || job.mode==='schedule') && weight(job)>0).sort((a,b)=>weight(b)-weight(a)||a.due-b.due)[0] ||
     warm && active.find(job => job.mode === nextMode) || active[0] || ready[0];
@@ -532,12 +541,13 @@ async function refreshBrowserSchedule(storage, env, previous, now, settings, pri
     }
   }
   feed.sourceStates = plan.sources.map(({url, age, archivedBefore}) => ({url, age, archivedBefore, checked:sources[url] ?? 0,
+    resultsChecked:results[url] ?? 0, scheduleError:Boolean(failed[url]), resultError:Boolean(failed['results:' + url]),
     incomplete:Boolean(issues[url]) || matches.length > feed.games.length, ...windows.get(url)}));
   return storeSchedule(storage, previous, feed, {configured, sources, results, failed, issues, upstream, checked:now, lastMode:mode,
     lastAttempt:now, quotaModel:1, ...settings,
     adapterVersion, activeUntil:snapshot.activeUntil ?? 0,
     loadedGames:new Set(feed.games.map(game => game.key)).size, windowTrimmed:matches.length-feed.games.length,
-    expires:Math.max(now + spacing, jobs(sources,matches)[0]?.due ?? now + legacyDay), availableUntil:now + scheduleRetention});
+    expires:Math.max(now + spacing, jobs(sources,new Set(matchesOpen(matches)))[0]?.due ?? now + legacyDay), availableUntil:now + scheduleRetention});
 }
 
 function legacyWindow(matches, coverage, today) {
@@ -796,9 +806,12 @@ export class Budget {
           const value=typeof hint==='number' ? {until:hint,weight:1} : hint;
           return value?.until > now ? [[url,value]] : [];
         }));
-        for (const url of body.urls) {
-          const weight = Math.max(priorities[url]?.weight ?? 0,body.weight ?? 1);
-          if (weight) priorities[url]={until:now+12*3600_000,weight};
+        for (const [prefix, urls] of [['',body.urls],['results:',body.resultUrls ?? []]]) {
+          for (const [position,url] of urls.entries()) {
+            const key = prefix + url;
+            const weight = Math.max(priorities[key]?.weight ?? 0,(body.weight ?? 1) + (position === 0 ? 1 : 0));
+            if (weight) priorities[key]={until:now+8*3600_000,weight};
+          }
         }
         await tx.put('schedule:priorities', priorities);
       });
@@ -948,7 +961,11 @@ async function serviceHealth(env) {
     read('Browser-Run-Status nicht lesbar.', () => budget(env, 'browser-status')),
     read('DEB-Abrufeinstellungen nicht lesbar.', () => budget(env, 'deb-settings'))
   ]) : [];
-  if (!schedule.cacheBound) issues.push('Die Bindung BUDGET für den gemeinsamen Spielplancache und die Kontingente fehlt.');
+  if (!schedule.cacheBound) issues.push('Die Bindung BUDGET fehlt. Prüfe die Worker-Konfiguration für den zentralen Spielplancache.');
+  if (schedule.accessEnabled && !schedule.feedConfigured && !schedule.browserWorkerConfigured)
+    issues.push('Der automatische DEB-Abgleich ist aktiviert. Prüfe DEB_UPSTREAM und das Secret DEB_UPSTREAM_TOKEN im verwendeten Worker.');
+  if (!env.SUPABASE_BETA_STORAGE_KEY)
+    issues.push('Die endgültige Kontolöschung ist noch nicht eingerichtet. Hinterlege SUPABASE_BETA_STORAGE_KEY im Worker dieser Umgebung.');
   const resetAt = nextUtcDay();
   const settings = storedSettings ?? defaultDebSettings(env);
   const quotas = Object.fromEntries(Object.keys(limits).flatMap(name => {
@@ -1044,10 +1061,10 @@ export default {
         return response(settings);
       }
       if (endpoint === 'deb/priorities' && request.method === 'POST') {
-        const {urls} = (await jsonBody(request)) ?? {};
-        requireValue(Array.isArray(urls) && urls.length <= 12, 400, 'Ungültige Wettbewerbsauswahl.');
+        const {urls, resultUrls = []} = (await jsonBody(request)) ?? {};
+        requireValue([urls,resultUrls].every(list => Array.isArray(list) && list.length <= 12), 400, 'Ungültige Wettbewerbsauswahl.');
         const known = configuredPlan(env)?.sources.map(source => source.url) ?? [];
-        const allowed = [...new Set(urls.flatMap(value => {
+        const allow = list => [...new Set(list.flatMap(value => {
           const target = debTarget(value);
           if (!target) return [];
           if (known.includes(target)) return [target];
@@ -1055,12 +1072,13 @@ export default {
           const samePath = known.filter(url => new URL(url).pathname === new URL(target).pathname);
           return samePath.length === 1 ? samePath : [];
         }))];
-        if (!allowed.length || asHttps(env.DEB_FEED_URL)) return response({ok:true});
+        const allowed = allow(urls), allowedResults = allow(resultUrls);
+        if (!allowed.length && !allowedResults.length || asHttps(env.DEB_FEED_URL)) return response({ok:true});
         const settings = user.betaSchema===1 ? await budget(env,'deb-settings') : {};
         const key={admin:'priorityAdmin',beta:'priorityBeta',referee:'priorityReferee'}[user.role];
         const weight=settings[key] ?? 1;
         if (!weight) return response({ok:true});
-        return await sharedSchedule(request, env, '/official-schedule-priorities', {urls:allowed,weight});
+        return await sharedSchedule(request, env, '/official-schedule-priorities', {urls:allowed,resultUrls:allowedResults,weight});
       }
       if (endpoint === 'deb/cached' && request.method === 'GET') {
         requireValue(user.role === 'admin', 403, 'Administratorzugriff erforderlich.');

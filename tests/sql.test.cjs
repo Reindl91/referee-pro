@@ -364,3 +364,25 @@ test('rolls back an unused beta layer without changing the existing users or per
     assert.equal((await db.query("select count(*)::int as n from pg_policy where polname='rp17_doc_owner_guard'")).rows[0].n,1);
   } finally { await db.close(); }
 });
+
+test('records release candidate activity without exposing another account or changing previous workspace data', async () => {
+  const db = new PGlite();
+  try {
+    await setup(db);
+    await db.exec(migration);
+    await db.exec(fs.readFileSync(require.resolve('../supabase/migrations/202612100002_refpro_beta.sql'),'utf8'));
+    await db.exec(pilotInvitations);
+    await db.exec(fs.readFileSync(require.resolve('../supabase/migrations/202612110001_refpro_018_activity.sql'),'utf8'));
+    await db.exec('set role authenticated');
+    await db.query("select set_config('request.jwt.claim.sub',$1,false)",[ids.a]);
+    await db.query("select public.rp17_beta_activity('0.18.0-rc.1','ok')");
+    await assert.rejects(db.query('select public.rp17_beta_overview()'),{code:'42501'});
+    await db.query("select set_config('request.jwt.claim.sub',$1,false)",[ids.admin]);
+    const [{overview}] = (await db.query('select public.rp17_beta_overview() as overview')).rows;
+    assert.ok(overview.lastSyncAt);
+    await db.exec('reset role');
+    await db.exec(fs.readFileSync(require.resolve('../supabase/rollback/202612110001_refpro_018_activity.sql'),'utf8'));
+    const [{last_version}] = (await db.query('select last_version from rp17_private.beta_users where id=$1',[ids.a])).rows;
+    assert.equal(last_version,'0.18.0-rc.1');
+  } finally { await db.close(); }
+});

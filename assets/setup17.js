@@ -55,7 +55,8 @@ globalThis.RP17Setup = (() => {
     offered = true;
     const profile = db.profile;
     const html = [() => personFields(profile,true) + startFields(profile) +
-      field('Eigene Kosten €/km','cost',profile.cost,'number','min="0" step="0.01"'),
+      field('Eigene Kosten €/km','cost',profile.cost,'number','min="0" step="0.01"') +
+      '<details><summary>Profilbild auswählen (optional)</summary>' + RefProProfile.picker(profile) + '</details>',
     () => bankFields(profile) + '<h3>EasyRef-Kalender (optional)</h3><p>Öffne in EasyRef den Kalender deiner Einteilungen und kopiere den persönlichen Link zum Kalenderabo (ICS). Wähle hier „EasyRef-Link bearbeiten“ und füge ihn ein. Halte den Link privat. RefPro kann darüber deine Einteilungen übernehmen.</p>' +
       RP17.sensitiveField('calendar') + associationFields(profile), () => ''];
     show('<h2>RefPro einrichten</h2><p class="muted">Schritt ' + (step + 1) + ' von ' + steps.length + '</p>' +
@@ -94,6 +95,8 @@ globalThis.RP17Setup = (() => {
       const enteredName = [givenName17,familyName17].filter(Boolean).join(' ');
       values = {...start.values, givenName17, familyName17, name:enteredName, cost:form.elements.cost.value || db.profile.cost};
       RefProAddress.applyFields(form,values,{always:true});
+      const avatar = form.elements.avatar18?.value;
+      if (RefProProfile.accepted(avatar)) values.avatar18 = avatar;
     } else if (step === 1) {
       values = bankValues(form);
       if (!validBank(values,db.profile)) { message.textContent = 'Bitte gib eine gültige IBAN ein oder lass das Feld leer.'; return; }

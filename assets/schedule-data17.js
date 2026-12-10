@@ -77,8 +77,26 @@ globalThis.RefProScheduleData = (() => {
       ...(Array.isArray(input.sourceStates) ? {sourceStates:input.sourceStates.slice(0,80).flatMap(source => {
         const address = url(source?.url, 'schedule');
         return address ? [{url:address, age:text(source.age,20), archivedBefore:day(source.archivedBefore), checked:Number.isFinite(source.checked) ? source.checked : 0,
-          from:day(source.from), to:day(source.to), incomplete:source.incomplete === true}] : [];
+          from:day(source.from), to:day(source.to), incomplete:source.incomplete === true,
+          resultsChecked:Number.isFinite(source.resultsChecked) ? source.resultsChecked : 0,
+          scheduleError:source.scheduleError === true, resultError:source.resultError === true}] : [];
       })} : {})};
   }
-  return {day, time, url, row, feed, coverage};
+  const berlinClock = new Intl.DateTimeFormat('en-GB', {
+    timeZone:'Europe/Berlin', hour:'2-digit', minute:'2-digit', hourCycle:'h23'
+  });
+  function startAt(game) {
+    const date = day(game.date), start = time(game.time) || '12:00';
+    if (!date) return NaN;
+    const expected = Number(start.slice(0,2)) * 60 + Number(start.slice(3,5));
+    let timestamp = Date.parse(`${date}T${start}:00Z`);
+    for (let attempt = 0; attempt < 2; attempt++) {
+      const observed = berlinClock.format(timestamp).split(':').map(Number);
+      const delta = (observed[0]*60 + observed[1] - expected + 2160) % 1440 - 720;
+      if (!delta) break;
+      timestamp -= delta * 60_000;
+    }
+    return timestamp;
+  }
+  return {day, time, url, row, feed, coverage, startAt};
 })();

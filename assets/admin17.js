@@ -42,6 +42,7 @@
   const showError = error => setMessage(error instanceof Error && !('code' in error) ? error.message : RefProAuth.checked(error));
   const setMessage = value => { $('message').textContent = value; };
 
+  RefProProfile.header(null,true);
   async function authorized() {
     try {
       if (!(await RefProAuth.session())) throw Error('Bitte melde dich zuerst in der App an.');
@@ -51,6 +52,8 @@
       $('admin').hidden = false;
       ready = true;
       RP17BetaAdmin.setup(profile,loadUsers);
+      call('rp17_pull').then(response => RefProProfile.header(response?.snapshot?.db?.profile || {name:profile.display_name},true)).catch(() =>
+        RefProProfile.header({name:profile.display_name},true));
       return true;
     } catch (error) {
       $('admin').hidden = true;
@@ -450,13 +453,23 @@
       entries.push(box);
     };
     try {
-      const [db, worker, account] = await Promise.allSettled([call('rp17_admin_status'), RefProAuth.service('health'), call('rp17_pull')]);
+      add('Geladene App-Version','0.18.0-rc.1');
+      const [db, worker, account, beta] = await Promise.allSettled([
+        call('rp17_admin_status'), RefProAuth.service('health'), call('rp17_pull'), call('rp17_beta_overview')
+      ]);
       if (db.status === 'fulfilled') {
         add('Supabase', 'Erreichbar');
         add('Benutzerkonten', number(db.value.users));
         add('Private Speicherobjekte', number(db.value.documents));
         add('Privater Speicher', number((db.value.bytes / 1024 / 1024).toFixed(2)) + ' MiB');
       } else add('Supabase', RefProAuth.checked(db.reason));
+      if (beta.status === 'fulfilled' && beta.value?.accounts) {
+        add('Freigeschaltete Konten',number(beta.value.accounts.active));
+        add('Offene Freischaltungen',number(beta.value.accounts.pending));
+        add('Synchronisationsprobleme (24 Std.)',number(beta.value.syncIssues));
+        if (beta.value.lastSyncAt) add('Letzte erfolgreiche Synchronisation',
+          new Date(beta.value.lastSyncAt).toLocaleString('de-DE',{timeZone:'Europe/Berlin'}));
+      }
       if (account.status === 'fulfilled') {
         const games = account.value?.snapshot?.db?.games ?? [];
         if (Array.isArray(games)) add('Offiziell zugeordnete Spiele (eigenes Konto)', number(games.filter(game => game.officialId15 && game.deb16?.org).length));
@@ -466,7 +479,7 @@
         const resetTime = timestamp => new Date(timestamp).toLocaleString('de-DE', {
           day:'2-digit', month:'2-digit', hour:'2-digit', minute:'2-digit', timeZone:'Europe/Berlin'});
         add('RefPro-Dienst', healthSchema === 1 ? 'Erreichbar · Worker-Version ' + (workerVersion || 'nicht gemeldet') :
-          'Diese Worker-Version liefert die aktuellen Diagnosedaten nicht. Prüfe, ob die Pages-Vorschau an refpro-api gebunden ist.');
+          'Diese Worker-Version liefert die aktuellen Diagnosedaten nicht. Prüfe die Service-Bindung der aktuellen Umgebung.');
         for (const issue of issues ?? []) add('Dienstdiagnose', issue);
         $('beta-queue-settings').hidden=!worker.value.manualUsage;
         const usage=worker.value.manualUsage;
@@ -476,7 +489,6 @@
             add('Manuelle DEB-Abrufe · ' + label,number(usage.roles?.[role] ?? 0));
           }
         }
-        add('Geladene App-Version','0.17-beta.3');
         add('DEB LIVE', deb ? 'Eingerichtet' : 'Nicht eingerichtet');
         if (schedule) {
           const form = $('deb-settings');
