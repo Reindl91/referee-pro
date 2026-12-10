@@ -1773,7 +1773,7 @@ test('keeps the RefPro home header, private profile photo and statistics usable 
     await otherContext.route('https://ltvfbktnretrccmqotbv.supabase.co/**',fixture.intercept);
     const otherPage = await otherContext.newPage();
     await login(otherPage,url,'b',true);
-    await visible(otherPage.getByRole('button',{name:'Mein Profil',exact:true}));
+    await otherPage.waitForFunction(() => RP17.active() && document.querySelector('.rp18-header [aria-label="Mein Profil"]'));
     assert.equal(await otherPage.locator('.rp18-header img[src^="data:"]').count(),0);
     await desktopPage.getByRole('button',{name:'Mein Profil',exact:true}).click();
     await waitSynced(desktopPage);
