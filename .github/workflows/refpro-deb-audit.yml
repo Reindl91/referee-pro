@@ -52,6 +52,15 @@ jobs:
               }
             } else if (/javascript|text\/plain|octet-stream/.test(type)) files = [await res.text()];
             const src=files.join('\n');
+            const settings = (await (await get('referee-pro-deb','/settings')).json()).result;
+            const deployments = (await (await get('referee-pro-deb','/deployments')).json()).result;
+            const versions = deployments?.deployments?.[0]?.versions ?? [];
+            const authLines = src.split('\n').filter(line => line.includes('REFEREE_API_TOKEN'));
+            const safe = authLines.map(line => {
+              const clean = line.trim().replace(/"(?:[^"\\]|\\.)*"|'(?:[^'\\]|\\.)*'|`[^`]*`/g, value => /^(["'])Bearer \1$/.test(value) ? value : /^(["'])Authorization\1$/i.test(value) ? value : '[string]');
+              return clean.length <= 240 && /^[\w\s().!|&=?:,+;{}\[\]<>\-*/'"$]+$/.test(clean) ? clean : '[complex expression]';
+            });
+            console.log('Auth shape only: ' + JSON.stringify({isModule:/export\s+default/.test(src),tokenReferenceCount:(src.match(/\bREFEREE_API_TOKEN\b/g)||[]).length,authLines:safe,activeVersions:versions.map(v=>({id:v.version_id,percentage:v.percentage})),compatibilityDate:settings.compatibility_date,compatibilityFlags:settings.compatibility_flags}));
             const envNames = [...new Set([...src.matchAll(/\benv\.([A-Za-z_][A-Za-z0-9_]*)/g)].map(m=>m[1]))].filter(n=>/TOKEN|KEY|AUTH|SECRET|BROWSER/i.test(n));
             console.log('Code audit (no code or credential values): ' + JSON.stringify({modules:files.length,authHeader:/authorization/i.test(src),bearer:/bearer/i.test(src),envNames,has401:/\b401\b/.test(src),hasFetchHandler:/\bfetch\s*\(/.test(src)}));
           } catch(e) { console.error('Audit failed: ' + (e.message.startsWith('Read-only audit request failed HTTP ') ? e.message : 'unrecognized response or network error')); process.exitCode=1; }
