@@ -109,7 +109,7 @@ globalThis.RefProOfficial = (() => {
         metadata.number ? 'Spielnummer ' + metadata.number : ''].filter(Boolean).join(' · ')) + '</p>' + links.map(([url, name]) =>
         '<a class="btn secondary" target="_blank" rel="noopener noreferrer" href="' + esc(url) + '">' + name + '</a>').join(' ') :
         '<p>' + (choices?.length ? 'Wähle die passende Einteilung aus dem offiziellen Spielplan.' : 'Dieses Spiel wartet auf einen eindeutigen Spielplantreffer.') + '</p>' +
-        (!choices?.length && message ? '<p class="muted">' + esc(message) + '</p>' : '')) +
+        (!choices?.length && message ? '<p class="muted">Der offizielle Abgleich wird später erneut versucht.</p>' : '')) +
       (choices ?? []).map(row => '<button type="button" class="secondary" onclick="RefProOfficial.select(' +
         esc(JSON.stringify(game.id)) + ',' + esc(JSON.stringify(row.key)) + ')">' + esc(label(row)) + '</button>').join('') + '</section>';
   }
@@ -145,7 +145,8 @@ globalThis.RefProOfficial = (() => {
     }
     const repriced = reprice ? RefProAssignments.reprice() : 0;
     return changed + ' Spiele aktualisiert.' + (repriced ? ' ' + repriced + ' weitere Honorare neu berechnet.' : '') + (ambiguous ? ' ' + ambiguous + ' Zuordnungen zur Auswahl.' : '') +
-      (pending ? ' ' + pending + ' Spielzuordnungen oder Ergebnisse warten auf Abgleich.' : '') + (pending && message ? ' ' + message : '');
+      (pending ? ' ' + pending + ' Spielzuordnungen oder Ergebnisse warten auf Abgleich.' : '') +
+      (pending && message ? ' Der Abruf wird später erneut versucht.' : '');
   }
   return {load, candidates, select, details, sync, review, label};
 })();

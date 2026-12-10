@@ -1,36 +1,95 @@
 const test = require('node:test');
 const assert = require('node:assert/strict');
 
-function budgetFixture(Budget, env, dayKey = name => name) {
-  const objects = new Map();
-  return {
-    idFromName: dayKey,
-    get(name) {
-      if (!objects.has(name)) {
-        const values = new Map();
-        let alarm;
-        let queue = Promise.resolve();
-        const storage = {
-          get: async key => Array.isArray(key) ? new Map(key.filter(item => values.has(item)).map(item => [item, values.get(item)])) : values.get(key),
-          async put(key, value) {
-            if (typeof key === 'string') values.set(key, value);
-            else for (const [name, data] of Object.entries(key)) values.set(name, data);
-          },
-          async delete(keys) { for (const key of keys) values.delete(key); },
-          transaction(action) {
-            const result = queue.then(() => action(storage));
-            queue = result.catch(() => {});
-            return result;
-          },
-          async getAlarm() { return alarm; },
-          async setAlarm(value) { alarm = value; }
-        };
-        objects.set(name, new Budget({storage}, env));
-      }
-      return {fetch: (url, options) => objects.get(name).fetch(new Request(url, options))};
-    }
+const budgetFixture = require('./worker-fixture.cjs');
+
+test('reads all 68 unmodified legacy worker rows, including a date without a start time', async () => {
+  const {legacyFixtures} = await import('../worker/legacy-schedule.mjs');
+  const raw = require('./fixtures/deb-live-22653-schedule.json');
+  const source = {url:raw.sourceUrl, org:'DEB', league:'DNL', age:'U20', division:'Division 1'};
+  const stats = {};
+  const games = legacyFixtures(raw, source, [], false, stats);
+  assert.equal(games.length, raw.totalGames);
+  assert.equal(games.length, 68);
+  assert.equal(stats.rejected, 0);
+  const first = games[0];
+  assert.deepEqual([first.date,first.time,first.home,first.away,first.city,first.venue,first.status],
+    ['2026-12-12','16:00','Eisbären Juniors Berlin','Kölner Junghaie','Berlin','Berlin - Wellblechpalast','Geplant']);
+  assert.deepEqual([first.homeAliases,first.awayAliases,first.hs,first.as], [['EJB'],['KEC'],null,null]);
+  assert.equal(first.report, raw.games[0].source);
+  assert.equal(first.homeLogo, undefined);
+  const tba = raw.games.find(game => game.cells[1] === 'TBA');
+  assert.equal(games.find(game => game.id === tba.id).time, '');
+  const results = legacyFixtures({games:[{id:first.id, status:'Ergebnis', cells:['12.12.2026',first.home,'EJB','','2',':','1','SO','','KEC',first.away,'(0:0,1:1,0:0,0:0,1:0)']}]},
+    source, games, true);
+  assert.deepEqual([results[0].time,results[0].status,results[0].hs,results[0].as,results[0].periods,results[0].overtime,results[0].shootout],
+    ['16:00','Beendet',2,1,'0:0 · 1:1 · 0:0','0:0','1:0']);
+  assert.equal(results[0].report, first.report);
+  const partial = legacyFixtures({games:[{id:'bad'},raw.games[0]]}, source, [], false, stats);
+  assert.equal(partial.length, 1);
+  assert.equal(stats.rejected, 1);
+});
+
+test('reads 44 real Worker results and separates regulation, overtime and shootout', async () => {
+  const {legacyFixtures} = await import('../worker/legacy-schedule.mjs');
+  const raw = require('./fixtures/deb-live-22653-results.json');
+  const games = legacyFixtures(raw, {url:raw.sourceUrl, org:'DEB', league:'DNL', age:'U20', division:'Division 1'}, [], true);
+  assert.equal(games.length,44);
+  assert.equal(new Set(games.map(game => game.key)).size,44);
+  assert.ok(games.every(game => game.status === 'Beendet' && Number.isInteger(game.hs) && Number.isInteger(game.as) && game.report));
+  assert.ok(games.every(game => !game.time && !game.venue));
+  for (const [input, game] of raw.games.map((row, i) => [row, games[i]])) {
+    assert.equal(game.home,input.home);
+    assert.equal(game.away,input.away);
+    assert.equal(game.report,input.source);
+    assert.equal(game.periods.split(' · ').length,3);
+    assert.equal(Boolean(game.overtime),['OT','SO'].includes(input.finishCode));
+    assert.equal(Boolean(game.shootout),input.finishCode === 'SO');
+  }
+});
+
+test('the shared alarm advances beyond a failed competition without a second client request', async () => {
+  const {default:worker, Budget} = await import('../worker/index.mjs');
+  const raw = require('./fixtures/deb-live-22653-schedule.json');
+  const originalFetch = global.fetch, originalNow = Date.now;
+  const failed = 'https://deb-online.live/liga/herren/u20-dnl/?divisionId=21358';
+  let now = Date.UTC(2026, 11, 10, 8);
+  const env = {SUPABASE_URL:'https://supabase.example.invalid', SUPABASE_PUBLISHABLE_KEY:'fixture', DEB_ACCESS_ENABLED:'true',
+    DEB_UPSTREAM:'https://referee-pro-deb.reindlflorian2.workers.dev', DEB_UPSTREAM_TOKEN:'fixture-token',
+    DEB_SCHEDULE_SOURCES:JSON.stringify({sources:[{url:failed, org:'DEB', league:'DNL',division:'Division 2'},
+      {url:raw.sourceUrl, org:'DEB', league:'DNL',division:'Division 1'}]}), BROWSER:{async limits() {
+      return {usedBrowserTimeSeconds:0, activeSessions:[], maxConcurrentSessions:2, allowedBrowserAcquisitions:1};
+    }}};
+  env.BUDGET = budgetFixture(Budget, env);
+  const requests = [], bucket = 'official-schedule-browser-v1';
+  Date.now = () => now;
+  global.fetch = async (input, options) => {
+    const url = new URL(input);
+    if (url.hostname === 'supabase.example.invalid') return Response.json({status:'active', role:'admin', id:'00000000-0000-4000-8000-000000000001'});
+    assert.equal(options.headers.Authorization, 'Bearer fixture-token');
+    requests.push(url.searchParams.get('url'));
+    return Response.json(url.searchParams.get('url') === failed ? {success:true, games:[{id:'bad'}]} : raw);
   };
-}
+  const fetch = path => worker.fetch(new Request('https://preview.example.invalid/api/refpro/' + path,
+    {headers:{Authorization:'Bearer ' + 'token.'.repeat(12)}}), env, {});
+  try {
+    assert.equal((await fetch('deb/feed')).status, 503);
+    assert.deepEqual(requests,[failed]);
+    assert.ok(env.BUDGET.alarmAt(bucket) > now);
+    now = env.BUDGET.alarmAt(bucket);
+    await env.BUDGET.fire(bucket);
+    assert.deepEqual(requests,[failed,raw.sourceUrl]);
+    assert.ok(env.BUDGET.alarmAt(bucket) > now);
+    const health = (await (await fetch('health')).json()).schedule;
+    assert.equal(health.progress.loadedGames, 68);
+    assert.equal(health.progress.upstream.authentication, 'confirmed');
+    assert.equal(health.progress.competitions[0].scheduleIssue.code,'DEB_FORMAT');
+    assert.equal(health.progress.scheduleAt,now);
+    assert.equal(health.queueQuota.used, 2);
+    assert.equal((await (await fetch('deb/feed')).json()).games.length,68);
+    assert.equal(requests.length,2);
+  } finally { global.fetch = originalFetch; Date.now = originalNow; }
+});
 
 test('worker checks account roles, retires routing endpoints and reports upstream failures', async () => {
   const {default: worker, Budget} = await import('../worker/index.mjs');

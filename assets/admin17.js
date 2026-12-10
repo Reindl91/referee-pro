@@ -381,24 +381,66 @@
       entries.push(box);
     };
     try {
-      const [db, worker] = await Promise.allSettled([call('rp17_admin_status'), RefProAuth.service('health')]);
+      const [db, worker, account] = await Promise.allSettled([call('rp17_admin_status'), RefProAuth.service('health'), call('rp17_pull')]);
       if (db.status === 'fulfilled') {
         add('Supabase', 'Erreichbar');
         add('Benutzerkonten', number(db.value.users));
         add('Private Speicherobjekte', number(db.value.documents));
         add('Privater Speicher', number((db.value.bytes / 1024 / 1024).toFixed(2)) + ' MiB');
       } else add('Supabase', RefProAuth.checked(db.reason));
+      if (account.status === 'fulfilled') {
+        const games = account.value?.snapshot?.db?.games ?? [];
+        if (Array.isArray(games)) add('Offiziell zugeordnete Spiele (eigenes Konto)', number(games.filter(game => game.officialId15 && game.deb16?.org).length));
+      }
       if (worker.status === 'fulfilled') {
         const {deb, quotas, browserRun, schedule} = worker.value;
+        const resetTime = timestamp => new Date(timestamp).toLocaleString('de-DE', {
+          day:'2-digit', month:'2-digit', hour:'2-digit', minute:'2-digit', timeZone:'Europe/Berlin'});
         add('DEB LIVE', deb ? 'Eingerichtet' : 'Nicht eingerichtet');
         if (schedule) {
           add('Automatischer Spielplanabruf', schedule.accessEnabled ? 'Aktiviert' : 'Deaktiviert · DEB_ACCESS_ENABLED=false');
           add('Freigegebener Spielplanfeed', schedule.feedConfigured ? 'Adresse hinterlegt' : 'Keine gültige Adresse hinterlegt');
           add('DEB-Worker mit Browser Run', schedule.browserWorkerConfigured ? 'Zugang hinterlegt · ' + schedule.legacyEndpoints.join(', ') : 'Zugang nicht vollständig hinterlegt');
           add('Wettbewerbe für den gemeinsamen Browser-Run-Spielplan', String(schedule.browserScheduleSources ?? 0));
+          const progress = schedule.progress;
+          if (progress) {
+            const date = value => value ? resetTime(value) + ' Uhr' : 'Noch kein erfolgreicher Abruf';
+            const upstream = progress.upstream;
+            add('Erreichbarkeit des DEB-Workers', ({reachable:'Erreichbar',unreachable:'Nicht erreichbar'})[upstream?.reachability] || 'Noch nicht geprüft');
+            add('Authentifizierung am DEB-Worker', ({confirmed:'Bestätigt',rejected:'Abgelehnt'})[upstream?.authentication] ||
+              (schedule.browserWorkerConfigured ? 'Noch nicht geprüft' : 'Serverzugang fehlt'));
+            add('Letzter erfolgreicher Spielplanabruf', date(progress.scheduleAt));
+            add('Letzter erfolgreicher Ergebnisabruf', date(progress.resultsAt));
+            add('Geladene Spiele im gemeinsamen Cache', number(progress.loadedGames));
+            if (progress.nextAt) add('Nächster Versuch der gemeinsamen Warteschlange', date(progress.nextAt));
+            if (progress.problem) add('Letzte allgemeine Abrufstörung', progress.problem + ' (' + (progress.problemCode || 'Abruffehler') + ')');
+            if (progress.windowTrimmed) add('Spiele außerhalb des verfügbaren Cachefensters', number(progress.windowTrimmed));
+            const competitions = progress.competitions ?? [];
+            const schedules = competitions.filter(row => row.scheduleAt).length;
+            const results = competitions.filter(row => row.resultsAt).length;
+            add('Wettbewerbe · Spielpläne', schedules + ' geladen · ' + (competitions.length-schedules) + ' offen');
+            add('Wettbewerbe · Ergebnisse', results + ' geprüft · ' + (competitions.length-results) + ' offen');
+            if (competitions.length) {
+              const details = el('details');
+              details.append(el('summary', 'Abrufstatus je Wettbewerb'));
+              const items = el('ul');
+              for (const row of competitions) {
+                const name = [row.org,row.league,row.division,row.phase].filter(Boolean).join(' · ');
+                const errors = [['Spielplan',row.scheduleIssue],['Ergebnisse',row.resultIssue]].filter(([,issue]) => issue)
+                  .map(([stage,issue]) => stage + ' · ' + issue.message + ' (' + issue.code + ')');
+                items.append(el('li', [name,'Spielplan · ' + date(row.scheduleAt),'Ergebnisse · ' + date(row.resultsAt),...errors].join(' — ')));
+              }
+              details.append(items);
+              const box = el('div'), content = el('dd');
+              content.append(details);
+              box.append(el('dt','Quellenübersicht'), content);
+              entries.push(box);
+            }
+          }
+          const quota = schedule.queueQuota;
+          if (quota) add('Gemeinsame DEB-Warteschlange (pro UTC-Tag)', quota.used + ' / ' + quota.limit + ' · ' + quota.remaining +
+            ' frei · Rücksetzung ' + resetTime(quota.resetAt) + ' Uhr');
         }
-        const resetTime = timestamp => new Date(timestamp).toLocaleString('de-DE', {
-          day:'2-digit', month:'2-digit', hour:'2-digit', minute:'2-digit', timeZone:'Europe/Berlin'});
         const names = {deb: 'DEB-Abrufe', calendar: 'Kalenderabrufe', logos: 'Logo-Abrufe'};
         for (const [key, quota] of Object.entries(quotas ?? {})) {
           if (!names[key] || !Number.isInteger(quota?.used) || !Number.isInteger(quota.limit)) continue;

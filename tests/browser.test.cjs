@@ -178,6 +178,9 @@ test('mobile and desktop app migrate, synchronize, resolve conflicts and export 
       if (endpoint.endsWith('/health')) return route.fulfill({json: {deb: true, quotas: {
         calendar: {used: 1, limit: 250}, deb: {used: 1, limit: 30}
       },
+        schedule:{accessEnabled:true,browserWorkerConfigured:true,browserScheduleSources:1,legacyEndpoints:['schedule','results'],
+          progress:{upstream:{reachability:'reachable',authentication:'confirmed'},loadedGames:68,scheduleAt:Date.now(),
+            competitions:[{org:'DEB',league:'DNL',division:'Division 1',scheduleAt:Date.now(),resultIssue:{code:'DEB_FORMAT',message:'Ergebnisantwort nicht lesbar.'}}]}},
         browserRun: {state: 'exhausted', usedSeconds: 612, limitSeconds: 600, activeSessions: 0, maximumSessions: 3}
       }});
       if (endpoint.endsWith('/logos')) {
@@ -389,10 +392,9 @@ test('mobile and desktop app migrate, synchronize, resolve conflicts and export 
     await page.getByLabel('Beleg als Datei auswählen').setInputFiles({
       name: 'fiktiver-beleg.pdf', mimeType: 'application/pdf', buffer: Buffer.from('%PDF-1.4\n% Fiktiver Beleg\n%%EOF')
     });
+    fixture.failNext();
     await page.getByRole('dialog').getByRole('button', {name: 'Speichern', exact: true}).click();
     await nav(page, 'Profil');
-    fixture.failNext();
-    await page.getByRole('button', {name: 'Jetzt abgleichen'}).click();
     await visible(page.getByText('Der Abgleich wird wiederholt.', {exact: false}));
     await page.getByRole('button', {name: 'Jetzt abgleichen'}).click();
     await waitSynced(page);
@@ -832,6 +834,10 @@ test('mobile and desktop app migrate, synchronize, resolve conflicts and export 
     await admin.page.getByRole('button', {name: 'Systemstatus'}).click();
     await visible(admin.page.getByText('Privater Speicher', {exact: true}));
     await visible(admin.page.getByText('Kalenderabrufe (RefPro, pro UTC-Tag)', {exact: true}));
+    await visible(admin.page.getByText('Geladene Spiele im gemeinsamen Cache', {exact:true}));
+    await visible(admin.page.getByText('1 geladen · 0 offen', {exact:true}));
+    await admin.page.getByText('Abrufstatus je Wettbewerb', {exact:true}).click();
+    await visible(admin.page.getByText(/Ergebnisantwort nicht lesbar/));
     assert.equal(await admin.page.getByText(/Routingabrufe|HeiGIT|Adressvorschläge/).count(), 0);
     await visible(admin.page.getByText('Browser Run · Heute (UTC)', {exact: true}));
     await visible(admin.page.getByText('10:12 Min. / 10:00 Min.', {exact: true}));
@@ -862,4 +868,85 @@ test('mobile and desktop app migrate, synchronize, resolve conflicts and export 
     await browser.close();
     instance.close();
   }
+});
+
+test('imports a real legacy worker pairing through the shared cache and assigns the DNL fee', {timeout: 45_000}, async () => {
+  const {default:worker, Budget} = await import('../worker/index.mjs');
+  const budgetFixture = require('./worker-fixture.cjs');
+  const original = global.fetch, originalNow = Date.now;
+  let now = Date.UTC(2026, 11, 10, 10);
+  Date.now = () => now;
+  const raw = require('./fixtures/deb-live-22653-schedule.json');
+  const results = require('./fixtures/deb-live-22653-results.json');
+  const historical = results.games.find(row => row.finishCode === 'SO');
+  const env = {SUPABASE_URL:'https://supabase.example.invalid', SUPABASE_PUBLISHABLE_KEY:'fixture', DEB_ACCESS_ENABLED:'true',
+    DEB_UPSTREAM:'https://referee-pro-deb.reindlflorian2.workers.dev', DEB_UPSTREAM_TOKEN:'fixture-token',
+    DEB_SCHEDULE_SOURCES:JSON.stringify({sources:[{url:raw.sourceUrl, org:'DEB', league:'DNL', age:'U20', division:'Division 1'}]}),
+    BROWSER:{async limits() { return {usedBrowserTimeSeconds:0, activeSessions:[], maxConcurrentSessions:2, allowedBrowserAcquisitions:1}; }}};
+  env.BUDGET = budgetFixture(Budget, env);
+  const upstreamRequests = [];
+  global.fetch = async (input, options) => {
+    const target = new URL(input);
+    if (target.hostname === 'supabase.example.invalid') return Response.json({status:'active', role:'referee', id:ids.a});
+    assert.ok(['/schedule','/results'].includes(target.pathname));
+    assert.equal(target.searchParams.get('url'), raw.sourceUrl);
+    assert.equal(options.headers.Authorization,'Bearer fixture-token');
+    upstreamRequests.push(target.pathname);
+    return Response.json(target.pathname === '/results' ? results : raw);
+  };
+  const {instance, url} = await server();
+  const executablePath = process.env.REFPRO_CHROMIUM || (existsSync('/usr/bin/chromium') ? '/usr/bin/chromium' : undefined);
+  const browser = await chromium.launch({executablePath, headless:true, args:['--no-sandbox']});
+  try {
+    const context = await browser.newContext({...devices['iPhone 13'], defaultBrowserType:'chromium'});
+    const fixture = mocks();
+    await context.route('https://ricpnsfulcepzcseylnm.supabase.co/**',fixture.intercept);
+    await context.route('**/api/refpro/**',async route => {
+      const target = new URL(route.request().url());
+      if (!target.pathname.endsWith('/deb/feed')) return route.fulfill({json:{logos:[]}});
+      const result = await worker.fetch(new Request(target,{headers:route.request().headers()}),env,{});
+      return route.fulfill({status:result.status,headers:Object.fromEntries(result.headers),body:await result.text()});
+    });
+    const page = await context.newPage();
+    await page.clock.setFixedTime(new Date('2026-12-10T10:00:00Z'));
+    await login(page,url,'a');
+    await visible(page.locator('#nav button').first());
+    await nav(page,'Profil');
+    const profile = page.locator('#rp17-assignment-defaults');
+    await profile.getByLabel('Spielklasse',{exact:true}).selectOption('DEB DNL Division 1');
+    await profile.getByLabel('Standardsystem').selectOption('4');
+    await profile.getByLabel('Standardfunktion').selectOption('Linienrichter');
+    await profile.getByRole('button',{name:'Standardeinsatz speichern'}).click();
+    await nav(page,'Spiele');
+    await page.getByRole('button',{name:'EasyRef importieren'}).click();
+    const ics = ['BEGIN:VCALENDAR','VERSION:2.0','BEGIN:VEVENT','UID:worker-format-regression@example.invalid','DTSTART:20261212T160000',
+      'SUMMARY:EJB – KEC','END:VEVENT','END:VCALENDAR'].join('\r\n');
+    await page.locator('input[accept=".ics,text/calendar"]').setInputFiles({name:'easyref-test.ics', mimeType:'text/calendar', buffer:Buffer.from(ics)});
+    await page.locator('[data-easyref-submit]').click();
+    await page.waitForFunction(() => db.games.some(game => game.fee === 155 && game.deb16?.division === 'Division 1'));
+    await page.getByRole('button',{name:'Einteilung',exact:true}).click();
+    const card = page.locator('#glist [data-game-card]').filter({hasText:'EJB'});
+    await visible(card.getByText('DNL', {exact:false}).first());
+    await visible(card.getByText('155,00', {exact:false}).first());
+    assert.equal(await page.evaluate(()=>db.games[0].deb16.venue),'Berlin - Wellblechpalast');
+    assert.doesNotMatch(await card.innerText(), /bfcf47cf|https:\/\//);
+    assert.deepEqual(upstreamRequests,['/schedule']);
+    now = env.BUDGET.alarmAt('official-schedule-browser-v1');
+    await env.BUDGET.fire('official-schedule-browser-v1');
+    await page.clock.setFixedTime(new Date(now));
+    await page.evaluate(row => {
+      db.games.push({id:'worker-format-past', officialId15:row.id, calendarUid:'legacy-worker-past@example.invalid', date:row.date,
+        time:'13:00', home:row.home, away:row.away, league:'Unbekannt', season:'2026/27', fee:222, feeConfirmed:true});
+      save();
+    }, historical);
+    await page.getByRole('button',{name:'Vergangene Spiele'}).click();
+    await page.getByRole('button',{name:'Liga und Honorar neu prüfen'}).click();
+    const finished = page.locator('#glist [data-game-card]').filter({hasText:historical.home});
+    await visible(finished.getByText('4 : 5',{exact:true}));
+    await visible(finished.getByText('Penaltyschießen · 0:1',{exact:true}));
+    await visible(finished.getByText('Verlängerung · 0:0',{exact:true}));
+    assert.equal(await finished.getByRole('link',{name:'Offizieller Spielbericht'}).getAttribute('href'),historical.source);
+    assert.equal(await page.evaluate(()=>db.games.find(game=>game.id==='worker-format-past').fee),222);
+    assert.deepEqual(upstreamRequests,['/schedule','/results']);
+  } finally { global.fetch = original; Date.now = originalNow; await browser.close(); instance.close(); }
 });

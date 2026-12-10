@@ -41,8 +41,9 @@ globalThis.RefProSchedule = (() => {
     const venue = sameVenue ||
       (localArena?.id && localArena.id === remoteArena?.id);
     const place = Boolean(localCity && row.city && canonical(localCity) === canonical(row.city));
+    const noLocalVenue = !localVenue && !localCity && !game.address && !game.address17;
     return {row, supported:difference !== null || venue || place,
-      strong:Boolean(difference !== null && difference <= 5 && (sameVenue || venue && place && localArena?.address?.street)),
+      strong:Boolean(difference !== null && difference <= 5 && (sameVenue || venue && place && localArena?.address?.street || difference === 0 && noLocalVenue)),
       rank:(difference === null ? 0 : 20 - difference) + (venue ? 18 : place ? 4 : 0)};
   }
 

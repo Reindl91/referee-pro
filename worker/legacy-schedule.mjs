@@ -21,7 +21,7 @@ export function legacyPlan(value, target) {
 }
 
 const officialStatuses = {0:'Geplant', 1:'Läuft', 2:'Unterbrochen', 3:'Beendet', 4:'Beendet',
-  scheduled:'Geplant', live:'Läuft', finished:'Beendet', final:'Beendet', endstand:'Beendet',
+  spielplan:'Geplant', scheduled:'Geplant', live:'Läuft', finished:'Beendet', final:'Beendet', endstand:'Beendet',
   postponed:'Verschoben', cancelled:'Abgesagt', abandoned:'Abgebrochen'};
 
 function identity(input, source) {
@@ -30,40 +30,75 @@ function identity(input, source) {
   const reportId = supplied && new URL(supplied).searchParams.get('gameId');
   const id = String(input.id || input.gameId || reportId || '');
   if (reportId && reportId !== id) return null;
-  const division = new URL(source.url).searchParams.get('divisionId');
+  const configuredDivision = new URL(source.url).searchParams.get('divisionId');
+  if (configuredDivision && input.divisionId && String(input.divisionId) !== configuredDivision) return null;
+  const division = configuredDivision || input.divisionId;
   const derived = /^\d+$/.test(division ?? '') && /^[0-9a-f]{8}(?:-[0-9a-f]{4}){3}-[0-9a-f]{12}$/i.test(id) ?
     'https://deb-online.live/spielbericht/?' + new URLSearchParams({gameId:id, divisionId:division}) : '';
   return {id, report:supplied || derived};
 }
 
-export function legacyFixtures(result, source, previous = [], resultMode = false) {
+const cellText = cell => String((Array.isArray(cell) ? cell[1] : cell?.text ?? cell?.value ?? cell) ?? '').trim();
+const timeOf = value => String(value ?? '').trim().match(/^(\d{1,2}:\d{2})(?::\d{2})?(?:\s*Uhr)?$/i)?.[1]?.padStart(5, '0');
+
+function scheduleColumns(cells) {
+  if (cells.length < 11 || !data.day(cells[0]) || cells[6] !== ':' ||
+      !cells[3] || !cells[9]) return {};
+  return {date:cells[0], time:cells[1], home:cells[3], away:cells[9], homeAlias:cells[4], awayAlias:cells[8],
+    venue:cells[10], hs:cells[5], as:cells[7]};
+}
+
+function resultColumns(cells, schedule) {
+  const divider = cells.findIndex((value, i) => value === ':' && /^\d{1,3}$/.test(cells[i-1]) && /^\d{1,3}$/.test(cells[i+1]));
+  // The official results table has its own layout. A scheduled row may also carry a score.
+  const datedResult = cells.length >= 11 && divider === 5 && data.day(cells[0]) && cells[1] && cells[10] ?
+    {date:cells[0], home:cells[1], away:cells[10], homeAlias:cells[2], awayAlias:cells[9]} : {};
+  if (divider < 0) return {...datedResult, ...schedule};
+  return {...datedResult, ...schedule, hs:cells[divider-1], as:cells[divider+1],
+    periods:cells.find(value => /^\(\d+:\d+(?:\s*,\s*\d+:\d+){2,4}\)$/.test(value)),
+    finish:/^(OT|SO|PS|GWS|n\.\s*V\.|n\.\s*P\.)$/i.test(cells[divider+2] ?? '') ? cells[divider+2] : ''};
+}
+
+export function legacyFixtures(result, source, previous = [], resultMode = false, stats = {}) {
   if (!Array.isArray(result?.games) || result.games.length > 2500) return null;
   const byId = new Map(previous.map(game => [game.id, game]));
-  const games = result.games.map(input => {
+  const games = new Map();
+  for (const input of result.games) {
+    const game = normalize(input);
+    if (game && !games.has(game.key)) games.set(game.key, game);
+  }
+  stats.rejected = result.games.length - games.size;
+  return result.games.length && !games.size ? null : [...games.values()];
+
+  function normalize(input) {
     if (!input || typeof input !== 'object') return null;
     const match = identity(input, source);
     if (!match) return null;
     const old = byId.get(match.id);
-    const date = data.day(input.date) || data.day(String(input.date ?? '').trim().match(/(?:^|\s)(\d{1,2}\.\d{1,2}\.\d{4})$/)?.[1]) || old?.date;
-    const time = String(input.time ?? '').trim().match(/^(\d{1,2}:\d{2})(?::\d{2})?(?:\s*Uhr)?$/i)?.[1]?.padStart(5, '0') || old?.time;
+    const cells = Array.isArray(input.cells) ? input.cells.slice(0,40).map(cellText) : [];
+    const scheduled = scheduleColumns(cells);
+    const columns = resultMode ? resultColumns(cells, scheduled) : scheduled;
+    const date = data.day(input.date) || data.day(String(input.date ?? '').trim().match(/(?:^|\s)(\d{1,2}\.\d{1,2}\.\d{4})$/)?.[1]) || data.day(columns.date) || old?.date;
+    const time = timeOf(input.time) || timeOf(columns.time) || old?.time;
     const goals = /^\s*(\d{1,3})\s*[:–-]\s*(\d{1,3})\s*$/.exec(String(input.score ?? input.result ?? ''));
-    const cells = resultMode && Array.isArray(input.cells) ? input.cells.slice(0,40).map(cell =>
-      String((Array.isArray(cell) ? cell[1] : cell?.text ?? cell?.value ?? cell) ?? '').trim()) : [];
-    const divider = cells.findIndex((value, i) => value === ':' && /^\d{1,3}$/.test(cells[i-1]) && /^\d{1,3}$/.test(cells[i+1]));
-    const hs = input.hs ?? input.homeScore ?? goals?.[1] ?? (divider >= 0 ? cells[divider-1] : undefined);
-    const as = input.as ?? input.awayScore ?? goals?.[2] ?? (divider >= 0 ? cells[divider+1] : undefined);
-    const periods = input.periods || cells.find(value => /^\(\d+:\d+(?:\s*,\s*\d+:\d+){2,4}\)$/.test(value));
-    const finish = input.finish || (divider >= 0 && /^(OT|SO|PS|GWS)$/i.test(cells[divider+2]) ? cells[divider+2] : undefined);
-    const status = officialStatuses[String(input.status ?? input.gameStatus ?? '').toLowerCase()] ?? input.status ??
-      (resultMode && hs != null && as != null ? 'Beendet' : undefined);
-    const venue = input.venue || input.location || old?.venue;
-    return data.row({...old, ...input, ...match, date, time, hs, as, status, home:input.home || old?.home, away:input.away || old?.away,
+    const hs = input.hs ?? input.homeScore ?? goals?.[1] ?? columns.hs;
+    const as = input.as ?? input.awayScore ?? goals?.[2] ?? columns.as;
+    const periods = input.periods || columns.periods;
+    const finish = input.finish || input.finishCode || columns.finish;
+    const rawStatus = String(input.status ?? input.gameStatus ?? '').trim();
+    const confirmedScore = /^\d{1,3}$/.test(hs) && /^\d{1,3}$/.test(as);
+    const status = resultMode && confirmedScore && /^(?:Ergebnis(?:se)?|Spielplan)?$/i.test(rawStatus) ? 'Beendet' :
+      officialStatuses[rawStatus.toLowerCase()] ?? rawStatus;
+    const venue = input.venue || input.location || columns.venue || old?.venue;
+    return data.row({...old, ...input, ...match, date, time, hs, as, status, home:input.home || columns.home || old?.home,
+      away:input.away || columns.away || old?.away,
+      homeAliases:[...new Set([...(Array.isArray(input.homeAliases) ? input.homeAliases : old?.homeAliases ?? []), input.homeShort, columns.homeAlias].filter(Boolean))],
+      awayAliases:[...new Set([...(Array.isArray(input.awayAliases) ? input.awayAliases : old?.awayAliases ?? []), input.awayShort, columns.awayAlias].filter(Boolean))],
       periods:periods || old?.periods, finish:finish || old?.finish,
       report:match.report || old?.report, scheduleSource:source.url, number:input.number ?? input.gameNumber ?? old?.number,
       league:source.league, org:source.org, age:source.age || input.age || old?.age, division:source.division || input.division || old?.division,
       phase:input.phase || source.phase || old?.phase, venue, city:input.city || old?.city || venue?.split(' - ')[1] && venue.split(' - ')[0]});
-  });
-  return games.every(Boolean) && new Set(games.map(game => game.key)).size === games.length ? games : null;
+  }
 }
 
 export function mergeLegacyGames(previous, incoming) {
