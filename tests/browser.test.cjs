@@ -47,7 +47,7 @@ function mocks() {
   let activeContent = {revision: 0, value: null};
   let failures = 0, uploadFailure;
   let registered = 0;
-  let recovered = 0;
+  let recovered = 0, logoutScope = '';
   let passwordChanged = false;
   const getIdentity = request => {
     const encoded = (request.headers().authorization || '').split('.')[1] || '';
@@ -84,7 +84,10 @@ function mocks() {
       if (method === 'PUT') { passwordChanged = true; return reply(makeSession(identity.label).user); }
       return reply(makeSession(identity.label).user);
     }
-    if (url.pathname === '/auth/v1/logout') return route.fulfill({status: 204, headers: cors});
+    if (url.pathname === '/auth/v1/logout') {
+      logoutScope = url.searchParams.get('scope') || '';
+      return route.fulfill({status: 204, headers: cors});
+    }
     if (url.pathname.startsWith('/rest/v1/rpc/')) {
       const rpc = url.pathname.split('/').at(-1);
       const body = request.postDataJSON() || {};
@@ -144,7 +147,7 @@ function mocks() {
     return reply({message: 'Unhandled fixture route ' + url.pathname}, 404);
   }
 
-  return {intercept, snapshots, blobs, verifications, get registered() { return registered; }, get recovered() { return recovered; },
+  return {intercept, snapshots, blobs, verifications, get registered() { return registered; }, get recovered() { return recovered; }, get logoutScope() { return logoutScope; },
     get passwordChanged() { return passwordChanged; }, failNext: () => { failures++; }, failUpload: (type,beforeResponse) => { uploadFailure={type,beforeResponse}; }};
 }
 
@@ -185,7 +188,7 @@ test('mobile and desktop app migrate, synchronize, resolve conflicts and export 
   const executablePath = process.env.REFPRO_CHROMIUM || (existsSync('/usr/bin/chromium') ? '/usr/bin/chromium' : undefined);
   const browser = await chromium.launch({executablePath, headless: true, args: ['--no-sandbox']});
   const fixture = mocks(), errors = [];
-  let debReads = 0, retiredRequests = 0, logosAvailable = false, deliveredLogos = 0, healthHtml = false;
+  let debReads = 0, retiredRequests = 0, logoContext, deliveredLogos = 0, healthHtml = false;
   const originalImage = 'data:image/png;base64,' + (await fs.readFile(path.join(root, 'icon-192.png'))).toString('base64');
   const contexts = [];
   async function device(viewport) {
@@ -217,7 +220,7 @@ test('mobile and desktop app migrate, synchronize, resolve conflicts and export 
       }
       if (endpoint.endsWith('/logos')) {
         const ids = route.request().postDataJSON().clubs;
-        const logos = logosAvailable && ids.includes('bad-toelz') ? [{id:'bad-toelz', asset:RefProDebLogos['bad-toelz'].asset,
+        const logos = context === logoContext && ids.includes('bad-toelz') ? [{id:'bad-toelz', asset:RefProDebLogos['bad-toelz'].asset,
           data:originalImage, refresh:Date.now() + 3600000, until:Date.now() + 86400000}] : [];
         deliveredLogos += logos.length;
         return route.fulfill({json:{logos}});
@@ -826,7 +829,7 @@ test('mobile and desktop app migrate, synchronize, resolve conflicts and export 
     await visible(pc.page.getByRole('button', {name: /Zukünftige Einsätze/}));
     const standings = pc.page.locator('section.card').filter({has: pc.page.getByRole('heading', {name: 'Vereinsstatistik'})});
     await visible(standings.locator('li').filter({hasText: 'EV Füssen'}).locator('img'));
-    logosAvailable = true;
+    logoContext = pending.page.context();
     await pending.page.evaluate(() => {
       db.games = [{id:'logo-test-game', date:'2027-01-08', season, home:'Tölzer Löwen', away:'Fiktive Gäste', status:'Eingeteilt'}];
       go('Home');
@@ -1770,6 +1773,18 @@ test('keeps the RefPro home header, private profile photo and statistics usable 
     await otherContext.route('https://ltvfbktnretrccmqotbv.supabase.co/**',fixture.intercept);
     const otherPage = await otherContext.newPage();
     await login(otherPage,url,'b',true);
+    await visible(otherPage.getByRole('button',{name:'Mein Profil',exact:true}));
     assert.equal(await otherPage.locator('.rp18-header img[src^="data:"]').count(),0);
+    await desktopPage.getByRole('button',{name:'Mein Profil',exact:true}).click();
+    await waitSynced(desktopPage);
+    await desktopPage.getByText('Passwort und Sitzungen',{exact:true}).click();
+    await desktopPage.getByRole('button',{name:'Link zum Passwortändern senden',exact:true}).click();
+    await visible(desktopPage.getByRole('status').filter({hasText:'Link zum Ändern'}));
+    assert.equal(fixture.recovered,1);
+    clickConfirm(desktopPage);
+    await desktopPage.getByRole('button',{name:'Andere Geräte abmelden',exact:true}).click();
+    await visible(desktopPage.getByRole('status').filter({hasText:'Sitzungen auf anderen Geräten'}));
+    assert.equal(fixture.logoutScope,'others');
+    await visible(desktopPage.getByRole('button',{name:'Mein Profil',exact:true}));
   } finally { await browser.close(); instance.close(); }
 });

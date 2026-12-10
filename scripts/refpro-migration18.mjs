@@ -31,7 +31,7 @@ function checkFiles(user) {
 }
 
 function fingerprint(user) {
-  return digest(stable({id:user.id, email:emailKey(user.email), confirmed:Boolean(user.confirmed), role:user.role,
+  return digest(stable({id:user.id, email:emailKey(user.email), confirmed:Boolean(user.confirmed), passwordHash:user.passwordHash, role:user.role,
     status:user.status, permissions:user.permissions ?? {}, accessLimits:user.accessLimits ?? {},workspace:user.workspace,
     files:user.files.map(({path,size,sha256}) => [path,size,sha256]).sort()}));
 }
@@ -50,7 +50,8 @@ export async function plan({source, target, approvedIds}) {
     const match = await target.find(id,emailKey(user.email));
     const signature = fingerprint(user);
     if (match) {
-      accounts.push({id,state:match.migration?.signature === signature && match.id === id ? match.migration.state : 'identity-conflict',signature});
+      const resumed = match.id === id && match.migration?.signature === signature && ['copying','complete'].includes(match.migration.state);
+      accounts.push({id,state:resumed ? match.migration.state : 'identity-conflict',...(resumed ? {signature} : {})});
       continue;
     }
     accounts.push({id,state:'ready',signature,games:user.workspace.db.games?.length ?? 0,files:user.files.length,

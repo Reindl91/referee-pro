@@ -18,6 +18,8 @@ globalThis.RefProStatistics = (() => {
     const confirmedFee = sum(confirmed,row => row.gross);
     const paidFee = sum(rows.filter(row => row.game.paid === true || row.game.paymentState === 'Bezahlt'),row => row.gross);
     const known = rows.filter(row => row.gross !== null), complete = rows.filter(row => row.net !== null);
+    const completeIds = new Set(complete.map(row => row.game.id));
+    const gameExpenses = sum(expenses.filter(e => completeIds.has(e.gameId)),e => Number(e.amount) || 0);
     const surplus = round(fee + receipts - costRecorded - costEstimated - other);
     const surplusRecorded = round(confirmedFee + receipts - costRecorded - other);
     const time = rows.length && rows.every(row => row.hours > 0 && row.net !== null) ? sum(rows,row => row.hours) : null;
@@ -27,7 +29,7 @@ globalThis.RefProStatistics = (() => {
       km:sum(rows,row => row.km), minutes:sum(rows,row => row.minutes),
       missingKm:rows.filter(row => row.km === null).length, missingMinutes:rows.filter(row => row.minutes === null).length,
       averageFee:known.length ? round(fee/known.length) : null,
-      averageSurplus:complete.length ? round((sum(complete,row => row.net) - sum(expenses.filter(e => e.gameId && complete.some(row => row.game.id === e.gameId)),e => Number(e.amount) || 0))/complete.length) : null,
+      averageSurplus:complete.length ? round((sum(complete,row => row.net) - gameExpenses)/complete.length) : null,
       hourly:time ? round(surplus/time) : null};
   }
 
@@ -76,6 +78,8 @@ globalThis.RefProStatistics = (() => {
     stateOf:game => active14(game) ? state12(game) : '',defaultRate:db.profile.cost});
   const visibleGames = games => games.filter(game => matches(classify(game),filters));
   const amount = value => value == null ? '—' : money(value);
+  const monthFormat = new Intl.DateTimeFormat('de-DE',{month:'short',year:'numeric',timeZone:'UTC'});
+  const monthLabel = value => /^\d{4}-\d{2}$/.test(value) ? monthFormat.format(new Date(value + '-01T12:00:00Z')) : value;
   const number = value => Number(value).toLocaleString('de-DE',{maximumFractionDigits:1});
   const button = (label,value,part) => `<button type="button" class="rp18-kpi" onclick="RefProStatistics.details('${part}')"><span>${label}</span><strong>${esc(value)}</strong></button>`;
   const table = (heads, rows) => '<div class="stat-table"><table><thead><tr>' + heads.map(h => '<th scope="col">'+esc(h)+'</th>').join('') +
@@ -87,7 +91,7 @@ globalThis.RefProStatistics = (() => {
     const associatedIds = new Set(rows.map(row => row.game.id));
     const expenses = part === 'done' ? current.personal : part === 'month' ? current.personal.filter(e => (e.date?.slice(0,7) || 'Nicht erfasst') === key) :
       part === 'group' ? current.personal.filter(e => associatedIds.has(e.gameId)) : [];
-    show('<h2>' + esc(key || (part === 'done' ? 'Absolvierte Spiele' : 'Zukünftige Einsätze')) + '</h2>' +
+    show('<h2>' + esc((part === 'month' ? monthLabel(key) : key) || (part === 'done' ? 'Absolvierte Spiele' : 'Zukünftige Einsätze')) + '</h2>' +
       (rows.length ? table(['Begegnung','Honorar','Fahrtkosten','Spiel-Überschuss'], rows.map(row => [
         `<button class="stat-link" onclick="RP17Features.gameDetails(${esc(JSON.stringify(row.game.id))})">${esc(date(row.game.date) + ' · ' + ([row.game.home,row.game.away].filter(Boolean).join(' – ') || row.game.venue || 'Spiel'))}</button>`,
         amount(row.gross), amount(row.travel), amount(row.net)])) : '<p>Keine Spiele in dieser Auswahl.</p>') +
@@ -102,14 +106,14 @@ globalThis.RefProStatistics = (() => {
   function panel() {
     const {done,future,actual,planned,options,months,rows,personal,sportFilter} = selection();
     const opts = (list,selected) => list.map(([value,label]) => `<option value="${esc(value)}"${String(value)===selected?' selected':''}>${esc(label)}</option>`).join('');
-    const input = (key,label,list) => `<label>${label}<select aria-label="${label}" onchange="RefProStatistics.select('${key}',this.value)">${opts([['','Alle'],...list.map(v=>[v,v])],filters[key])}</select></label>`;
+    const input = (key,label,list) => `<label>${label}<select aria-label="${label}" onchange="RefProStatistics.select('${key}',this.value)">${opts([['','Alle'],...list.map(v=>[v,key === 'month' ? monthLabel(v) : v])],filters[key])}</select></label>`;
     const unit = (value,missing,count, suffix) => missing === count ? '—' : number(value) + suffix;
     const bars = months.length ? (() => {
       const max = Math.max(1,...months.flatMap(m=>[m.actual.fee + m.actual.receipts,m.actual.costRecorded + m.actual.costEstimated + m.actual.other,Math.abs(m.actual.surplus)]));
       return '<div class="rp18-chart">' + months.map(item => {
         const {actual:a,label} = item;
         const metrics = [['Einnahmen',a.fee+a.receipts],['Kosten',a.costRecorded+a.costEstimated+a.other],['Überschuss',a.surplus]];
-        return `<button type="button" class="rp18-chart-row" onclick="RefProStatistics.details('month',${esc(JSON.stringify(label))})"><b>${esc(label)}</b>` +
+        return `<button type="button" class="rp18-chart-row" onclick="RefProStatistics.details('month',${esc(JSON.stringify(label))})"><b>${esc(monthLabel(label))}</b>` +
           metrics.map(([name,value],i)=>`<span class="rp18-chart-value"><span>${name}</span><i class="rp18-bar rp18-bar-${i}${value<0?' rp18-bar-negative':''}" style="--size:${100*Math.abs(value)/max}%" aria-hidden="true"></i><strong>${esc(money(value))}</strong></span>`).join('') +
           (item.future.length ? `<small>${item.future.length} geplant · ${esc(amount(item.planned.fee))} bekannte Honorare</small>` : '') + '</button>';
       }).join('') + '</div>';
@@ -118,7 +122,7 @@ globalThis.RefProStatistics = (() => {
     return '<section class="card rp18-statistics" aria-label="Saisonübersicht"><h2>Saisonübersicht</h2>' +
       '<div class="rp17-fields rp18-stat-filters">' + Object.entries(dimensions).filter(([key])=>key!=='system').map(([key,label])=>input(key,label,options[key])).join('') + '</div>' +
       '<div class="rp18-kpis">' + button('Absolvierte Spiele',done.length,'done') + button('Zukünftige Einsätze',future.length,'future') +
-      button('Honorar · absolviert',unit(actual.fee,actual.missingFees,done.length,' €'),'done') + button('Fahrtkosten · kalkuliert',amount(actual.costEstimated),'done') +
+      button('Honorar · absolviert',actual.missingFees === done.length ? '—' : amount(actual.fee),'done') + button('Fahrtkosten · kalkuliert',amount(actual.costEstimated),'done') +
       button('Sonstige Aufwendungen',amount(actual.other),'done') + button('Überschuss · kalkulatorisch',done.length || personal.length ? amount(actual.surplus) : '—','done') +
       button('Ø Honorar je Spiel',amount(actual.averageFee),'done') + button('Ø Spiel-Überschuss',amount(actual.averageSurplus),'done') +
       button('Gefahrene Kilometer',unit(actual.km,actual.missingKm,done.length,' km'),'done') + button('Fahrzeit',unit(actual.minutes,actual.missingMinutes,done.length,' min'),'done') + '</div>' +
@@ -136,5 +140,5 @@ globalThis.RefProStatistics = (() => {
         amount(row.actual.averageFee), amount(row.actual.averageSurplus)])) : '<p>In dieser Auswahl liegen keine Einsätze vor.</p>') +
       '</section>';
   }
-  return {calculate,panel,select,details,visibleGames,exportRows:() => selection().rows.map(row => row.game),exportExpenses:() => selection().personal};
+  return {calculate,panel,select,details,visibleGames,exportRows:() => selection().rows.map(row => row.game),exportExpenses:() => selection().personal,exportSeason:() => filters.season || ''};
 })();

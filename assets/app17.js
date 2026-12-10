@@ -294,6 +294,9 @@ const RP17 = (() => {
       (account?.role === 'admin' ? '<a class="btn secondary" href="./admin/">Administration</a>' : '') +
       (passkeys ? '<button class="secondary" onclick="RP17.registerPasskey()">Passkey hinzufügen</button>' : '') +
       '<button class="secondary" onclick="RP17.signOut()">Abmelden</button></div>' +
+      '<details><summary>Passwort und Sitzungen</summary><div class="row"><button type="button" class="secondary" ' +
+      'onclick="RP17.accountAction(this)">Link zum Passwortändern senden</button><button type="button" class="secondary" ' +
+      'onclick="RP17.accountAction(this,true)">Andere Geräte abmelden</button></div><p data-account-action role="status"></p></details>' +
       (legacy && !db.migratedLocal17 ? '<p>Auf diesem Gerät liegen lokale Daten. Du kannst sie nach Prüfung in dieses Konto übernehmen.</p><button onclick="RP17.importLocal()">Lokale Daten übernehmen</button>' : '') +
       '</div>';
   }
@@ -499,6 +502,21 @@ const RP17 = (() => {
       sessionStorage.removeItem(recoveryKey);
       restartApp();
     } catch (error) { setAuthMessage(RefProAuth.checked(error)); }
+    finally { button.disabled = false; }
+  }
+
+  async function accountAction(button, otherDevices = false) {
+    if (!active()) return;
+    if (otherDevices && !confirm('Die Anmeldung auf allen anderen Geräten beenden?')) return;
+    const message = button.closest('details').querySelector('[data-account-action]');
+    button.disabled = true;
+    try {
+      const auth = RefProAuth.client.auth;
+      if (otherDevices) RefProAuth.result(await auth.signOut({scope:'others'}));
+      else RefProAuth.result(await auth.resetPasswordForEmail(login.user.email,{redirectTo:RefProAuth.redirect()}));
+      message.textContent = otherDevices ? 'Die Sitzungen auf anderen Geräten wurden widerrufen. Du bleibst hier angemeldet.' :
+        'Wenn deine E-Mail-Adresse erreichbar ist, erhältst du einen Link zum Ändern deines Passworts.';
+    } catch (error) { message.textContent = RefProAuth.checked(error); }
     finally { button.disabled = false; }
   }
 
@@ -901,7 +919,7 @@ const RP17 = (() => {
   sync15 = refreshContent;
 
   return {
-    active, boot, mayNavigate, authSubmit, openAuth, registrationLoaded, useLocal, verifyLink, cancelLink, changePassword, checkAccount, signOut,
+    active, boot, mayNavigate, authSubmit, openAuth, registrationLoaded, useLocal, verifyLink, cancelLink, changePassword, accountAction, checkAccount, signOut,
     passkeyLogin, registerPasskey, calendarLink, saveCalendar, sensitiveField, editSensitive, readSensitive, saveProfile, storeProfile, viewReady, fileStatus, refreshFileStatuses, importLocal, review, resolve, backupReview, useBackupItem, exportFile,
     queueSync: () => engine?.schedule(), syncNow: () => engine?.run(undefined, true), showSync, get nowActive() { return unlocked; }, get uid() { return uid; }
   };

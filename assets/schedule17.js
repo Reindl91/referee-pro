@@ -192,7 +192,7 @@ globalThis.RefProSchedule = (() => {
     const fixtures = new Map(), results = new Map();
     const add = (map, url, weight) => map.set(url, (map.get(url) ?? 0) + weight);
     for (const game of games) {
-      if (game.historyImport17 || ['Abgesagt', 'Abgelehnt'].includes(game.status)) continue;
+      if (game.historyImport17 || ['Abgesagt', 'Abgelehnt', 'Verschoben'].includes(game.status)) continue;
       const hoursAway = (RefProScheduleData.startAt(game) - now)/hours;
       if (!Number.isFinite(hoursAway) || hoursAway < -72 || hoursAway > 72) continue;
       if (game.officialId15) {
