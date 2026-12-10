@@ -2,6 +2,9 @@ const RP17 = (() => {
   const guestCalendar = 'rp-calendar-url';
   const emptySnapshot = {db: structuredClone(defaults), files: {}};
   const recoveryKey = 'refpro17-recovery';
+  const authLinkTitles = {email: 'E-Mail-Adresse bestätigen', signup: 'E-Mail-Adresse bestätigen',
+    recovery: 'Passwort zurücksetzen', invite: 'Einladung annehmen', magiclink: 'Anmeldung bestätigen',
+    email_change: 'Adressänderung bestätigen'};
   let uid = '', login = null, account = null, engine = null, unlocked = false;
   let message = 'Noch nicht abgeglichen', syncState = '', lastSaved = null, legacy = false;
   let dirty = false, passkeys = false, authMode = 'login', authMessage = '', contentTask;
@@ -323,7 +326,7 @@ const RP17 = (() => {
       }
     }
     if (authLink) {
-      renderLocked('<h1>' + (authLink.type === 'recovery' ? 'Passwort zurücksetzen' : 'E-Mail-Adresse bestätigen') +
+      renderLocked('<h1>' + (Object.hasOwn(authLinkTitles, authLink.type) ? authLinkTitles[authLink.type] : authLinkTitles.email) +
         '</h1><p id="rp17-auth-message" role="status">' + esc(authMessage) +
         '</p><button onclick="RP17.verifyLink(this)">Link bestätigen</button> <button class="secondary" onclick="RP17.cancelLink()">Abbrechen</button>');
       return;
@@ -431,12 +434,12 @@ const RP17 = (() => {
       url.hash = '';
       history.replaceState(null, '', url.href);
     }
-    const token = url.searchParams.get('token_hash');
+    const token = url.searchParams.get('token_hash') || fragment.get('token_hash');
     const code = url.searchParams.get('code');
-    const type = url.searchParams.get('type') || 'email';
+    const type = url.searchParams.get('type') || fragment.get('type') || 'email';
     const error = url.searchParams.get('error_code') || new URLSearchParams(url.hash.slice(1)).get('error_code');
     if (error) setAuthMessage(RefProAuth.checked({code: error}));
-    if (token && ['email', 'signup', 'recovery'].includes(type)) authLink = {token, type};
+    if (token && Object.hasOwn(authLinkTitles, type)) authLink = {token, type};
     if (code) authLink = {code, type};
     if (authLink || error || url.hash.includes('access_token=')) {
       if (url.hash.includes('access_token=')) {
@@ -458,7 +461,9 @@ const RP17 = (() => {
       else if (authLink.token) response = await auth.verifyOtp({token_hash: authLink.token, type: authLink.type});
       else response = await auth.setSession({access_token: authLink.access, refresh_token: authLink.refresh});
       const data = RefProAuth.result(response);
-      if (authLink.type === 'recovery' || data.redirectType?.includes('recovery')) sessionStorage.setItem(recoveryKey, '1');
+      if (['recovery', 'invite'].includes(authLink.type) || data.redirectType?.includes('recovery')) {
+        sessionStorage.setItem(recoveryKey, '1');
+      }
       restartApp();
     } catch (error) {
       setAuthMessage(RefProAuth.checked(error));

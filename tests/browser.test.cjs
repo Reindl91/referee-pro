@@ -43,6 +43,7 @@ async function server(override, pagesRedirects = false) {
 }
 function mocks() {
   const snapshots = new Map(), blobs = new Map();
+  const verifications = [];
   let activeContent = {revision: 0, value: null};
   let failures = 0, uploadFailure;
   let registered = 0;
@@ -68,7 +69,10 @@ function mocks() {
     if (url.pathname === '/auth/v1/settings') return reply({passkeys_enabled: false});
     if (url.pathname === '/auth/v1/signup') { registered++; return reply({user: {id: ids.pending, email: 'neu@example.invalid'}}); }
     if (url.pathname === '/auth/v1/recover') { recovered++; return reply({}); }
-    if (url.pathname === '/auth/v1/verify') return reply(makeSession('a'));
+    if (url.pathname === '/auth/v1/verify') {
+      verifications.push(request.postDataJSON());
+      return reply(makeSession('a'));
+    }
     if (url.pathname === '/auth/v1/token') {
       const body = request.postDataJSON();
       const label = body.email?.split('@')[0] || body.refresh_token?.replace('fixture-refresh-', '');
@@ -140,7 +144,7 @@ function mocks() {
     return reply({message: 'Unhandled fixture route ' + url.pathname}, 404);
   }
 
-  return {intercept, snapshots, blobs, get registered() { return registered; }, get recovered() { return recovered; },
+  return {intercept, snapshots, blobs, verifications, get registered() { return registered; }, get recovered() { return recovered; },
     get passwordChanged() { return passwordChanged; }, failNext: () => { failures++; }, failUpload: (type,beforeResponse) => { uploadFailure={type,beforeResponse}; }};
 }
 
@@ -1563,6 +1567,46 @@ test('handles Pages redirects and the auth lifecycle after the first service wor
     await page.getByRole('link',{name:'Zur App'}).click();
     assert.equal(page.url(),url + '/');
     assert.deepEqual(unexpected,[]);
+  } finally { await browser.close(); instance.close(); }
+});
+
+test('RefPro mail links require a user gesture and verify the intended Auth action', {timeout: 35_000}, async () => {
+  const {buildMailTemplates} = await import('../supabase/mail/templates.mjs');
+  const templates = buildMailTemplates('https://refpro-test.example.invalid/');
+  const cases = [
+    ['confirmation', 'signup', 'E-Mail-Adresse bestätigen', false],
+    ['recovery', 'recovery', 'Passwort zurücksetzen', true],
+    ['invite', 'invite', 'Einladung annehmen', true],
+    ['magic_link', 'magiclink', 'Anmeldung bestätigen', false],
+    ['email_change', 'email_change', 'Adressänderung bestätigen', false]
+  ];
+  const {instance, url} = await server(undefined, true);
+  const browser = await browserForSafariRegression();
+  const fixture = mocks();
+  try {
+    const context = await browser.newContext({...devices['iPhone 13']});
+    await context.route('https://ltvfbktnretrccmqotbv.supabase.co/**', fixture.intercept);
+    const page = await context.newPage();
+    for (const [template, type, title, changePassword] of cases) {
+      const body = templates[`mailer_templates_${template}_content`];
+      const href = body.match(/<a href="([^"]+)"/)[1].replace('&amp;', '&').replace('{{ .TokenHash }}', 'test-token-hash');
+      const link = new URL(href);
+      const verificationCount = fixture.verifications.length;
+      await page.goto(url + link.pathname + link.hash);
+      await visible(page.getByRole('heading', {name:title}));
+      assert.equal(page.url(), url + '/');
+      assert.equal(fixture.verifications.length, verificationCount);
+      await page.getByRole('button', {name:'Link bestätigen'}).click();
+      if (changePassword) {
+        await page.getByLabel('Neues Passwort', {exact:true}).fill('Supabase-Testpasswort-123');
+        await page.getByRole('button', {name:'Passwort speichern'}).click();
+      }
+      await visible(page.locator('#nav button').first());
+      assert.equal(fixture.verifications.length, verificationCount + 1);
+      const {token_hash, type:verifiedType} = fixture.verifications.at(-1);
+      assert.equal(token_hash, 'test-token-hash');
+      assert.equal(verifiedType, type);
+    }
   } finally { await browser.close(); instance.close(); }
 });
 
