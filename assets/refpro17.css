@@ -110,3 +110,14 @@ button:focus-visible, .btn:focus-visible, a:focus-visible, summary:focus-visible
   .rp17-fixture-fee { grid-area:1 / 2 / span 2 / 3; }
   .rp17-fixture-status { white-space:normal; text-align:right; }
 }
+
+.rp17-fixture .rp17-game-actions { display:grid; grid-template-columns:repeat(4,minmax(0,1fr)); gap:.45rem; }
+.rp17-game-actions > :is(button,a) { text-align:center; justify-content:center; padding:.45rem .35rem; margin:0; font-size:.84rem; line-height:1.2; }
+.rp17-game-actions > :disabled { opacity:.55; cursor:default; }
+#modal progress { width:100%; accent-color:var(--accent); }
+.rp17-task-list { list-style:none; padding:0; }
+.rp17-task-list li { display:flex; align-items:center; justify-content:space-between; gap:.65rem; padding:.65rem 0; border-top:1px solid var(--line); }
+.rp17-task-list small { display:block; margin-top:.25rem; color:var(--muted); }
+@media(max-width:600px) {
+  .rp17-fixture .rp17-game-actions { grid-template-columns:repeat(2,minmax(0,1fr)); }
+}

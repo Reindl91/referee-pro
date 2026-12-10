@@ -134,7 +134,13 @@ function mocks() {
 const visible = async locator => locator.waitFor({state: 'visible', timeout: 15_000});
 const nav = (page, name) => page.locator('#nav').getByRole('button', {name:new RegExp(name,'i')}).click();
 const clickConfirm = page => page.on('dialog', dialog => dialog.accept());
-async function login(page, url, label) {
+const skipAssistant = new WeakSet();
+async function login(page, url, label, firstLogin = false) {
+  if (!firstLogin && !skipAssistant.has(page)) {
+    skipAssistant.add(page);
+    await page.addLocatorHandler(page.locator('#modal').getByRole('button',{name:'Später fortsetzen'}),
+      button => button.click());
+  }
   if (page.url() !== url + '/') await page.goto(url);
   await visible(page.locator('#rp17-auth-form, .rp17-login-call').first());
   const local = page.getByRole('button', {name: 'Anmelden', exact: true});
@@ -330,7 +336,7 @@ test('mobile and desktop app migrate, synchronize, resolve conflicts and export 
     await distancePrompt.getByLabel('Kilometer',{exact:true}).first().fill('24');
     await visible(distancePrompt.getByText('48 km gesamt',{exact:false}));
     await distancePrompt.getByRole('button',{name:'Später erledigen'}).click();
-    await visible(page.getByRole('heading',{name:'Offene Strecken'}));
+    await visible(page.getByRole('heading',{name:'Offene Aufgaben'}));
     await page.addLocatorHandler(page.locator('#modal').getByRole('button',{name:'Später erledigen'}),button=>button.click());
     await page.getByRole('button', {name: 'Einteilung', exact: true}).click();
     const knownClubs = page.locator('#glist .card').filter({hasText: 'Tölzer Löwen U20'});
@@ -1025,4 +1031,147 @@ test('imports a real legacy worker pairing through the shared cache and assigns 
     assert.equal(await page.evaluate(()=>db.games.find(game=>game.id==='worker-format-past').fee),222);
     assert.deepEqual(upstreamRequests,['/schedule','/results']);
   } finally { global.fetch = original; Date.now = originalNow; await browser.close(); instance.close(); }
+});
+
+test('resumes first-login setup and resolves new work with compact, dismissible game actions', {timeout: 65_000}, async () => {
+  const {instance, url} = await server();
+  const executablePath = process.env.REFPRO_CHROMIUM || (existsSync('/usr/bin/chromium') ? '/usr/bin/chromium' : undefined);
+  const browser = await chromium.launch({executablePath, headless:true, args:['--no-sandbox']});
+  const fixture = mocks();
+  const prepare = async options => {
+    const context = await browser.newContext(options);
+    await context.route('https://ricpnsfulcepzcseylnm.supabase.co/**',fixture.intercept);
+    await context.route('**/api/refpro/**',route => route.fulfill({json:{games:[],venues:[],logos:[]}}));
+    const page = await context.newPage();
+    await page.clock.setFixedTime(new Date('2026-12-10T10:00:00Z'));
+    return page;
+  };
+  try {
+    const mobile = await prepare({...devices['iPhone 13'], defaultBrowserType:'chromium'});
+    await login(mobile,url,'a',true);
+    const wizard = mobile.locator('#modal');
+    await visible(wizard.getByRole('heading',{name:'RefPro einrichten'}));
+    assert.equal(await wizard.getByRole('progressbar').getAttribute('value'),'1');
+    await wizard.getByLabel('Vorname',{exact:true}).fill('Mara');
+    await wizard.getByLabel('Nachname',{exact:true}).fill('Beispiel');
+    const address = wizard.locator('[data-address=profile]');
+    for (const [label,value] of [['Straße','Musterweg'],['Hausnummer','12'],['PLZ','12345'],['Ort','Musterstadt']])
+      await address.getByLabel(label,{exact:true}).fill(value);
+    await wizard.getByRole('checkbox',{name:'Abweichende Startadresse für Fahrten'}).check();
+    const start = wizard.locator('[data-start-address]');
+    for (const [label,value] of [['Straße','Testweg'],['Hausnummer','9'],['PLZ','82467'],['Ort','Teststadt']])
+      await start.getByLabel(label + ' der Startadresse',{exact:true}).fill(value);
+    await wizard.getByRole('button',{name:'Speichern und weiter'}).click();
+    await visible(wizard.getByText('Schritt 2 von 3'));
+    await wizard.getByRole('button',{name:'Später fortsetzen'}).click();
+    await fixtureWait(mobile,fixture,profile => profile.setup17?.step === 1);
+    await mobile.reload();
+    await visible(wizard.getByText('Schritt 2 von 3'));
+    assert.equal(await wizard.getByLabel('IBAN (freiwillig)').inputValue(),'');
+    await wizard.getByRole('checkbox',{name:'DEB',exact:true}).check();
+    await wizard.getByRole('button',{name:'Speichern und weiter'}).click();
+    await visible(wizard.getByText('Schritt 3 von 3'));
+    const setupDefaults = wizard.locator('#rp17-assignment-defaults');
+    await setupDefaults.getByLabel('Spielklasse').selectOption('DEB U17 Division 2');
+    await setupDefaults.getByLabel('Standardsystem').selectOption('2');
+    await setupDefaults.getByLabel('Standardfunktion').selectOption('Schiedsrichter');
+    await setupDefaults.getByRole('button',{name:'Standardeinsatz speichern'}).click();
+    await wizard.getByRole('button',{name:'Einrichtung abschließen'}).click();
+    await fixtureWait(mobile,fixture,profile => profile.setup17?.done);
+    const profile = fixture.snapshots.get(ids.a).snapshot.db.profile;
+    assert.equal(profile.name,'Mara Beispiel');
+    assert.equal(profile.iban,'');
+    assert.equal(profile.association,'DEB');
+    assert.equal(profile.startAddress17.street,'Testweg');
+    assert.equal(profile.assignmentDefaults17['DEB U17 Division 2'].system,'2');
+    assert.equal(fixture.snapshots.get(ids.a).snapshot.db.calendar17,undefined);
+
+    const pc = await prepare({viewport:{width:1250,height:850}});
+    await login(pc,url,'a',true);
+    await nav(pc,'Profil');
+    await waitSynced(pc);
+    assert.equal(await pc.locator('#rp17-profile-form').getByLabel('Name',{exact:true}).inputValue(),'Mara Beispiel');
+    assert.equal(await pc.locator('#modal[open]').count(),0);
+    await pc.evaluate(() => {
+      db.games = [{id:'dfel-test',officialId15:'fixture-dfel',officialLeague17:'DFEL',calendarUid:'test@example.invalid',
+        date:'2026-12-17',time:'19:30',season:'2026/27',status:'Eingeteilt',home:'Test Heim',away:'Test Gast',
+        venue:'Testhalle',address17:{street:'Arenaweg',houseNumber:'4',postalCode:'10115',city:'Berlin',country:'Deutschland'},
+        deb16:{org:'DEB',age:'Frauen',phase:'Hauptrunde',source:'https://deb-online.live/spielbericht/?gameId=fixture-dfel'}}];
+      save();
+      go('Spiele');
+    });
+    const modal = pc.locator('#modal');
+    await visible(modal.getByRole('heading',{name:'Offene Aufgaben'}));
+    await modal.locator('li').filter({hasText:'Standardeinsatz festlegen'}).getByRole('button').click();
+    await visible(modal.getByRole('heading',{name:'Neue Spielklasse erkannt'}));
+    const offer = modal.getByLabel('System und Funktion');
+    assert.ok(!(await offer.locator('option').allTextContents()).includes('2-Mann-System · Linienrichter'));
+    await offer.selectOption('4|Linienrichter');
+    await modal.getByLabel('Übernehmen für').selectOption('class');
+    await modal.getByRole('button',{name:'Speichern',exact:true}).click();
+    assert.equal(await pc.evaluate(() => db.games[0].fee),120);
+    const card = pc.locator('[data-game-card=dfel-test]');
+    assert.deepEqual(await card.locator('footer').locator('button,a').allTextContents(),
+      ['Abrechnung erstellen','Route','Offizieller Spielbericht','Bearbeiten']);
+    assert.equal(await card.getByRole('link',{name:'Offizieller Spielbericht'}).getAttribute('href'),
+      'https://deb-online.live/spielbericht/?gameId=fixture-dfel');
+    await card.getByRole('button',{name:'Route',exact:true}).click();
+    for (const [name,query] of [['Google Maps','origin'],['Apple Karten','saddr']]) {
+      const maps = new URL(await modal.getByRole('link',{name:'Route mit '+name}).getAttribute('href'));
+      assert.match(maps.searchParams.get(query),/Testweg 9/);
+    }
+    await modal.getByRole('heading',{name:'Route zum Eisstadion'}).click();
+    assert.equal(await modal.getAttribute('open'),'');
+    let bounds = await modal.boundingBox();
+    await pc.mouse.click(bounds.x - 4,bounds.y + 4);
+    await modal.waitFor({state:'hidden'});
+    await card.getByText('Weitere Aktionen',{exact:true}).click();
+    await pc.keyboard.press('Escape');
+    assert.equal(await card.locator('details[open]').count(),0);
+    await card.getByText('Weitere Aktionen',{exact:true}).click();
+    await card.getByRole('button',{name:'Notizen',exact:true}).click();
+    await modal.getByLabel('Persönliche Notizen').fill('Entwurf');
+    const declined = pc.waitForEvent('dialog').then(dialog => dialog.dismiss());
+    await pc.keyboard.press('Escape');
+    await declined;
+    assert.equal(await modal.getByLabel('Persönliche Notizen').inputValue(),'Entwurf');
+    const accepted = pc.waitForEvent('dialog').then(dialog => dialog.accept());
+    await pc.keyboard.press('Escape');
+    await accepted;
+    await modal.waitFor({state:'hidden'});
+    assert.equal(await pc.evaluate(()=>db.games[0].notes),undefined);
+    await pc.locator('#rp17-open-tasks').getByRole('button',{name:/Aufgaben öffnen/}).click();
+    await modal.locator('li').filter({hasText:'Persönliche Kilometer hinterlegen'}).getByRole('button').click();
+    await visible(modal.getByRole('link',{name:'Route berechnen · Apple Karten'}));
+    await modal.getByLabel('Kilometer',{exact:true}).fill('12');
+    await modal.getByRole('button',{name:'Speichern und für weitere Spiele übernehmen'}).click();
+    assert.equal(await pc.evaluate(()=>db.games.find(game=>game.id==='dfel-test').km),24);
+    assert.equal(await pc.evaluate(()=>db.personalRoutes17[0].totalKm),24);
+
+    await pc.evaluate(() => { db.games.push({...db.games[0],id:'past-without-result',date:'2026-12-05'}); save(); });
+    await pc.getByRole('button',{name:'Vergangene Spiele'}).click();
+    await visible(pc.locator('[data-game-card=past-without-result]').getByRole('link',{name:'Offizieller Spielbericht'}));
+    await fixtureWait(pc,fixture,row => row.assignmentDefaults17?.['DEB DFEL']?.role === 'Linienrichter');
+    await nav(mobile,'Spiele');
+    await mobile.evaluate(() => RP17.syncNow());
+    await mobile.addLocatorHandler(mobile.locator('#modal').getByRole('button',{name:'Später erledigen'}),
+      button => button.click());
+    await mobile.getByRole('button',{name:'Einteilung',exact:true}).click();
+    await visible(mobile.locator('[data-game-card=dfel-test]').getByText('120,00',{exact:false}));
+    await mobile.locator('[data-game-card=dfel-test]').getByRole('button',{name:'Route',exact:true}).tap();
+    const mobileModal = mobile.locator('#modal');
+    const mobileBounds = await mobileModal.boundingBox();
+    await mobile.touchscreen.tap(mobileBounds.x - 3,mobileBounds.y + 3);
+    await mobileModal.waitFor({state:'hidden'});
+    assert.ok(await mobile.evaluate(() => document.documentElement.scrollWidth <= window.innerWidth));
+  } finally { await browser.close(); instance.close(); }
+
+  async function fixtureWait(page, fixture, condition) {
+    await page.evaluate(() => RP17.syncNow());
+    const end = Date.now()+6000;
+    while (!condition(fixture.snapshots.get(ids.a)?.snapshot?.db.profile ?? {}) && Date.now()<end) {
+      await new Promise(resolve => setTimeout(resolve,80));
+    }
+    assert.ok(condition(fixture.snapshots.get(ids.a)?.snapshot?.db.profile ?? {}));
+  }
 });

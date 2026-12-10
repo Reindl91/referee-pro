@@ -120,7 +120,7 @@ globalThis.RefProData = (() => {
       const atomic = path[0] === 'files' && path.length === 2 ||
         ['personalRoutes17', 'historyImports17'].includes(path[1]) && path.length === 3 ||
         path[1] === 'profile' && path[2] === 'assignmentDefaults17' && path.length === 4 ||
-        ['result15', 'deb16', 'route17', 'profileRoute17'].includes(name);
+        ['result15', 'deb16', 'route17', 'profileRoute17', 'startAddress17'].includes(name);
       const isExistingRecord = path.length >= 3 && collections.includes(path[1]);
       if (!atomic && plain(here) && plain(there) && (plain(before) || before === undefined && !isExistingRecord)) {
         const previous = before ?? {};
@@ -203,5 +203,9 @@ globalThis.RefProData = (() => {
     };
   }
 
-  return {safeTree, cleanDb, easyRefLink, taxIdentifier, equal, merge, number, round, seasonFor, estimateMinutes, gameFinance, summarize};
+  function startAddress(profile) {
+    return RefProAddress.fromProfile(profile.startAddress17 ? {address17:profile.startAddress17} : profile);
+  }
+
+  return {startAddress, safeTree, cleanDb, easyRefLink, taxIdentifier, equal, merge, number, round, seasonFor, estimateMinutes, gameFinance, summarize};
 })();

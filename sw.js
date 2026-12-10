@@ -1,4 +1,4 @@
-const CACHE = 'referee-pro-v170-fee-classes';
+const CACHE = 'referee-pro-v170-field-test';
 const assets = [
   'index.html', 'manifest.json', 'icon.png', 'version.json', 'data/content.json', 'data/postcodes17.json',
   'admin/index.html', 'backup.html', 'assets/refpro17.css', 'assets/admin17.css',
@@ -6,7 +6,7 @@ const assets = [
   'assets/vendor/pdf.min.mjs', 'assets/vendor/pdf.worker.min.mjs',
   'assets/config17.js', 'assets/data17.js', 'assets/fees17-data.js', 'assets/fees17.js', 'assets/assignments17.js', 'assets/auth17.js', 'assets/sync17.js',
   'assets/app17.js', 'assets/reports17.js', 'assets/address17.js', 'assets/arenas17.js', 'assets/venue-stats17.js', 'assets/clubs17-data.js', 'assets/catalog17-data.js', 'assets/logo-data17.js', 'assets/deb-logo-sources17.js', 'assets/clubs17.js', 'assets/logos17.js',
-  'assets/import-core17.js', 'assets/import-workbook17.js', 'assets/import17.js', 'assets/import-worker17.js', 'assets/vendor/xlsx.js', 'assets/trips17.js', 'assets/navigation17.js', 'assets/schedule-data17.js', 'assets/schedule-import17.js', 'assets/schedule17.js', 'assets/official17.js', 'assets/easyref17.js', 'assets/features17.js', 'assets/start17.js', 'assets/admin17.js'
+  'assets/import-core17.js', 'assets/import-workbook17.js', 'assets/import17.js', 'assets/import-worker17.js', 'assets/vendor/xlsx.js', 'assets/trips17.js', 'assets/navigation17.js', 'assets/schedule-data17.js', 'assets/schedule-import17.js', 'assets/schedule17.js', 'assets/official17.js', 'assets/easyref17.js', 'assets/features17.js', 'assets/dialog17.js', 'assets/setup17.js', 'assets/start17.js', 'assets/admin17.js'
 ];
 const absolute = path => new URL(path, self.registration.scope).href;
 const allowed = new Set(assets.map(absolute));

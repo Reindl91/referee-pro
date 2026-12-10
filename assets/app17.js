@@ -142,18 +142,42 @@ const RP17 = (() => {
     delete values.contactEmail;
     delete values.licenseNumber;
     if (tax.value !== undefined) values.taxId = tax.value;
+    if (!RP17Setup.validBank(values,db.profile)) {
+      status.textContent = 'Bitte gib eine gültige IBAN ein oder lass das Feld leer.';
+      return;
+    }
+    if (values.name !== db.profile.name) {
+      values.givenName17 = null;
+      values.familyName17 = null;
+    }
+    const start = RP17Setup.readStart(form);
+    if (!start.ok) { status.textContent = start.message; return; }
+    Object.assign(values, start.values);
+    delete values.differentStart17;
+    for (const key of Object.keys(values).filter(key => key.startsWith('start17_'))) delete values[key];
+    if (!storeProfile(values, calendar.value)) {
+      status.textContent = 'Das Profil konnte nicht gespeichert werden. Bitte versuche es erneut.';
+      return;
+    }
+    render();
+    $('#main [data-profile-save-status]').textContent = 'Profil gespeichert.';
+  }
+
+  function storeProfile(values, calendar) {
     const oldProfile = db.profile, oldSettings = db.ui17, oldCalendar = calendarLink(), oldSeason = season, oldGames = db.games;
     const oldHistoryOrigin = db.tripHistoryOrigin17;
     try {
-      if (calendar.value !== undefined) saveCalendar(calendar.value);
+      if (calendar !== undefined) saveCalendar(calendar);
       db.profile = {...oldProfile, ...values};
       const oldHome = RP17Trips.homeKey(oldProfile);
       if (oldHome !== RP17Trips.homeKey(db.profile)) {
         db.tripHistoryOrigin17 ??= oldHome;
         db.games = RP17Trips.reviewOrigin(db,today());
       }
-      season = db.profile.season;
-      db.ui17 = {...oldSettings, viewSeason: season};
+      if (values.season != null) {
+        season = values.season;
+        db.ui17 = {...oldSettings, viewSeason: season};
+      }
       if (!save()) throw Error();
     } catch {
       db.profile = oldProfile;
@@ -162,15 +186,13 @@ const RP17 = (() => {
       if (oldHistoryOrigin === undefined) delete db.tripHistoryOrigin17;
       else db.tripHistoryOrigin17 = oldHistoryOrigin;
       season = oldSeason;
-      if (calendar.value !== undefined) {
+      if (calendar !== undefined) {
         try { saveCalendar(oldCalendar); } catch { /* The browser may have blocked local storage. */ }
       }
-      status.textContent = 'Das Profil konnte nicht gespeichert werden. Bitte versuche es erneut.';
-      return;
+      return false;
     }
     dirty = false;
-    render();
-    $('#main [data-profile-save-status]').textContent = 'Profil gespeichert.';
+    return true;
   }
 
   function localDataExists() {
@@ -218,6 +240,7 @@ const RP17 = (() => {
   function showSync(state, text) {
     syncState = state;
     message = text;
+    if (state === 'ok') RP17Setup.afterSync();
     const label = $('#rp17-sync-status');
     if (label) label.textContent = text;
     const review = $('#rp17-conflict');
@@ -780,7 +803,7 @@ const RP17 = (() => {
 
   return {
     active, boot, authSubmit, openAuth, useLocal, verifyLink, cancelLink, changePassword, checkAccount, signOut,
-    passkeyLogin, registerPasskey, calendarLink, saveCalendar, sensitiveField, editSensitive, readSensitive, saveProfile, importLocal, review, resolve, backupReview, useBackupItem, exportFile,
+    passkeyLogin, registerPasskey, calendarLink, saveCalendar, sensitiveField, editSensitive, readSensitive, saveProfile, storeProfile, viewReady, importLocal, review, resolve, backupReview, useBackupItem, exportFile,
     syncNow: () => engine?.run(undefined, true), showSync, get nowActive() { return unlocked; }, get uid() { return uid; }
   };
 })();

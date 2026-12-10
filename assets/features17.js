@@ -86,7 +86,7 @@ const RP17Features = (() => {
       if (RP17.calendarLink() !== link || !RP17.active()) return;
       RefProEasyRef.sync(incoming.filter(item => item.date >= today()));
       await debSync(true);
-      if (tab === 'Spiele' && !$('#modal').open) render();
+      if (['Home','Spiele'].includes(tab) && RP17.viewReady()) render();
     } catch (error) { nextCalendar = Date.now() + Math.max(msHour, (error.retryAfter || 0) * 1000); }
     finally { calendarBusy = false; }
   }
@@ -108,7 +108,7 @@ const RP17Features = (() => {
       } catch { debMessage = 'Der Spielplanabgleich wird später erneut versucht.'; }
       finally {
         debTask = null;
-        if (tab === 'Spiele' && !$('#modal').open) render();
+        if (['Home','Spiele'].includes(tab) && RP17.viewReady()) render();
       }
       return debMessage;
     })();
@@ -183,10 +183,10 @@ const RP17Features = (() => {
         esc(source) + '">Offizieller Spielbericht</a>' : '') + '</div>';
   }
 
-  function reportLink(game) {
+  function reportLink(game, officialOnly = false) {
     const official = RefProScheduleData.url(game.result15?.source,'report') || RefProScheduleData.url(game.deb16?.source,'report');
     const manual = game.resultManual15 && safeURL15(game.result15?.source);
-    const url = official || manual;
+    const url = official || (!officialOnly && manual);
     return url ? '<a class="btn secondary" target="_blank" rel="noopener noreferrer" href="' + esc(url) + '">' +
       (official ? 'Offizieller Spielbericht' : 'Spielbericht öffnen') + '</a>' : '';
   }
@@ -197,7 +197,8 @@ const RP17Features = (() => {
     const lines = [result.periods && 'Drittel · ' + result.periods,
       result.overtime && 'Verlängerung · ' + result.overtime,
       result.shootout && 'Penaltyschießen · ' + result.shootout,
-      !result.overtime && !result.shootout && result.finish !== 'Regulär' && result.finish].filter(Boolean);
+      result.finish === 'Regulär' && result.status === 'Beendet' ? 'Reguläre Spielzeit' :
+      !result.overtime && !result.shootout && result.finish].filter(Boolean);
     return lines.length ? '<div class="rp17-result-lines">' + lines.map(line => '<small>' + esc(line) + '</small>').join('') + '</div>' : '';
   }
 
@@ -220,6 +221,25 @@ const RP17Features = (() => {
       '<button class="secondary" onclick="result15(' + key + ')">Ergebnis bearbeiten</button>' +
       '<button class="secondary" onclick="docs15(' + key + ')">Dokumente</button>' +
       '<button class="secondary" onclick="calendar(' + key + ')">Kalender</button></div></details>');
+  }
+
+  function notes(id) {
+    const game = db.games.find(row => row.id === id);
+    if (!game) return;
+    show('<h2>Notizen zum Spiel</h2><form onsubmit="RP17Features.saveNotes(event,' + quote(id) + ')">' +
+      area('Persönliche Notizen','notes',game.notes || '') +
+      '<div class="row"><button>Speichern</button><button type="button" class="secondary" onclick="RP17Dialog.dismiss()">Schließen</button></div></form>');
+  }
+
+  function saveNotes(event,id) {
+    event.preventDefault();
+    const game = db.games.find(row => row.id === id);
+    if (!game) return;
+    const previous = game.notes;
+    game.notes = event.currentTarget.elements.notes.value;
+    if (!save()) { game.notes = previous; return; }
+    closeModal();
+    render();
   }
 
   function archivedReceipts() {
@@ -269,11 +289,11 @@ const RP17Features = (() => {
     if (RP17Trips.useSaved() && (tab === 'Home' || tab === 'Spiele')) render();
     automaticCalendar();
     debSync();
-    RP17Trips.notifyPending();
+    RP17Setup.ready();
   };
 
   return {featuresPanel, changeSetting, setCalendarSummary, fetchCalendarForm, background,
-    manualDeb, feeLookup, gamesPanel, repairCalendarAddresses, officialCard, reportLink, resultLines, gameDetails,
+    manualDeb, feeLookup, gamesPanel, repairCalendarAddresses, officialCard, reportLink, resultLines, gameDetails, notes, saveNotes,
     archivedReceipts, expenses, pickSeason, pickView, refreshResult,
     syncOfficial: () => debSync(true)};
 })();
@@ -284,7 +304,10 @@ render = () => {
   if (!RP17.nowActive || !$('#nav').children.length) return;
   RP17Reports.preferences();
   if (tab === 'Profil') $('#main').insertAdjacentHTML('beforeend', RefProAssignments.profilePanel() + RP17Trips.profilePanel() + RP17Features.featuresPanel());
-  if (tab === 'Home' || tab === 'Spiele') $('#main').insertAdjacentHTML('beforeend', RP17Trips.taskPanel());
+  if (tab === 'Home' || tab === 'Spiele') $('#main').insertAdjacentHTML('beforeend', RP17Setup.panel());
+  if (tab === 'Profil' && RP17.active()) $('#main h1')?.insertAdjacentHTML('afterend',
+    '<button class="secondary" onclick="RP17Setup.open()">Einrichtungsassistent öffnen</button>');
+  RP17Setup.ready();
   if (tab === 'Spiele') $('#main').insertAdjacentHTML('beforeend', RP17Features.gamesPanel());
   if (tab === 'Statistik') $('#main h1')?.insertAdjacentHTML('afterend', RP17Reports.financePanel() + RefProVenueStats.panel());
   if (tab === 'Finanzen') {
@@ -296,7 +319,7 @@ render = () => {
 };
 document.addEventListener('click', event => {
   const card = event.target.closest?.('[data-game-card]');
-  if (card && !event.target.closest('button,a,input,label,select,textarea,summary') && !getSelection()?.toString()) {
+  if (card && !event.target.closest('button,a,input,label,select,textarea,summary,[data-dismiss-menu]') && !getSelection()?.toString()) {
     RP17Features.gameDetails(card.dataset.gameCard);
   }
 });

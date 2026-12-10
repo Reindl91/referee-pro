@@ -263,11 +263,15 @@ globalThis.RefProFees = (() => {
     return Number.isFinite(amount) && amount >= 0 ? {amount, row} : null;
   }
 
+  function defaultFor(key, defaults = {}) {
+    const fallback = key?.startsWith('DEB U17 Division ') ? 'DEB U17' : key?.match(/^BEV U\d+(?= )/)?.[0];
+    return key ? defaults?.[key] ?? defaults?.[fallback] : null;
+  }
+
   function proposal(game, fees = [], personal = [], defaults = {}) {
     const assigned = assignment(game);
     const key = context(game)?.competition;
-    const fallback = key?.startsWith('DEB U17 Division ') ? 'DEB U17' : key?.match(/^BEV U\d+(?= )/)?.[0];
-    const stored = key ? defaults?.[key] ?? defaults?.[fallback] : null;
+    const stored = defaultFor(key,defaults);
     const previous = game.assignmentDefault17;
     const choices = options(game, fees);
     const preset = choices.find(item => stored && item.system === String(stored.system) && item.role === stored.role);
@@ -308,5 +312,5 @@ globalThis.RefProFees = (() => {
   }
 
   return {assignment, classification, competitionFields, context, phases, selectOfficial, options, needsPhase, classes, quote, proposal,
-    roleFrom, systemFrom, protectedFee, withDefaults, compareClasses};
+    roleFrom, systemFrom, protectedFee, withDefaults, compareClasses, defaultFor};
 })();

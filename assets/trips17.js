@@ -1,6 +1,6 @@
 globalThis.RP17Trips = (() => {
-  const {norm, fromProfile, fromGame, format, routeReady, matchVenue, parse} = RefProAddress;
-  const {number, round, estimateMinutes} = RefProData;
+  const {norm, fromGame, format, routeReady, matchVenue, parse} = RefProAddress;
+  const {number, round, estimateMinutes, startAddress} = RefProData;
   const legs = {
     outboundKm: 'Hinfahrt (km)', inboundKm: 'Rückfahrt (km)',
     outboundMinutes: 'Fahrzeit hin (Min.)', inboundMinutes: 'Fahrzeit zurück (Min.)'
@@ -13,7 +13,7 @@ globalThis.RP17Trips = (() => {
   const sum = (a, b) => a !== null && b !== null ? round(a + b) : null;
 
   function homeKey(profile) {
-    const address = fromProfile(profile);
+    const address = startAddress(profile);
     return JSON.stringify([address.street, address.houseNumber, address.postalCode, address.city, address.country].map(norm));
   }
 
@@ -77,7 +77,7 @@ globalThis.RP17Trips = (() => {
   }
 
   function mapsUrl(profile, game, venues) {
-    const home = fromProfile(profile);
+    const home = startAddress(profile);
     const destination = identify(game, venues)?.address ?? fromGame(game);
     if (!routeReady(home) || !routeReady(destination)) return '';
     const query = new URLSearchParams({api: '1', origin: format(home), destination: format(destination), travelmode: 'driving'});
@@ -102,7 +102,7 @@ globalThis.RP17Trips = (() => {
     if (!database.personalRoutes17?.some(route => !route.ignored)) return database.games;
     const archived = new Set((database.receipts ?? []).map(row => row.g?.id));
     const origin = homeKey(database.profile);
-    const departure = format(fromProfile(database.profile));
+    const departure = format(startAddress(database.profile));
     const emptyHistory = new Map();
     return database.games.map(game => {
       if (savedMileage(game) && !game.trip17NeedsReview || protectedMileage(game,archived,currentDay) || ['Abgesagt','Abgelehnt'].includes(game.status)) return game;
@@ -278,7 +278,7 @@ globalThis.RP17Trips = (() => {
       form.querySelector('[data-trip-status]').textContent = 'Zum Speichern einer Standardstrecke sind eine zuordenbare Eishalle und Kilometerangaben nötig.';
       return {ok: false};
     }
-    const origin = fromProfile(db.profile);
+    const origin = startAddress(db.profile);
     const originKey = homeKey(db.profile);
     const departure = game.departure && !remember && !before?.trip17NeedsReview ? game.departure : format(origin);
     const route = remember ? {...destination, ...trip, originKey} : null;
@@ -383,40 +383,31 @@ globalThis.RP17Trips = (() => {
     if (confirm('Strecke aus deinen Vorschlägen entfernen? Gespeicherte Spielkilometer bleiben erhalten.')) saveRoute({id, ignored: true});
   }
 
-  const prompted = new Set();
   function pending() {
     const archived = new Set((db.receipts ?? []).map(row => row.g?.id));
     const tasks = new Map();
     const emptyHistory = new Map();
     for (const game of db.games) {
-      if (!game.calendarUid || savedMileage(game) && !game.trip17NeedsReview || protectedMileage(game,archived,today()) ||
+      if (game.date < today() || !active14(game) || savedMileage(game) && !game.trip17NeedsReview || protectedMileage(game,archived,today()) ||
           ['Abgesagt','Abgelehnt'].includes(game.status)) continue;
       const destination = identify(game,venues());
-      if (!destination) continue;
+      if (!destination || !RefProAddress.fullAddress(destination.address)) continue;
       const route = knownRoute(db,destination,emptyHistory);
       if (!route || route.review) tasks.set(destination.id,{...destination,game});
     }
     return [...tasks.values()];
   }
 
-  function taskPanel() {
-    const count = pending().length;
-    return count ? '<section class="card rp17-distance-tasks"><h2>Offene Strecken</h2><p>' + count +
-      (count === 1 ? ' Spielort ohne persönliche Entfernung.' : ' Spielorte ohne persönliche Entfernung.') +
-      '</p><button class="secondary" onclick="RP17Trips.showPending()">Entfernungen hinterlegen</button></section>' : '';
-  }
-
-  function showPending() {
-    const rows = pending();
+  function showPending(gameId) {
+    const rows = pending().filter(row => !gameId || row.game.id === gameId);
     if (!rows.length) return;
-    const start = format(fromProfile(db.profile));
-    for (const row of rows) prompted.add(homeKey(db.profile) + row.id);
+    const start = format(startAddress(db.profile));
     show('<h2>Neuer Spielort erkannt – bitte Entfernung hinterlegen.</h2><p>Startadresse · ' +
       esc(start || 'Ergänze deine Startadresse im Profil.') + '</p><div class="rp17-distance-list">' + rows.map(row => {
         const maps = RefProNavigation.links(row.game,central15,db.profile.mapsPreference17,navigator,db.profile);
         return '<article><h3>' + esc(row.name) + '</h3><address>' +
           esc(RefProAddress.fullAddress(row.address) ? format(row.address) : 'Vollständige Stadionadresse fehlt.') + '</address>' +
-          (maps && start ? '<div class="row">' + maps.order.filter(([label],index) => !index || label === 'Google Maps' || /iPhone|iPad|Mac/i.test(navigator.userAgent))
+          (maps && start ? '<div class="row">' + maps.order
             .map(([label,url]) => '<a class="btn secondary" target="_blank" rel="noopener noreferrer" href="' + esc(url) + '">Route berechnen · ' + label + '</a>').join('') + '</div>' : '') +
           '<form oninput="RP17Trips.previewDistance(this)" onsubmit="RP17Trips.storeDistance(event,' + quote(row.id) + ')">' +
           '<div class="rp17-fields"><label>Streckenangabe<select name="mode"><option value="oneway">Einfache Strecke</option>' +
@@ -438,12 +429,7 @@ globalThis.RP17Trips = (() => {
     const trip = routeDistance(form.elements.distance.value, form.elements.mode.value);
     if (!destination || !trip) return;
     const {name,address,arenaId} = destination;
-    if (saveRoute({id,name,address,...(arenaId ? {arenaId} : {}),...values(trip),originKey:homeKey(db.profile)}) && pending().length) showPending();
-  }
-
-  function notifyPending() {
-    if ($('#modal').open || document.hidden || !RP17.active() || !['Home','Spiele'].includes(tab)) return;
-    if (pending().some(row => !prompted.has(homeKey(db.profile) + row.id))) showPending();
+    saveRoute({id,name,address,...(arenaId ? {arenaId} : {}),...values(trip),originKey:homeKey(db.profile)});
   }
 
   function useSaved() {
@@ -459,5 +445,5 @@ globalThis.RP17Trips = (() => {
   }
 
   return {...api, gameFields, initGame, openMap, saveGameTrip, replaceRoute, profilePanel, editRoute, storeRoute, removeRoute,
-    taskPanel, showPending, previewDistance, storeDistance, notifyPending, useSaved};
+    pending, showPending, previewDistance, storeDistance, useSaved};
 })();

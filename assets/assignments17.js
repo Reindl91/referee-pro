@@ -50,7 +50,7 @@ globalThis.RefProAssignments = (() => {
   }
 
   function editDefault(key) {
-    const form = $('#rp17-assignment-defaults form');
+    const form = $('#modal #rp17-assignment-defaults form') ?? $('#rp17-assignment-defaults form');
     form.elements.assignmentClass.value = key;
     profileChoices(form, 'assignmentClass');
     form.elements.assignmentSystem.focus();
@@ -85,6 +85,11 @@ globalThis.RefProAssignments = (() => {
     db.profile = {...profile, assignmentDefaults17:next};
     db.games = games.map(updateGame);
     if (!save()) { db.profile = profile; db.games = games; return; }
+    const embedded = $('#modal #rp17-assignment-defaults');
+    if (embedded) {
+      embedded.outerHTML = profilePanel();
+      RP17Dialog.reset();
+    }
     render();
   }
 

@@ -220,12 +220,12 @@ globalThis.RefProEasyRef = (() => {
         (action.changes?.length ? '<small>Änderungen in EasyRef · ' + esc(review(action.changes)) + '</small>' : '') +
         (action.blocked?.length ? '<small>Zur Prüfung · ' + esc(review(action.blocked)) + '</small>' : '') + '</div>';
     }).join('');
-    $('#modal').innerHTML = '<h2>EasyRef-Einteilungen prüfen</h2><p data-easyref-counts>' + esc(summary) + '</p>' +
+    show('<h2>EasyRef-Einteilungen prüfen</h2><p data-easyref-counts>' + esc(summary) + '</p>' +
       '<form onsubmit="applyCalendar(event)" onchange="RefProEasyRef.updateSelection(this)"><div class="rp17-easyref-list">' +
       (cards || '<p>Keine übernehmbaren Einteilungen gefunden.</p>') + '</div><div class="row rp17-easyref-actions">' +
       '<button data-easyref-submit>Alle übernehmen</button><span data-easyref-selected role="status"></span>' +
       '<button type="button" class="secondary" onclick="closeModal()">Abbrechen</button></div></form>' +
-      '<button type="button" class="secondary" onclick="repairExisting(true)">Ortsnamen und Schreibweisen prüfen</button>';
+      '<button type="button" class="secondary" onclick="repairExisting(true)">Ortsnamen und Schreibweisen prüfen</button>');
     updateSelection($('#modal form'));
   }
 
@@ -274,7 +274,7 @@ globalThis.RefProEasyRef = (() => {
     closeModal();
     RP17Features.setCalendarSummary(count, actions.filter(action=>action.blocked?.length).length);
     go('Spiele');
-    RP17Trips.notifyPending();
+    RP17Setup.ready();
     RefProOfficial.load().then(() => RP17Features.syncOfficial()).catch(() => {});
   }
 
