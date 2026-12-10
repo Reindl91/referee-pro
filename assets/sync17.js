@@ -123,7 +123,7 @@ globalThis.RefProSync = (() => {
     function describeError(error) {
       const code = Number(error.statusCode ?? error.status);
       if (code === 401 || code === 403) return 'Zugriff auf den privaten Dokumentenspeicher abgelehnt.';
-      if (code === 413) return 'Die Datei überschreitet das Speicherlimit.';
+      if (code === 413 || /size|storage limit|speicherlimit/i.test(error.message || '')) return 'Die Datei überschreitet das Speicherlimit.';
       if (code === 415 || /mime type/i.test(error.message || '')) return 'Das Dateiformat wurde vom Dokumentenspeicher abgelehnt.';
       return error.message?.startsWith('Eine ') ? error.message : 'Der Dokumentenspeicher konnte die Datei nicht annehmen.';
     }

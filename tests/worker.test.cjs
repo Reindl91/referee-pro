@@ -610,3 +610,70 @@ test('revalidates cached DEB LIVE artwork conditionally and preserves the origin
     assert.equal(responses, 3);
   } finally { global.fetch = original; }
 });
+
+test('keeps individual manual request spacing and roles inside the shared daily quota', async () => {
+  const {Budget}=await import('../worker/index.mjs');
+  const fixture=require('./worker-fixture.cjs')(Budget,{});
+  const meter=fixture.get('manual-fixture');
+  const post=async (action,body={})=>meter.fetch('https://budget.invalid/'+action,{method:'POST',body:JSON.stringify(body)}).then(reply=>reply.json());
+  const first={name:'deb',uid:'first',limit:3,manual:{role:'referee',limit:2,interval:180}};
+  const second={name:'deb',uid:'second',limit:3,manual:{role:'beta',limit:1,interval:90}};
+  const third={name:'deb',uid:'third',limit:3,manual:{role:'admin',limit:12,interval:30}};
+  assert.equal((await post('reserve',first)).ok,true);
+  const early=await post('reserve',first);
+  assert.equal(early.scope,'interval');
+  assert.ok(early.retryAfter<=180);
+  assert.equal((await post('reserve',second)).ok,true);
+  assert.equal((await post('reserve',second)).scope,'account');
+  assert.equal((await post('reserve',third)).ok,true);
+  assert.equal((await post('reserve',{...third,uid:'fourth'})).scope,'global');
+  await post('manual-cache-hit');
+  assert.deepEqual((await post('status')).manualUsage,{roles:{referee:1,beta:1,admin:1},
+    manualAccounts:{first:1,second:1,third:1},cacheHits:1});
+});
+
+test('beta account deletion only forwards approved owner paths and keeps the Storage secret server-side', async () => {
+  const {default:worker}=await import('../worker/index.mjs');
+  const previous=global.fetch;
+  const admin='00000000-0000-4000-8000-000000000004';
+  const account='00000000-0000-4000-8000-000000000002';
+  const file=account+'/v17/'+'a'.repeat(64);
+  const adminToken='signed-test-admin.'+'a'.repeat(38);
+  const userToken='signed-test-user.'+'b'.repeat(38);
+  const serviceKey='fictitious-storage-service-key';
+  const env={SUPABASE_URL:'https://supabase.example.invalid',SUPABASE_PUBLISHABLE_KEY:'fixture',SUPABASE_BETA_STORAGE_KEY:serviceKey};
+  const calls=[];
+  let returned=[admin+'/v17/'+'b'.repeat(64)];
+  global.fetch=async (input,options) => {
+    const path=new URL(input).pathname;
+    const token=options.headers.Authorization;
+    calls.push({path,token});
+    if (path.endsWith('/rp17_profile')) return Response.json({status:'active',
+      role:token.endsWith(adminToken)?'admin':'beta',id:token.endsWith(adminToken)?admin:account});
+    if (path.endsWith('/rp17_beta_prepare_deletion')) {
+      assert.equal(token,'Bearer '+adminToken);
+      return new Response(null,{status:204});
+    }
+    assert.equal(token,'Bearer '+serviceKey);
+    if (path.endsWith('/rp17_beta_deletion_files')) return Response.json(returned);
+    if (path==='/storage/v1/object/rp-documents') {
+      assert.deepEqual(JSON.parse(options.body),{prefixes:[file]});
+      returned=[];
+      return Response.json([]);
+    }
+    assert.ok(path.endsWith('/rp17_beta_finish_deletion'));
+    return Response.json(true);
+  };
+  const submit=(token,target=account)=>worker.fetch(new Request('https://preview.example.invalid/api/refpro/beta/deletion',{
+    method:'POST',headers:{Authorization:'Bearer '+token,'Content-Type':'application/json'},
+    body:JSON.stringify({account:target,confirmation:'LÖSCHEN'})}),env,{});
+  try {
+    assert.equal((await submit(userToken)).status,403);
+    assert.deepEqual(calls.map(call=>call.path),['/rest/v1/rpc/rp17_profile']);
+    assert.equal((await submit(adminToken,admin)).status,400);
+    assert.equal((await submit(adminToken)).status,503);
+    assert.ok(!calls.some(call=>call.path.startsWith('/storage')));
+    returned=[file];
+    assert.deepEqual(await (await submit(adminToken)).json(),{done:true});
+  } finally { global.fetch=previous; }
+});

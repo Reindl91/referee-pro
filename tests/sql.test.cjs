@@ -22,12 +22,13 @@ async function setup(db, profiles = ids, bucketReady = true) {
   await db.exec(`
       create role anon;
       create role authenticated;
+      create role service_role;
       create schema auth;
       create schema storage;
       create function auth.uid() returns uuid language sql stable as $$
         select nullif(current_setting('request.jwt.claim.sub', true), '')::uuid
       $$;
-      create table auth.users(id uuid primary key);
+      create table auth.users(id uuid primary key, email text, email_confirmed_at timestamptz, last_sign_in_at timestamptz, raw_user_meta_data jsonb);
       create type public.ref_role as enum('admin','referee');
       create type public.ref_status as enum('pending','active','blocked');
       create table public.rp_users(id uuid primary key references auth.users, email text, display_name text,
@@ -54,7 +55,7 @@ async function setup(db, profiles = ids, bucketReady = true) {
         $$;
   `);
   for (const [label, id] of Object.entries(profiles)) {
-    await db.query('insert into auth.users values ($1)', [id]);
+    await db.query('insert into auth.users(id,email_confirmed_at) values ($1,now())', [id]);
     await db.query('insert into public.rp_users(id,email,role,status) values($1,$2,$3,$4)',
       [id, label + '@example.invalid', label === 'admin' ? 'admin' : 'referee', label === 'pending' ? 'pending' : 'active']);
   }
@@ -175,5 +176,112 @@ test('exports the baseline and returns to it after an empty rollout and rollback
     delete before.captured_at_utc;
     delete rolledBack.captured_at_utc;
     assert.deepEqual(rolledBack, before);
+  } finally { await db.close(); }
+});
+
+test('beta keeps admission closed by default, enforces invitations and consent, isolates feedback and protects roles', async () => {
+  const db = new PGlite();
+  const beta = fs.readFileSync(require.resolve('../supabase/migrations/202612100002_refpro_beta.sql'),'utf8');
+  const invited = '00000000-0000-4000-8000-000000000033';
+  const publicId = '00000000-0000-4000-8000-000000000034';
+  const legal = {imprint:'Fiktives Impressum',privacy:'Fiktiver Datenschutzhinweis',contact:'Fiktiver Kontakt',beta:'Fiktive Beta-Hinweise'};
+  try {
+    await setup(db);
+    await db.exec(migration);
+    await db.exec(beta);
+    const act = async (id,role='authenticated') => {
+      await db.exec('reset role' + (role ? ';set role '+role : ''));
+      await db.query("select set_config('request.jwt.claim.sub',$1,false)",[id ?? '']);
+    };
+    const call=(query,args=[])=>db.query('select '+query+' as result', args).then(result=>result.rows[0].result);
+    assert.equal((await call('rp17_beta_public()')).registration,'closed');
+    await assert.rejects(db.query('insert into auth.users(id,email) values($1,$2)',[invited,'test@example.invalid']),{code:'42501'});
+    await act(ids.admin);
+    assert.equal((await call('rp17_profile()')).role,'admin');
+    await assert.rejects(call('rp17_beta_settings($1,$2,8)',['public',legal]),{code:'22023'});
+    await act(null,null);
+    await db.exec("update rp17_private.beta_settings set operator_ready=true");
+    await act(ids.admin);
+    await call('rp17_beta_settings($1,$2,8)',['invite',legal]);
+    const token=await call('rp17_beta_invite($1)',['test@example.invalid']);
+    assert.equal(token.length,64);
+    await act(null,null);
+    await assert.rejects(db.query('insert into auth.users(id,email,raw_user_meta_data) values($1,$2,$3)',[invited,'wrong@example.invalid',{refpro_invite:token}]),/ungültig/);
+    await db.query('insert into auth.users(id,email,raw_user_meta_data) values($1,$2,$3)',[invited,'test@example.invalid',{refpro_invite:token}]);
+    assert.deepEqual((await db.query('select raw_user_meta_data from auth.users where id=$1',[invited])).rows[0].raw_user_meta_data,{});
+    await assert.rejects(db.query('insert into auth.users(id,email,raw_user_meta_data) values($1,$2,$3)',[publicId,'test@example.invalid',{refpro_invite:token}]),/ungültig/);
+    await act(invited);
+    assert.equal((await call('rp17_profile()')).status,'pending');
+    assert.equal((await call('rp17_profile()')).role,'referee');
+    await act(null,null);
+    await db.query('update auth.users set email_confirmed_at=now() where id=$1',[invited]);
+    await act(invited);
+    assert.equal((await call('rp17_profile()')).status,'active');
+    assert.equal((await call('rp17_profile()')).manualLimit,2);
+    await assert.rejects(call("rp17_beta_user($1,'admin','active','{}',null,null)",[ids.b]),{code:'42501'});
+    await assert.rejects(call('rp17_beta_overview()'),{code:'42501'});
+    const ticket=await call("rp17_beta_feedback_send('club','Fiktive Meldung',$1,null)",[{version:'0.17-beta.1'}]);
+    assert.equal((await call('rp17_beta_feedback_list()'))[0].id,ticket);
+    await assert.rejects(call('rp17_beta_feedback_list(true)'),{code:'42501'});
+    await act(ids.b);
+    assert.deepEqual(await call('rp17_beta_feedback_list()'),[]);
+    await assert.rejects(call('rp17_beta_deletion($1)',[ids.admin]),{code:'42501'});
+    await act(ids.admin);
+    await call("rp17_beta_user($1,'beta','active',$2,4,120)",[invited,{coaching:false,excelImport:false}]);
+    await call("rp17_beta_feedback_triage($1,'fixed','Prüfung abgeschlossen')",[ticket]);
+    assert.equal((await call('rp17_beta_overview()')).accounts.active,4);
+    await assert.rejects(call("rp17_beta_user($1,'referee','blocked','{}',null,null)",[ids.admin]),{code:'22023'});
+    await act(invited);
+    const own=await call('rp17_profile()');
+    assert.equal(own.role,'beta');
+    assert.equal(own.manualLimit,4);
+    assert.equal(own.permissions.excelImport,false);
+    await assert.rejects(call('rp17_push(0,$1)',[{db:{coaches:[{id:'forbidden'}]},files:{}}]),{code:'42501'});
+    await assert.rejects(call('rp17_push(0,$1)',[{db:{games:[{id:'forbidden',historyImport17:'batch'}]},files:{}}]),{code:'42501'});
+    assert.deepEqual(await call('rp17_push(0,$1)',[{db:{games:[{id:'allowed'}]},files:{}}]),{conflict:false,revision:1});
+    await call('rp17_beta_activity($1,$2)',['0.17-beta.1','error']);
+    assert.equal((await call('rp17_beta_feedback_list()'))[0].reply,'Prüfung abgeschlossen');
+    await call('rp17_beta_deletion()');
+    await act(ids.admin);
+    assert.equal((await call('rp17_beta_overview()')).deletions,1);
+    assert.ok((await call('rp17_admin_users()')).every(row=>!('snapshot' in row) && !('iban' in row)));
+    await call('rp17_beta_storage_cap($1,1)',[invited]);
+    await act(invited);
+    const object=invited+'/v17/'+'a'.repeat(64);
+    const cross=ids.a+'/v17/'+'a'.repeat(64);
+    await assert.rejects(db.query("insert into storage.objects values ('rp-documents',$1,$2)",[cross,{size:123}]),{code:'42501'});
+    await assert.rejects(db.query("insert into storage.objects values ('rp-documents',$1,$2)",[object,{size:2*1048576}]),{code:'42501'});
+    await db.query("insert into storage.objects values ('rp-documents',$1,$2)",[object,{size:100}]);
+    await assert.rejects(call('rp17_beta_deletion_files($1)',[invited]),{code:'42501'});
+    await act(ids.admin);
+    await assert.rejects(call('rp17_beta_prepare_deletion($1)',[ids.admin]),{code:'42501'});
+    await call('rp17_beta_prepare_deletion($1)',[invited]);
+    await act(invited);
+    await assert.rejects(call('rp17_pull()'),{code:'42501'});
+    await act(null,'service_role');
+    assert.deepEqual(await call('rp17_beta_deletion_files($1)',[invited]),[object]);
+    assert.equal(await call('rp17_beta_finish_deletion($1)',[invited]),false);
+    await act(null,null);
+    await db.query('delete from storage.objects where name=$1',[object]); // Fixture for the privileged Storage API.
+    await act(null,'service_role');
+    assert.equal(await call('rp17_beta_finish_deletion($1)',[invited]),true);
+    await act(ids.admin);
+    assert.ok(!(await call('rp17_admin_users()')).some(row=>row.id===invited));
+    assert.equal((await call('rp17_profile()')).role,'admin');
+  } finally { await db.close(); }
+});
+
+test('rolls back an unused beta layer without changing the existing users or permissions', async () => {
+  const db=new PGlite();
+  try {
+    await setup(db);
+    await db.exec(migration);
+    await db.exec(fs.readFileSync(require.resolve('../supabase/migrations/202612100002_refpro_beta.sql'),'utf8'));
+    const checks=await db.query(fs.readFileSync(require.resolve('../supabase/verify_beta.sql'),'utf8'));
+    assert.equal(checks.rows.find(row=>row.check_name==='Beta-Konfiguration').detail.registration,'closed');
+    await db.exec(fs.readFileSync(require.resolve('../supabase/rollback_beta_unused.sql'),'utf8'));
+    assert.equal((await db.query('select count(*)::int as n from public.rp_users')).rows[0].n,4);
+    assert.equal((await db.query("select to_regclass('rp17_private.beta_settings') as relation")).rows[0].relation,null);
+    assert.equal((await db.query("select count(*)::int as n from pg_policy where polname='rp17_doc_owner_guard'")).rows[0].n,1);
   } finally { await db.close(); }
 });

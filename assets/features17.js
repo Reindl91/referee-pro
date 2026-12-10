@@ -304,7 +304,7 @@ render = () => {
   render17Base();
   if (!RP17.nowActive || !$('#nav').children.length) return;
   RP17Reports.preferences();
-  if (tab === 'Profil') $('#main').insertAdjacentHTML('beforeend', RefProAssignments.profilePanel() + RP17Trips.profilePanel() + RP17Features.featuresPanel());
+  if (tab === 'Profil') $('#main').insertAdjacentHTML('beforeend', RP17Beta.panel() + RefProAssignments.profilePanel() + RP17Trips.profilePanel() + RP17Features.featuresPanel());
   if (tab === 'Home' || tab === 'Spiele') $('#main').insertAdjacentHTML('beforeend', RP17Setup.panel());
   if (tab === 'Profil' && RP17.active()) $('#main h1')?.insertAdjacentHTML('afterend',
     '<button class="secondary" onclick="RP17Setup.open()">Einrichtungsassistent öffnen</button>');

@@ -97,7 +97,7 @@ globalThis.RefProData = (() => {
   }
 
   function keyed(rows, name) {
-    if (!Array.isArray(rows) || !collections.includes(name)) return null;
+    if (!Array.isArray(rows) || !collections.includes(name) && name!=='documents15') return null;
     const entries = rows.map(row => {
       if (!plain(row)) return [];
       if (row.id) return [row.id, row];
@@ -129,12 +129,14 @@ globalThis.RefProData = (() => {
           return value === undefined ? [] : [[key, value]];
         }));
       }
-      if (!atomic && path.length === 2 && path[0] === 'db' &&
-          (before !== undefined || !isExistingRecord)) {
+      const documents = path[0]==='db' && path[1]==='games' && path.length===4 && name==='documents15';
+      if (!atomic && (documents || path.length===2 && path[0]==='db' && (before!==undefined || !isExistingRecord))) {
         const a = keyed(before ?? [], name), b = keyed(here, name), c = keyed(there, name);
         if (a && b && c) {
           const order = [...new Set([...Object.keys(b), ...Object.keys(c), ...Object.keys(a)])];
-          return order.map(key => walk(a[key], b[key], c[key], [...path, key])).filter(v => v !== undefined);
+          const values = order.map(key => walk(a[key], b[key], c[key], [...path, key])).filter(v => v !== undefined);
+          return documents ? values.sort((left,right)=>String(left.created || '').localeCompare(right.created || '') ||
+            String(left.id).localeCompare(right.id)) : values;
         }
       }
       const key = JSON.stringify(path);

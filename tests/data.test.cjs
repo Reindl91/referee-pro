@@ -226,3 +226,14 @@ test('private snapshots merge different routes and keep competing trip values to
     {db: {...clean, personalRoutes17: [{...route('old'), originKey: 'new home'}]}});
   assert.deepEqual(conflict.conflicts.map(row => row.path), [['db', 'personalRoutes17', 'old']]);
 });
+
+test('merges two newly uploaded documents on the same game and flags a deletion racing a rename', () => {
+  const snapshot = documents => ({db:{games:[{id:'game',documents15:documents}]}});
+  const first={id:'a',name:'iPhone.pdf',created:'2026-12-10T12:00:00Z'};
+  const second={id:'b',name:'PC.pdf',created:'2026-12-10T12:00:01Z'};
+  const merged=RefProData.merge(snapshot([]),snapshot([first]),snapshot([second]));
+  assert.deepEqual(merged.conflicts,[]);
+  assert.deepEqual(merged.value.db.games[0].documents15,[first,second]);
+  const deleted=RefProData.merge(snapshot([first]),snapshot([]),snapshot([{...first,name:'Umbenannt'}]));
+  assert.deepEqual(deleted.conflicts[0].path,['db','games','game','documents15','a']);
+});

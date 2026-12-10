@@ -26,6 +26,7 @@ globalThis.RP17Import = (() => {
   }
 
   function open() {
+    if (!RP17Beta.has('excelImport')) return alert('Tabellenimporte sind für dieses Konto deaktiviert.');
     draft = null;
     display('<h2>Bisherige Spiele importieren</h2><p>Wähle eine XLSX-, XLS- oder CSV-Datei. RefPro liest sie auf diesem Gerät und zeigt die erkannten Daten zur Prüfung an.</p>' +
       '<label>Tabellendatei<input type="file" accept=".xlsx,.xls,.csv" onchange="RP17Import.readFile(this)"></label>' +
@@ -294,7 +295,9 @@ globalThis.RP17Import = (() => {
   function importedGame(entry, batchId) {
     const prior = entry.before;
     const game = RefProClubs.associate({...entry.game, id: prior?.id ?? id(), historyImport17: batchId}, central15);
-    if (prior && Object.hasOwn(prior,'statisticsHomeClub17')) game.statisticsHomeClub17 = prior.statisticsHomeClub17;
+    for (const key of ['statisticsHomeClub17','statisticsAwayClub17']) {
+      if (prior && Object.hasOwn(prior,key)) game[key] = prior[key];
+    }
     if (game.fee != null && (!prior || prior.fee !== game.fee)) {
       game.feeConfirmed = game.feeLocked = true;
       game.feeSource = 'Tabellenimport · erfasstes Honorar';
@@ -312,6 +315,7 @@ globalThis.RP17Import = (() => {
   }
 
   function commit() {
+    if (!RP17Beta.has('excelImport')) return alert('Tabellenimporte sind für dieses Konto deaktiviert.');
     if (!draft || draft.owner !== RP17.uid) return closeModal();
     const result = getPlan();
     if (!result.games.length && !result.expenses.length) return;

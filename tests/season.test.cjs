@@ -239,6 +239,42 @@ test('infers a statistics-only club for old and new Excel rows using the central
   assert.equal(RefProClubs.statisticsHome({...berlin,statisticsHomeClub17:null},content).club,undefined);
   assert.equal(RefProClubs.statisticsHome({...berlin,statisticsHomeClub17:'berlin-frauen',homeClub17:'garmisch'},content).club?.id,'garmisch');
   assert.equal(RefProClubs.statisticsHome({...berlin,statisticsHomeClub17:'berlin-frauen',deb16:{home:'SC Riessersee'}},content).club?.id,'garmisch');
-  assert.equal(RefProClubs.statisticsHome({...berlin,city:'Erding',home:'Auswärtiger Testverein'},content).club,null);
-  assert.equal(RefProClubs.statisticsHome({city:'Erding'},content).club,null);
+  assert.equal(RefProClubs.statisticsHome({...berlin,city:'Erding',home:'Fehlerhafter Excel-Wert'},content).club?.id,'erding');
+  assert.equal(RefProClubs.statisticsHome({city:'Erding'},content).club,undefined);
+});
+
+test('club statistics count catalog teams once, reject free text and facet actual game competitions', () => {
+  const games = [
+    {id:'a',season:'2025/26',league:'DNL2',excelId:'archive',venue:'Bad Tölz',home:'2-Mann',away:'Derby'},
+    {id:'b',season:'2025/26',league:'DEB Oberliga Süd',home:'Tölzer Löwen',away:'EC Bad Tölz'},
+    {id:'c',season:'2026/27',league:'BEV U17 Landesliga',home:'Starbulls Rosenheim',away:'DNL3'},
+    {id:'d',season:'2025/26',league:'DEB Oberliga Nord',excelId:'archive',home:'Doppelspiel',away:'Freitext'},
+    {id:'e',season:'2025/26',league:'DEB U17',deb16:{org:'DEB',division:'Division 2 Süd'},home:'Bad Tölz',excelId:'alt'}
+  ];
+  const all=RefProClubs.statisticsData(games,content);
+  assert.equal(all.counted,4);
+  assert.equal(all.rows,5);
+  assert.deepEqual(all.records.map(row=>[row.name,row.games.length]),[['EC Bad Tölz',3],['Starbulls Rosenheim',1]]);
+  assert.ok(all.review.some(row=>row.game.away==='Derby' && row.side==='away'));
+  const dnl=RefProClubs.statisticsData(games,content,{season:'2025/26',org:'DEB',league:'DNL Division 2',age:'U20'});
+  assert.equal(dnl.counted,1);
+  assert.equal(dnl.records[0].club.id,'bad-toelz');
+  assert.ok(dnl.leagues.includes('DNL gesamt'));
+  assert.ok(dnl.leagues.includes('Oberliga Nord'));
+  assert.ok(!dnl.leagues.includes('BEV gesamt'));
+  assert.equal(RefProClubs.statisticsData(games,content,{org:'BEV',league:'Landesliga',age:'U17'}).counted,1);
+});
+
+test('merges catalog aliases and existing official IDs without editing the saved game', () => {
+  const identity = content.clubs.find(club=>club.id==='bad-toelz');
+  const former = {...identity,id:'toelz-historisch',name:'Historischer Tölzer Verein',aliases:['HTV'],mergedInto17:'bad-toelz'};
+  const directory = {...content,clubs:[...content.clubs,former]};
+  assert.equal(RefProClubs.validate(directory),true);
+  assert.equal(RefProClubs.resolve('HTV','',directory).id,'bad-toelz');
+  const games = [{homeClub17:'toelz-historisch',home:'HTV',away:'EC Bad Tölz',league:'Oberliga Nord'}];
+  assert.equal(RefProClubs.statisticsData(games,directory).records[0].games.length,1);
+  assert.equal(games[0].homeClub17,'toelz-historisch');
+  assert.equal(RefProClubs.validate({...directory,clubs:directory.clubs.map(club=>
+    club.id===identity.id ? {...club,mergedInto17:former.id} : club)}),false);
+  assert.equal(RefProClubs.statisticsCompetition({notes:'DEB Oberliga Nord'}).org,'');
 });

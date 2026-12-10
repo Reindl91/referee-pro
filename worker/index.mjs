@@ -131,9 +131,15 @@ function dailyLimit(env, name) {
   const value = Number(env[policy.config] ?? policy.max);
   return Number.isInteger(value) ? Math.min(Math.max(value, 0), policy.max) : policy.max;
 }
-function validDebSettings({dailyLimit, queueLimit, intervalMinutes}) {
+const optionalDebSettings = {
+  stopSeconds:[120,540],upcomingDays:[0,14],recentDays:[0,14],priorityReferee:[0,3],priorityBeta:[0,3],priorityAdmin:[0,3]
+};
+function validDebSettings(settings) {
+  const {dailyLimit,queueLimit,intervalMinutes} = settings;
   return [dailyLimit, queueLimit, intervalMinutes].every(Number.isInteger) && dailyLimit >= 0 && dailyLimit <= limits.deb.max &&
-    queueLimit >= 0 && queueLimit <= dailyLimit && intervalMinutes >= 5 && intervalMinutes <= 60;
+    queueLimit >= 0 && queueLimit <= dailyLimit && intervalMinutes >= 5 && intervalMinutes <= 60 &&
+    Object.entries(optionalDebSettings).every(([key,[min,max]])=>settings[key] === undefined ||
+      (Number.isInteger(settings[key]) && settings[key]>=min && settings[key]<=max));
 }
 function defaultDebSettings(env) {
   const limit = dailyLimit(env, 'deb');
@@ -152,6 +158,18 @@ async function budget(env, mode, body = {}) {
   requireValue(result.ok, 503, 'Das Abfragelimit kann derzeit nicht geprüft werden.');
   return result.json();
 }
+const manualPolicy = {
+  referee:{limit:2,interval:180},beta:{limit:6,interval:90},admin:{limit:12,interval:30}
+};
+function manualBudget(user) {
+  const role = Object.hasOwn(manualPolicy,user.role) ? user.role : 'referee';
+  const fallback = manualPolicy[role];
+  const allowed = Number.isInteger(user.manualLimit) ? user.manualLimit : fallback.limit;
+  const interval = Number.isInteger(user.manualInterval) ? user.manualInterval : fallback.interval;
+  const limit = user.permissions?.extendedRequests === false ? Math.min(allowed,manualPolicy.referee.limit) : allowed;
+  return {role,limit:Math.min(30,Math.max(0,limit)),interval:Math.min(3600,Math.max(30,interval))};
+}
+
 async function reserve(env, name, user, settings) {
   if (name === 'calendar') {
     const {until} = await budget(env, 'calendar-provider-status');
@@ -159,11 +177,16 @@ async function reserve(env, name, user, settings) {
   }
   const policy = name === 'deb' ? settings ?? await budget(env, 'deb-settings') : null;
   const allowed = await budget(env, 'reserve', {name, uid: user.id, limit:policy?.dailyLimit ?? dailyLimit(env, name),
-    ...(policy && user.id === sharedScheduleAccount ? {accountLimit:policy.queueLimit} : {})});
+    ...(policy && user.id === sharedScheduleAccount ? {accountLimit:policy.queueLimit} :
+      policy && user.betaSchema === 1 ? {manual:manualBudget(user)} : {})});
   if (!allowed.ok && name === 'calendar') {
     const personal = allowed.scope === 'account';
     const message = personal ? 'Dein EasyRef-Abruflimit bei RefPro ist für heute erreicht.' : 'Das gemeinsame EasyRef-Abruflimit bei RefPro ist für heute erreicht.';
     throw new ServiceError(429, message, allowed.retryAfter, personal ? 'EASYREF_ACCOUNT_LIMIT' : 'EASYREF_GLOBAL_LIMIT');
+  }
+  if (!allowed.ok && user.betaSchema === 1) {
+    throw new ServiceError(429,'Gespeicherte Spieldaten bleiben verfügbar. Neue Daten werden später automatisch abgerufen.',
+      allowed.retryAfter,allowed.scope === 'interval' ? 'DEB_MANUAL_INTERVAL' : 'DEB_MANUAL_LIMIT');
   }
   if (!allowed.ok) throw new ServiceError(429, 'Das DEB-Abrufkontingent für heute ist ausgeschöpft.', allowed.retryAfter,
     allowed.scope === 'account' ? 'DEB_QUEUE_LIMIT' : 'DEB_GLOBAL_LIMIT');
@@ -309,7 +332,10 @@ async function debFetch(url, mode, target, env, user, context) {
   const cached = await cache?.match(cacheKey.href);
   if (cached) {
     const body = await cached.json();
-    if (cached.ok) return response(body);
+    if (cached.ok) {
+      if (user.betaSchema === 1 && context?.waitUntil) context.waitUntil(budget(env,'manual-cache-hit').catch(()=>{}));
+      return response(body);
+    }
     throw new ServiceError(cached.status, body.message, Number(cached.headers.get('Retry-After')) || 300);
   }
   const key = cacheKey.href;
@@ -439,8 +465,20 @@ async function refreshBrowserSchedule(storage, env, previous, now, settings, pri
   const warm = Object.keys(checked).length >= Math.min(2, plan.sources.length);
   const nextMode = snapshot.lastMode === 'schedule' ? 'results' : 'schedule';
   const ready = pending.filter(job => job.due <= now);
+  const recentFrom = new Date(now-(settings.recentDays ?? 3)*legacyDay).toISOString().slice(0,10);
+  const upcomingTo = new Date(now+(settings.upcomingDays ?? 3)*legacyDay).toISOString().slice(0,10);
+  const upcoming = new Set(), recent = new Set();
+  for (const game of stored) {
+    if (game.date>=today && game.date<=upcomingTo) upcoming.add(game.scheduleSource);
+    if (game.date>=recentFrom && game.date<=today && (game.status!=='Beendet' || !game.report)) recent.add(game.scheduleSource);
+  }
+  const weight = job => {
+    const hint = priorities[job.source.url];
+    const currentHint = (typeof hint==='number'?hint:hint?.until) > now ? (hint?.weight ?? 1) : 0;
+    return job.mode==='schedule' ? currentHint + (upcoming.has(job.source.url)?2:0) : (recent.has(job.source.url)?2:0);
+  };
   const active = ready.filter(job => !job.archived);
-  const nextJob = active.find(job => job.mode === 'schedule' && priorities[job.key] > now) ||
+  const nextJob = active.filter(job=>(warm || job.mode==='schedule') && weight(job)>0).sort((a,b)=>weight(b)-weight(a)||a.due-b.due)[0] ||
     warm && active.find(job => job.mode === nextMode) || active[0] || ready[0];
   if (!nextJob) return persistScheduleError(storage, {...snapshot, configured, expires:pending[0]?.due ?? now + legacyDay});
   const {source, mode, key} = nextJob;
@@ -645,7 +683,8 @@ export class Budget {
     if (state.pauseUntil > now) return quotaError(state.pauseReason || 'exhausted', state.pauseUntil);
     if (state.inFlightUntil > now) return quotaError('inFlight', state.inFlightUntil);
     if (state.nextStart > now) return quotaError('rate', state.nextStart);
-    const reading = await readBrowserQuota(this.env.BROWSER, now);
+    const [reading,settings] = await Promise.all([readBrowserQuota(this.env.BROWSER,now),budget(this.env,'deb-settings')]);
+    reading.stopSeconds=Math.min(reading.stopSeconds,settings.stopSeconds ?? reading.stopSeconds);
     return this.storage.transaction(async tx => {
       const current = currentBrowserPolicy(await tx.get('browser'));
       const time = Date.now();
@@ -751,8 +790,14 @@ export class Budget {
       const now = Date.now();
       await this.storage.transaction(async tx => {
         const previous = await tx.get('schedule:priorities') ?? {};
-        const priorities = Object.fromEntries(Object.entries(previous).filter(([, until]) => until > now));
-        for (const url of body.urls) if (!priorities[url] || priorities[url] < now + 6 * 3600_000) priorities[url] = now + 12 * 3600_000;
+        const priorities = Object.fromEntries(Object.entries(previous).flatMap(([url,hint])=>{
+          const value=typeof hint==='number' ? {until:hint,weight:1} : hint;
+          return value?.until > now ? [[url,value]] : [];
+        }));
+        for (const url of body.urls) {
+          const weight = Math.max(priorities[url]?.weight ?? 0,body.weight ?? 1);
+          if (weight) priorities[url]={until:now+12*3600_000,weight};
+        }
         await tx.put('schedule:priorities', priorities);
       });
       return response({ok:true});
@@ -803,14 +848,27 @@ export class Budget {
       const today = new Date().toISOString().slice(0, 10);
       return response({used:state.get('logo:day') === today ? state.get('total:logos') ?? 0 : 0});
     }
+    if (action === '/manual-cache-hit') {
+      await this.storage.transaction(async tx=>tx.put('manual-cache-hits',(await tx.get('manual-cache-hits') ?? 0)+1));
+      if (!(await this.storage.getAlarm())) await this.storage.setAlarm(nextUtcDay()+60_000);
+      return response({ok:true});
+    }
     if (action === '/status') {
       const counts = await this.storage.get([...Object.keys(limits).map(name => 'total:' + name), 'deb:' + sharedScheduleAccount]);
+      const [manualRoles,manualAccounts,cacheHits] = await Promise.all([
+        this.storage.list({prefix:'manual-role:'}),this.storage.list({prefix:'manual-user:'}),this.storage.get('manual-cache-hits')
+      ]);
       return response({...Object.fromEntries(Object.keys(limits).map(name => [name, counts.get('total:' + name) ?? 0])),
-        sharedDeb:counts.get('deb:' + sharedScheduleAccount) ?? 0});
+        sharedDeb:counts.get('deb:' + sharedScheduleAccount) ?? 0,manualUsage:{
+          roles:Object.fromEntries([...manualRoles].map(([key,value])=>[key.slice(12),value])),
+          manualAccounts:Object.fromEntries([...manualAccounts].map(([key,value])=>[key.slice(12),value])),
+          cacheHits:cacheHits ?? 0
+        }});
     }
     if (action === '/browser-status') {
       const state = currentBrowserPolicy(await this.storage.get('browser'));
-      const usage = await readBrowserQuota(this.env.BROWSER);
+      const [usage,settings] = await Promise.all([readBrowserQuota(this.env.BROWSER),budget(this.env,'deb-settings')]);
+      usage.stopSeconds=Math.min(usage.stopSeconds,settings.stopSeconds ?? usage.stopSeconds);
       const decision = browserDecision(usage, state);
       return response({...usage, projectedSeconds:projectedBrowserSeconds(usage, state), lastDurationSeconds:state.lastDurationSeconds,
         unsettledSeconds:usage.usedSeconds === null ? null : reconcileUsage(usage,state).pendingSeconds,
@@ -834,12 +892,21 @@ export class Budget {
     const {name, uid, limit} = body;
     if (action !== '/reserve' || !(name in limits) || !uid || !Number.isInteger(limit)) return response({}, 400);
     const total = 'total:' + name, personal = name + ':' + uid;
-    const accountLimit = name === 'deb' && uid === sharedScheduleAccount ? body.accountLimit : limits[name].perUser;
+    const manual = name === 'deb' && uid !== sharedScheduleAccount ? body.manual : null;
+    const accountLimit = name === 'deb' && uid === sharedScheduleAccount ? body.accountLimit : manual?.limit ?? limits[name].perUser;
+    const intervalKey = 'manual-next:' + uid;
+    const now = Date.now();
     const ok = await this.storage.transaction(async tx => {
-      const values = await tx.get([total, personal]);
+      const values = await tx.get([total, personal, ...(manual ? [intervalKey] : [])]);
       const all = values.get(total) ?? 0, count = values.get(personal) ?? 0;
-      if (all >= limit || count >= accountLimit) return {ok:false, scope:all >= limit ? 'global' : 'account'};
+      if (all >= Math.min(limit,limits[name].max) || count >= accountLimit) return {ok:false, scope:all >= Math.min(limit,limits[name].max) ? 'global' : 'account'};
+      if (manual && values.get(intervalKey)>now) return {ok:false, scope:'interval', retryAfter:retrySeconds(values.get(intervalKey))};
       await tx.put({[total]: all + 1, [personal]: count + 1});
+      if (manual) {
+        const role = 'manual-role:' + manual.role, account = 'manual-user:' + uid;
+        await tx.put({[intervalKey]:now + manual.interval*1000,[role]:(await tx.get(role) ?? 0)+1,
+          [account]:(await tx.get(account) ?? 0)+1});
+      }
       return {ok:true};
     });
     const tomorrow = nextUtcDay();
@@ -894,7 +961,44 @@ async function serviceHealth(env) {
     remaining:Math.max(0, Math.min(queueLimit-used.sharedDeb, quotas.deb?.remaining ?? 0))} : null;
   return response({healthSchema, workerVersion:env.REFPRO_VERSION?.id ?? null,
     deb:schedule.accessEnabled && (schedule.feedConfigured || schedule.browserWorkerConfigured), feed:schedule.accessEnabled && schedule.feedConfigured,
-    browserRun, schedule:{...schedule, progress, queueQuota, settings:storedSettings}, quotas, issues, timezone:'UTC'});
+    browserRun, betaDeletionReady:Boolean(env.SUPABASE_BETA_STORAGE_KEY), manualUsage:used?.manualUsage ?? null, schedule:{...schedule, progress, queueQuota, settings:storedSettings}, quotas, issues, timezone:'UTC'});
+}
+
+async function finalizeDeletion(request,env,user) {
+  requireValue(user.role==='admin',403,'Administratorzugriff erforderlich.');
+  const {account,confirmation} = (await jsonBody(request)) ?? {};
+  requireValue(typeof account==='string' && /^[a-f0-9]{8}(?:-[a-f0-9]{4}){3}-[a-f0-9]{12}$/i.test(account) &&
+    account!==user.id && confirmation==='LÖSCHEN',400,'Bitte bestätige die Kontolöschung.');
+  const host=asHttps(env.SUPABASE_URL);
+  const adminKey=env.SUPABASE_BETA_STORAGE_KEY;
+  requireValue(host && adminKey,503,'Die serverseitige Kontolöschung ist noch nicht eingerichtet.');
+  const call = async (endpoint,{admin,method='POST',body}) => {
+    const key=admin ? adminKey : env.SUPABASE_PUBLISHABLE_KEY;
+    const token=admin ? 'Bearer ' + adminKey : request.headers.get('Authorization');
+    try {
+      const result=await fetch(new URL(endpoint,host),{method,redirect:'error',cache:'no-store',signal:AbortSignal.timeout(10_000),
+        headers:{apikey:key,Authorization:token,'Content-Type':'application/json'},body:JSON.stringify(body)});
+      if (!result.ok) throw new ServiceError(result.status===401 || result.status===403 ? 403 : 503,
+        result.status===401 || result.status===403 ? 'Der Löschauftrag ist nicht zulässig.' : 'Die Löschung konnte noch nicht abgeschlossen werden.',
+        0,'BETA_DELETION');
+      return result.status===204 ? null : result.json();
+    } catch (error) {
+      if (error instanceof ServiceError) throw error;
+      throw new ServiceError(503,'Die Löschung konnte noch nicht abgeschlossen werden.',0,'BETA_DELETION');
+    }
+  };
+  await call('/rest/v1/rpc/rp17_beta_prepare_deletion',{body:{p_user:account}});
+  for (let attempt=0;attempt<3;attempt++) {
+    const files=await call('/rest/v1/rpc/rp17_beta_deletion_files',{admin:true,body:{p_user:account}});
+    requireValue(Array.isArray(files) && files.length<=100 && files.every(path=>typeof path==='string' && path.startsWith(account+'/')),
+      503,'Die Dateiliste konnte nicht sicher gelesen werden.');
+    if (!files.length) {
+      const done=await call('/rest/v1/rpc/rp17_beta_finish_deletion',{admin:true,body:{p_user:account}});
+      return response({done:done===true});
+    }
+    await call('/storage/v1/object/rp-documents',{admin:true,method:'DELETE',body:{prefixes:files}});
+  }
+  return response({done:false});
 }
 
 export default {
@@ -906,6 +1010,7 @@ export default {
       const user = await profile(request, env);
       if (endpoint === 'logos' && request.method === 'POST') return await provisionLogos(request, env, {jsonBody, response, requireValue, boundedBody});
       if (endpoint === 'calendar' && request.method === 'POST') return await calendar(request, env, user);
+      if (endpoint === 'beta/deletion' && request.method === 'POST') return await finalizeDeletion(request,env,user);
       if (endpoint === 'health' && request.method === 'GET') {
         requireValue(user.role === 'admin', 403, 'Administratorzugriff erforderlich.');
         return await serviceHealth(env);
@@ -925,8 +1030,9 @@ export default {
       }
       if (endpoint === 'deb/settings' && request.method === 'PUT') {
         requireValue(user.role === 'admin', 403, 'Administratorzugriff erforderlich.');
-        const {dailyLimit,queueLimit,intervalMinutes} = (await jsonBody(request)) ?? {};
-        const settings = {dailyLimit,queueLimit,intervalMinutes};
+        const payload=(await jsonBody(request)) ?? {};
+        const settings=Object.fromEntries(['dailyLimit','queueLimit','intervalMinutes',...Object.keys(optionalDebSettings)]
+          .filter(key=>Object.hasOwn(payload,key)).map(key=>[key,payload[key]]));
         requireValue(validDebSettings(settings), 422, 'Zulässig sind bis zu 50 DEB-Abrufe pro UTC-Tag, ein höchstens ebenso großes Warteschlangenlimit und ein Intervall von 5 bis 60 Minuten.');
         await budget(env, 'deb-settings-update', settings);
         if (env.DEB_ACCESS_ENABLED === 'true' && configuredPlan(env) && !asHttps(env.DEB_FEED_URL)) {
@@ -948,7 +1054,11 @@ export default {
           return samePath.length === 1 ? samePath : [];
         }))];
         if (!allowed.length || asHttps(env.DEB_FEED_URL)) return response({ok:true});
-        return await sharedSchedule(request, env, '/official-schedule-priorities', {urls:allowed});
+        const settings = user.betaSchema===1 ? await budget(env,'deb-settings') : {};
+        const key={admin:'priorityAdmin',beta:'priorityBeta',referee:'priorityReferee'}[user.role];
+        const weight=settings[key] ?? 1;
+        if (!weight) return response({ok:true});
+        return await sharedSchedule(request, env, '/official-schedule-priorities', {urls:allowed,weight});
       }
       if (endpoint === 'deb/cached' && request.method === 'GET') {
         requireValue(user.role === 'admin', 403, 'Administratorzugriff erforderlich.');
@@ -960,7 +1070,8 @@ export default {
         const target = url.searchParams.has('url') ? debTarget(url.searchParams.get('url')) : '';
         requireValue(['competitions', 'feed'].includes(mode) ? !url.searchParams.has('url') : !!target,
           400, 'Ungültige Wettbewerbsadresse.');
-        requireValue(user.role === 'admin', 403, 'Administratorzugriff erforderlich.');
+        requireValue(user.role === 'admin' || user.betaSchema === 1 && ['beta','referee'].includes(user.role),
+          403,'Für diesen Datenabruf fehlt die Freigabe.');
         if (target) {
           const sources = configuredPlan(env)?.sources ?? [];
           requireValue(sources.some(source => source.url === target || mode === 'divisions' &&

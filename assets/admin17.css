@@ -37,3 +37,13 @@ label input[type=checkbox] { width: auto; accent-color: var(--gold); }
 .status-grid dd { margin: 4px 0 0; font-weight: 700; }
 [hidden] { display: none !important; }
 @media (max-width: 520px) { section { padding: 14px; } .toolbar button { flex: auto; } }
+
+#beta section, #beta details { margin:.75rem 0; }
+#beta form { margin:.75rem 0; }
+#beta-invitation { display:block; overflow-wrap:anywhere; }
+#beta-invitation[hidden] { display:none; }
+#beta-dialog { width:min(760px,94vw); max-height:87vh; overflow:auto; background:var(--panel); color:var(--ink); border:1px solid var(--line); border-radius:12px; }
+#beta-dialog dd { overflow-wrap:anywhere; }
+#beta-dialog::backdrop { background:#0008; }
+.beta-screenshot { width:auto; height:auto; max-width:100%; max-height:35vh; }
+.rp17-legal-text { white-space:pre-wrap; overflow-wrap:anywhere; }

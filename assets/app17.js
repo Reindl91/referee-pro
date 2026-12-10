@@ -243,6 +243,7 @@ const RP17 = (() => {
   function profileChanged(value) {
     const previous = account?.status;
     account = value;
+    RP17Beta.profile(value);
     if (!value || value.status !== 'active') {
       unlocked = false;
       closeModal();
@@ -265,6 +266,7 @@ const RP17 = (() => {
     syncState = state;
     message = text;
     if (state === 'ok') RP17Setup.afterSync();
+    RP17Beta.activity(state);
     const label = $('#rp17-sync-status');
     if (label) label.textContent = text;
     const review = $('#rp17-conflict');
@@ -287,6 +289,7 @@ const RP17 = (() => {
 
   function loginForm() {
     const isLogin = authMode === 'login';
+    const registration = RP17Beta.registration();
     const isSignUp = authMode === 'signup';
     const action = isLogin ? 'Anmelden' : isSignUp ? 'Konto erstellen' : 'Link senden';
     const password = isLogin || isSignUp ? field('Passwort', 'password', '', 'password', 'required autocomplete="' +
@@ -295,13 +298,14 @@ const RP17 = (() => {
       '</h1><form id="rp17-auth-form" method="post" onsubmit="RP17.authSubmit(event)">' +
       field('E-Mail-Adresse', 'email', '', 'email', 'required autocomplete="username" autocapitalize="off"') + password +
       (isLogin ? '<label class="rp17-check"><input name="remember" type="checkbox" checked> Angemeldet bleiben</label>' : '') +
-      (isSignUp ? '<p>Bestätige deine E-Mail-Adresse. Anschließend schaltet die Administration dein Konto frei.</p>' : '') +
+      (isSignUp && registration === 'invite' ? field('Einladungscode','invite','','text','required maxlength="64" autocomplete="off"') : '') +
+      (isSignUp ? '<p>Bestätige deine E-Mail-Adresse.' + (registration==='manual' ? ' Anschließend schaltet die Administration dein Konto frei.' : '') + '</p>' : '') +
       '<div class="row"><button>' + action + '</button>' +
       (isLogin && passkeys ? '<button class="secondary" type="button" onclick="RP17.passkeyLogin()">Mit Passkey anmelden</button>' : '') + '</div></form>' +
       '<p id="rp17-auth-message" role="status">' + esc(authMessage) + '</p><div class="row">' +
-      (isLogin ? '<button class="secondary" onclick="RP17.openAuth(\'signup\')">Registrieren</button><button class="secondary" onclick="RP17.openAuth(\'reset\')">Passwort vergessen</button>' :
+      (isLogin ? (registration==='closed' ? '<span class="muted">Registrierung derzeit geschlossen</span>' : '<button class="secondary" onclick="RP17.openAuth(\'signup\')">Registrieren</button>') + '<button class="secondary" onclick="RP17.openAuth(\'reset\')">Passwort vergessen</button>' :
         '<button class="secondary" onclick="RP17.openAuth()">Zur Anmeldung</button>') +
-      '<button class="secondary" onclick="RP17.useLocal()">Lokal verwenden</button></div>';
+      '<button class="secondary" onclick="RP17.useLocal()">Lokal verwenden</button>' + RP17Beta.legalLink() + '</div>';
   }
 
   function renderLocked(content) {
@@ -385,15 +389,20 @@ const RP17 = (() => {
         setAuthMessage('Wenn zu dieser Adresse ein Konto besteht, erhältst du einen Link.');
       } else if (authMode === 'signup') {
         RefProAuth.remember(true);
-        RefProAuth.result(await auth.signUp({email, password, options: {emailRedirectTo: RefProAuth.redirect()}}));
+        if (RP17Beta.registration()==='closed') throw {code:'signup_disabled'};
+        const data = RP17Beta.registration()==='invite' ? {refpro_invite:String(values.get('invite') || '').trim()} : {};
+        RefProAuth.result(await auth.signUp({email,password,options:{emailRedirectTo:RefProAuth.redirect(),data}}));
         setAuthMessage('Prüfe dein Postfach und bestätige deine E-Mail-Adresse.');
       } else {
         RefProAuth.remember(values.has('remember'));
         RefProAuth.result(await auth.signInWithPassword({email, password}));
         location.reload();
       }
-    } catch (error) { setAuthMessage(RefProAuth.checked(error)); }
-    finally { button.disabled = false; }
+    } catch (error) {
+      const inviteFailure = authMode==='signup' && RP17Beta.registration()==='invite' &&
+        ['unexpected_failure','hook_payload_invalid','user_already_exists'].includes(error?.code);
+      setAuthMessage(inviteFailure ? 'Die Registrierung war nicht möglich. Prüfe E-Mail-Adresse und Einladungscode.' : RefProAuth.checked(error));
+    } finally { button.disabled = false; }
   }
 
   function parseLink() {
@@ -800,7 +809,10 @@ const RP17 = (() => {
         if (active()) RP17Features.background();
       }
     };
-    addEventListener('online', resume);
+    addEventListener('online', () => {
+      if (!document.hidden && canSync()) engine?.run(undefined,true);
+      resume();
+    });
     addEventListener('pageshow', resume);
     addEventListener('offline', () => { if (uid) showSync('offline', 'Offline · Änderungen bleiben auf diesem Gerät.'); });
     addEventListener('storage', event => {
@@ -823,13 +835,13 @@ const RP17 = (() => {
     $('#modal').addEventListener('close', () => engine?.schedule());
     setInterval(resume, 60_000);
     setTimeout(resume, 3500);
-    if ('serviceWorker' in navigator && window.isSecureContext) navigator.serviceWorker.register('./sw.js').catch(() => {});
+    RP17Beta.start();
   }
 
   render = draw;
   save = saveLocal;
   const oldGo = go;
-  go = target => { dirty = false; oldGo(target); engine?.schedule(); };
+  go = target => { if (target==='Coaching' && !RP17Beta.has('coaching')) return; dirty = false; oldGo(target); engine?.schedule(); };
   pdfDB = () => RefProSync.open(uid);
   pdfAction = async (mode, key, value) => {
     const result = await RefProSync.file(uid, mode, key, value);

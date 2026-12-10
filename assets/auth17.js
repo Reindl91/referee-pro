@@ -21,7 +21,20 @@ globalThis.RefProAuth = (() => {
       fallback.delete(key);
     }
   };
+  async function storageFetch(input, init) {
+    const url = new URL(typeof input === 'string' || input instanceof URL ? input : input.url);
+    if (!url.pathname.startsWith('/storage/v1/object/')) return fetch(input,init);
+    const controller = new AbortController();
+    const previous = init?.signal || (input instanceof Request ? input.signal : null);
+    const abort = () => controller.abort(previous?.reason);
+    if (previous?.aborted) abort();
+    else previous?.addEventListener('abort',abort,{once:true});
+    const timeout = setTimeout(()=>controller.abort(),150_000);
+    try { return await fetch(input,{...init,signal:controller.signal}); }
+    finally { clearTimeout(timeout); previous?.removeEventListener('abort',abort); }
+  }
   const client = supabase.createClient(config.supabase, config.publishableKey, {
+    global:{fetch:storageFetch},
     auth: {storage, storageKey: config.authStorageKey, flowType: 'pkce', detectSessionInUrl: false}
   });
   const result = response => {

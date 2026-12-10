@@ -18,12 +18,17 @@
         <button data-section="users" aria-pressed="true">Benutzer</button>
         <button data-section="content" aria-pressed="false">Zentrale Inhalte</button>
         <button data-section="status" aria-pressed="false">Systemstatus</button>
+        <button id="beta-open" data-section="beta" aria-pressed="false" hidden>Beta-Verwaltung</button>
       </nav>
       <p id="message" role="status"></p>
       <section id="users">
         <h2>Benutzer</h2>
+        <div id="beta-summary"></div>
         <div class="toolbar">
           <label>Geladene Konten suchen<input id="search" type="search" autocomplete="off"></label>
+          <label>Status<select id="account-status"><option value="">Alle</option><option value="pending">Wartet</option><option value="active">Aktiv</option><option value="blocked">Gesperrt</option></select></label>
+          <label>Rolle<select id="account-role"><option value="">Alle</option><option value="admin">Administrator</option><option value="beta">Beta-Tester</option><option value="referee">Standardbenutzer</option></select></label>
+          <label>Sortierung<select id="account-order"><option value="name">Name</option><option value="new">Neueste zuerst</option><option value="activity">Letzte Aktivität</option></select></label>
           <button id="refresh-users" class="secondary">Aktualisieren</button>
         </div>
         <div id="user-list"></div>
@@ -68,6 +73,44 @@
           <label class="file-label">Öffentliche Inhaltsdatei importieren<input id="import" type="file" accept=".json,application/json"></label>
         </div>
       </section>
+      <section id="beta" hidden>
+        <h2>Beta-Verwaltung</h2>
+        <details open><summary>Registrierung und Veröffentlichung</summary>
+          <p id="beta-registration-ready"></p>
+          <form onsubmit="RP17BetaAdmin.registration(event)">
+            <div class="fields"><label>Registrierung<select id="beta-mode"></select></label>
+            <label>Neue Konten pro UTC-Tag<input type="number" id="beta-max-signups" min="1" max="50" required></label></div>
+            <div class="fields"><label>Impressum<textarea id="beta-legal-imprint"></textarea></label>
+            <label>Datenschutzerklärung<textarea id="beta-legal-privacy"></textarea></label>
+            <label>Beta-Nutzungshinweise<textarea id="beta-legal-beta"></textarea></label>
+            <label>Kontakt<textarea id="beta-legal-contact"></textarea></label></div>
+            <button>Einstellungen speichern</button><p id="beta-message" role="status"></p>
+          </form>
+          <form onsubmit="RP17BetaAdmin.invite(event)"><label>E-Mail für Einladung<input type="email" name="email" required></label>
+            <button>Einladung erstellen</button><p id="beta-invite-message" role="status"></p><output id="beta-invitation" hidden></output>
+          </form>
+        </details>
+        <details><summary>Manuelle Abrufregeln nach Rolle</summary>
+          <p>Gemeinsame Sicherheitsgrenzen und vorhandene Spielpläne gelten für alle Rollen.</p>
+          <form onsubmit="RP17BetaAdmin.saveLimits(event)">
+            <div class="fields">
+              <label>Standardbenutzer · Abrufe täglich<input id="beta-limit-referee" type="number" min="0" max="30" required></label>
+              <label>Standardbenutzer · Abstand in Sekunden<input id="beta-interval-referee" type="number" min="30" max="3600" required></label>
+              <label>Beta-Tester · Abrufe täglich<input id="beta-limit-beta" type="number" min="0" max="30" required></label>
+              <label>Beta-Tester · Abstand in Sekunden<input id="beta-interval-beta" type="number" min="30" max="3600" required></label>
+              <label>Administrator · Abrufe täglich<input id="beta-limit-admin" type="number" min="0" max="30" required></label>
+              <label>Administrator · Abstand in Sekunden<input id="beta-interval-admin" type="number" min="30" max="3600" required></label>
+            </div><button>Abrufregeln speichern</button><p id="beta-limits-message" role="status"></p>
+          </form>
+        </details>
+        <details ontoggle="if(this.open)RP17BetaAdmin.feedback()"><summary>Rückmeldungen und Katalogmeldungen</summary>
+          <label>Bearbeitung<select id="beta-feedback-status" onchange="RP17BetaAdmin.feedback()">
+            <option value="">Alle</option><option value="new">Neu</option><option value="review">In Prüfung</option><option value="working">In Bearbeitung</option>
+            <option value="fixed">Behoben</option><option value="closed">Geschlossen</option>
+          </select></label><p id="beta-feedback-message" role="status"></p><div id="beta-feedback-list"></div>
+        </details>
+        <details><summary>Protokoll der letzten administrativen Änderungen</summary><div id="beta-audit"></div></details>
+      </section>
       <section id="status" hidden>
         <h2>Systemstatus</h2>
         <button id="refresh-status" class="secondary">Aktualisieren</button>
@@ -79,12 +122,23 @@
             <label>Davon für die gemeinsame Warteschlange <input name="queueLimit" type="number" min="0" max="50" required></label>
             <label>Warteschlangenintervall in Minuten <input name="intervalMinutes" type="number" min="5" max="60" required></label>
           </div>
+          <details id="beta-queue-settings" hidden><summary>Browserreserve und Priorität</summary>
+            <div class="fields">
+              <label>Interne Obergrenze Browserzeit (Sekunden)<input name="stopSeconds" type="number" min="120" max="540"></label>
+              <label>Bevorstehende Spiele (Tage)<input name="upcomingDays" type="number" min="0" max="14"></label>
+              <label>Kürzlich beendete Spiele (Tage)<input name="recentDays" type="number" min="0" max="14"></label>
+              <label>Priorität Standardbenutzer<input name="priorityReferee" type="number" min="0" max="3"></label>
+              <label>Priorität Beta-Tester<input name="priorityBeta" type="number" min="0" max="3"></label>
+              <label>Priorität Administrator<input name="priorityAdmin" type="number" min="0" max="3"></label>
+            </div>
+          </details>
           <p>Der Schutz bei neun Minuten Browserzeit gilt unabhängig von diesen Einstellungen.</p>
           <button type="submit">Abrufkontingente speichern</button>
           <p id="deb-settings-message" role="status"></p>
         </form>
       </section>
     </div>
+    <dialog id="beta-dialog"></dialog>
   </main>
   <script src="../assets/vendor/supabase.js"></script>
   <script src="../assets/config17.js"></script>
@@ -103,6 +157,7 @@
   <script src="../assets/schedule-data17.js"></script>
   <script src="../assets/schedule17.js"></script>
   <script src="../assets/schedule-import17.js"></script>
+  <script src="../assets/beta-admin17.js"></script>
   <script src="../assets/admin17.js"></script>
 </body>
 </html>

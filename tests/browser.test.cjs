@@ -20,9 +20,10 @@ const fakeToken = label => ['eyJhbGciOiJIUzI1NiIsInR5cCI6IkpXVCJ9',
 const users = Object.fromEntries(Object.entries(ids).map(([label, id]) => [label, {id, label, email: label + '@example.invalid',
   status: label === 'pending' ? 'pending' : 'active', role: label === 'admin' ? 'admin' : 'referee'}]));
 
-async function server() {
+async function server(override) {
   const instance = http.createServer(async (req, res) => {
     const url = new URL(req.url, 'http://localhost');
+    if (override && await override(url,res)) return;
     let location = url.pathname.endsWith('/') ? url.pathname + 'index.html' : url.pathname;
     if (location === '/admin') { res.writeHead(308, {Location: '/admin/'}).end(); return; }
     location = path.resolve(root, '.' + location);
@@ -38,7 +39,7 @@ async function server() {
 function mocks() {
   const snapshots = new Map(), blobs = new Map();
   let activeContent = {revision: 0, value: null};
-  let failures = 0, failedUploadType = '';
+  let failures = 0, uploadFailure;
   let registered = 0;
   let recovered = 0;
   let passwordChanged = false;
@@ -78,6 +79,7 @@ function mocks() {
     if (url.pathname.startsWith('/rest/v1/rpc/')) {
       const rpc = url.pathname.split('/').at(-1);
       const body = request.postDataJSON() || {};
+      if (rpc === 'rp17_beta_public') return reply({registration:'manual',legal:{}});
       if (!identity) return forbidden();
       if (rpc === 'rp17_profile') return reply({id: identity.id, status: identity.status, role: identity.role});
       if (identity.status !== 'active') return forbidden();
@@ -110,9 +112,10 @@ function mocks() {
       const object = pieces.slice(index + 1).join('/');
       if (!identity || identity.status !== 'active' || !object.startsWith(identity.id + '/')) return forbidden();
       if (method === 'POST') {
-        if (failedUploadType === request.headers()['content-type']) {
-          failedUploadType = '';
-          await new Promise(resolve=>setTimeout(resolve,300));
+        if (uploadFailure?.type === request.headers()['content-type']) {
+          const {beforeResponse}=uploadFailure;
+          uploadFailure=undefined;
+          await beforeResponse;
           return reply({statusCode:'503',message:'Temporary storage failure'},503);
         }
         if (blobs.has(object)) return reply({statusCode: '409', error: 'Duplicate', message: 'Duplicate'}, 409);
@@ -133,7 +136,7 @@ function mocks() {
   }
 
   return {intercept, snapshots, blobs, get registered() { return registered; }, get recovered() { return recovered; },
-    get passwordChanged() { return passwordChanged; }, failNext: () => { failures++; }, failUpload: type => { failedUploadType = type; }};
+    get passwordChanged() { return passwordChanged; }, failNext: () => { failures++; }, failUpload: (type,beforeResponse) => { uploadFailure={type,beforeResponse}; }};
 }
 
 const visible = async locator => locator.waitFor({state: 'visible', timeout: 15_000});
@@ -1230,9 +1233,11 @@ test('uploads mobile photos, PDFs and legacy local documents while both document
       {name:'Dateien.pdf',mimeType:'application/octet-stream',buffer:mobilePDF},
       {name:'Kamera.heic',mimeType:'application/octet-stream',buffer:heic}
     ]);
-    fixture.failUpload('image/png');
+    let releaseUpload;
+    fixture.failUpload('image/png',new Promise(resolve=>{releaseUpload=resolve;}));
     await submit(mobile).click();
-    await state(mobile,'Kamera.png','Wird hochgeladen');
+    try { await state(mobile,'Kamera.png','Wird hochgeladen'); }
+    finally { releaseUpload(); }
     await state(mobile,'Kamera.png','Upload fehlgeschlagen');
     await state(mobile,'Kamera.png','Synchronisiert');
     await state(mobile,'Dateien.pdf','Synchronisiert');
@@ -1254,6 +1259,14 @@ test('uploads mobile photos, PDFs and legacy local documents while both document
     assert.equal(prepared.type,'image/jpeg');
     assert.ok(prepared.size < 1024 * 1024);
     assert.equal(prepared.heif,'image/heif');
+    await mobile.context().setOffline(true);
+    await mobile.getByLabel('Fotos / PDFs auswählen').setInputFiles({
+      name:'Offline.pdf',mimeType:'application/pdf',buffer:Buffer.from('%PDF-1.4\n% Offline fixture\n%%EOF')
+    });
+    await submit(mobile).click();
+    await state(mobile,'Offline.pdf','Synchronisation ausstehend');
+    await mobile.context().setOffline(false);
+    await state(mobile,'Offline.pdf','Synchronisiert');
 
     await pc.getByLabel('Fotos / PDFs auswählen').setInputFiles({name:'Desktop.pdf',mimeType:'application/pdf',buffer:desktopPDF});
     await submit(pc).click();
@@ -1342,18 +1355,15 @@ test('filters and corrects historical home clubs solely in statistics without re
     const clubs = page.locator('section.card').filter({has:page.getByRole('heading',{name:'Vereinsstatistik',exact:true})});
     const rows = clubs.locator('.rp17-club-stat li');
     assert.equal(await rows.filter({hasText:'SC Riessersee'}).locator('strong').innerText(),'2');
-    const filters = page.locator('#main > section.rp13 details').filter({hasText:'Filter & Export'});
-    await filters.getByText('Filter & Export',{exact:true}).click();
-    await filters.getByLabel('Altersklasse',{exact:true}).selectOption('U17');
+    await clubs.getByLabel('Verband',{exact:true}).selectOption('DEB');
+    await clubs.getByLabel('Liga',{exact:true}).selectOption('U17 Division 2');
+    await clubs.getByLabel('Altersklasse',{exact:true}).selectOption('U17');
     assert.equal(await rows.filter({hasText:'SC Riessersee'}).locator('strong').innerText(),'1');
-    await filters.getByText('Filter & Export',{exact:true}).click();
-    await filters.getByLabel('Spielklasse',{exact:true}).selectOption('DEB Oberliga');
-    assert.equal(await rows.count(),0);
-    await filters.getByText('Filter & Export',{exact:true}).click();
-    await filters.getByLabel('Saison',{exact:true}).selectOption('2024/25');
+    assert.equal(await rows.getByText('Erding Gladiators',{exact:true}).count(),0);
+    await clubs.getByLabel('Spielzeit',{exact:true}).selectOption('2024/25');
     await visible(rows.getByText('Erding Gladiators',{exact:true}));
-    await clubs.getByText('Historische Heimvereine prüfen',{exact:false}).click();
-    await clubs.getByRole('button',{name:'Zuordnung ändern'}).click();
+    await clubs.getByRole('button',{name:/Vereinszuordnungen prüfen/}).click();
+    await page.locator('#modal').getByRole('button',{name:'Zuordnung ändern'}).click();
     const modal = page.locator('#modal');
     await modal.getByLabel('Heimverein',{exact:true}).selectOption('miesbach');
     await modal.getByRole('button',{name:'Speichern',exact:true}).click();
@@ -1369,5 +1379,92 @@ test('filters and corrects historical home clubs solely in statistics without re
     await page.reload();
     await nav(page,'Statistik');
     await visible(rows.getByText('TEV Miesbach',{exact:true}));
+  } finally { await browser.close(); instance.close(); }
+});
+
+test('opens the beta dashboard and reports feedback with explicit diagnostic consent', {timeout: 32_000}, async () => {
+  const {instance,url}=await server();
+  const executablePath=process.env.REFPRO_CHROMIUM || (existsSync('/usr/bin/chromium') ? '/usr/bin/chromium' : undefined);
+  const browser=await chromium.launch({executablePath,headless:true,args:['--no-sandbox']});
+  const fixture=mocks();
+  const profile={season:'2026/27',name:'Fiktive Administration',street:'Testweg 1',city:'12345 Musterstadt',setup17:{done:true}};
+  fixture.snapshots.set(ids.admin,{revision:1,snapshot:{db:{games:[],profile,receipts:[],rules:[],coaches:[],rates:{}},files:{}}});
+  let sent;
+  try {
+    const context=await browser.newContext({...devices['iPhone 13'],defaultBrowserType:'chromium'});
+    await context.route('https://ricpnsfulcepzcseylnm.supabase.co/**',route=>{
+      const rpc=new URL(route.request().url()).pathname.split('/').at(-1);
+      const reply=json=>route.fulfill({json,headers:{'access-control-allow-origin':'*'}});
+      if (route.request().method()==='OPTIONS') return fixture.intercept(route);
+      if (rpc==='rp17_beta_public') return reply({registration:'closed',legal:{privacy:'Ausschließlich fiktiver Testtext.'}});
+      if (rpc==='rp17_profile') return reply({id:ids.admin,role:'admin',status:'active',betaSchema:1,permissions:{diagnostics:true}});
+      if (rpc==='rp17_beta_overview') return reply({accounts:{total:4,active:3,pending:1,blocked:0,new:2},roles:{admin:1,beta:1,referee:2},
+        feedback:0,deletions:0,syncIssues:0,operatorReady:false,registration:{registration:'closed',legal:{}},dailySignups:20,audit:[]});
+      if (rpc==='rp17_beta_activity') return reply(null);
+      if (rpc==='rp17_beta_feedback_send') { sent=route.request().postDataJSON(); return reply('test-ticket'); }
+      return fixture.intercept(route);
+    });
+    await context.route('**/api/refpro/**',route=>route.fulfill({json:{games:[],venues:[],logos:[]}}));
+    const page=await context.newPage();
+    await login(page,url,'admin',true);
+    await nav(page,'Profil');
+    await waitSynced(page);
+    await page.getByRole('button',{name:'Rückmeldung senden'}).click();
+    const modal=page.locator('#modal');
+    await modal.locator('select[name=category]').selectOption('venue');
+    await modal.getByLabel('Beschreibung').fill('Fiktiver Hinweis zu einer Spielstätte.');
+    await modal.getByRole('button',{name:'Senden'}).click();
+    await visible(modal.getByRole('heading',{name:'Rückmeldung gesendet'}));
+    assert.deepEqual(sent.p_diagnostic,{});
+    assert.equal(sent.p_category,'venue');
+    assert.equal(sent.p_screenshot,null);
+    await page.goto(url+'/admin/');
+    await page.getByRole('button',{name:'Beta-Verwaltung'}).click();
+    await visible(page.getByText('Registrierung geschlossen.',{exact:false}));
+    assert.equal(await page.locator('#beta-mode').inputValue(),'closed');
+    await page.getByRole('button',{name:'Benutzer',exact:true}).click();
+    await page.locator('#user-list .user').filter({hasText:'a@example.invalid'}).getByRole('button',{name:'Details',exact:true}).click();
+    assert.match(await page.locator('#beta-dialog').innerText(),/Manuelle DEB-Abrufe heute/);
+    await page.keyboard.press('Escape');
+    await page.locator('#beta-dialog').waitFor({state:'hidden'});
+    assert.ok(await page.evaluate(()=>document.documentElement.scrollWidth<=window.innerWidth));
+  } finally { await browser.close(); instance.close(); }
+});
+
+test('offers a service worker update, protects a draft and keeps local files after activation', {timeout: 30_000}, async () => {
+  const original=await fs.readFile(path.join(root,'sw.js'),'utf8');
+  let update=false;
+  const {instance,url}=await server((target,response)=>{
+    if (target.pathname!=='/sw.js') return false;
+    response.writeHead(200,{'Content-Type':'application/javascript','Cache-Control':'no-cache'});
+    response.end(update ? original.replace(/const CACHE = '[^']+';/,"const CACHE = 'referee-pro-update-test';") : original);
+    return true;
+  });
+  const executablePath=process.env.REFPRO_CHROMIUM || (existsSync('/usr/bin/chromium') ? '/usr/bin/chromium' : undefined);
+  const browser=await chromium.launch({executablePath,headless:true,args:['--no-sandbox']});
+  const fixture=mocks();
+  try {
+    const context=await browser.newContext();
+    await context.route('https://ricpnsfulcepzcseylnm.supabase.co/**',fixture.intercept);
+    const page=await context.newPage();
+    page.setDefaultTimeout(7000);
+    await page.goto(url);
+    await page.getByRole('button',{name:'Lokal verwenden'}).click();
+    await page.waitForFunction(()=>navigator.serviceWorker.controller,null,{timeout:8000});
+    await page.evaluate(async () => pdfAction('readwrite','game15:update-fixture',new Blob(['local document'],{type:'application/pdf'})));
+    update=true;
+    await page.evaluate(async ()=> (await navigator.serviceWorker.getRegistration()).update());
+    const apply=page.getByRole('button',{name:'Jetzt aktualisieren'});
+    await apply.waitFor({state:'visible',timeout:8500});
+    await page.evaluate(()=>show('<h2>Entwurf</h2><form><input name="draft"></form>'));
+    await page.locator('#modal input').fill('Entwurf mit Eingaben');
+    const decline=page.waitForEvent('dialog').then(dialog=>dialog.accept());
+    await page.evaluate(()=>RP17Beta.applyUpdate());
+    await decline;
+    assert.equal(await page.locator('#modal input').inputValue(),'Entwurf mit Eingaben');
+    await page.evaluate(()=>closeModal());
+    await Promise.all([page.waitForEvent('framenavigated',{timeout:8500}),apply.click()]);
+    await visible(page.locator('#nav button').first());
+    assert.equal(await page.evaluate(async ()=>(await pdfAction('readonly','game15:update-fixture')).text()),'local document');
   } finally { await browser.close(); instance.close(); }
 });

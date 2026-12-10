@@ -15,7 +15,7 @@
     rights: 'Nachweis der Nutzungsberechtigung', logoApproved: 'Nutzung dieses Logos ist geklärt', logoSource: 'Offizielle Logoquelle',
     logoGrant: 'Geltungsbereich der Logofreigabe', logoAsset: 'Direkter DEB-LIVE-Bildlink', logoDisabled: 'Logo für diesen Verein ausblenden',
     excludedAliases: 'Beim Abgleich ignorierte Mannschaftsnamen (mit Komma trennen)', arenaIds: 'Hallenkennungen (mit Komma trennen)',
-    venueId: 'Stabile Hallenkennung', venueSource: 'Offizieller Beleg für die Spielstätte', addressVerified: 'Hallenadresse mit offizieller Quelle geprüft',
+    statisticsName17:'Vereinsname in der Statistik', localityAliases17:'Alternative Ortsbezeichnungen', venueId: 'Stabile Hallenkennung', venueSource: 'Offizieller Beleg für die Spielstätte', addressVerified: 'Hallenadresse mit offizieller Quelle geprüft',
     venueStreet:'Straße', venueHouseNumber:'Hausnummer', venuePostalCode:'Postleitzahl', venueCountry:'Land',
     date: 'Spieldatum', time: 'Uhrzeit', league: 'Spielklasse', home: 'Heimteam', away: 'Gastteam',
     hs: 'Tore Heim', as: 'Tore Gast', status: 'Spielstatus', finish: 'Entscheidung', periods: 'Drittelergebnisse'
@@ -23,8 +23,8 @@
   const fields = {
     fees: ['label', 'season', 'phase', 'system', 'h', 'l', 'from', 'to', 'version', 'source', 'sourceNote', 'verified'],
     rules: ['title', 'org', 'season', 'category', 'language', 'version', 'published', 'from', 'to', 'url'],
-    clubs: ['clubId', 'name', 'aliases', 'excludedAliases', 'leagues', 'city', 'arenaIds', 'arena', 'address', 'source', 'logoSource', 'logoAsset', 'logoGrant', 'rights', 'logoApproved', 'logoDisabled'],
-    venues: ['venueId', 'name', 'aliases', 'venueStreet', 'venueHouseNumber', 'venuePostalCode', 'city', 'venueCountry', 'venueSource', 'source', 'addressVerified'],
+    clubs: ['clubId', 'name', 'statisticsName17', 'aliases', 'excludedAliases', 'leagues', 'city', 'arenaIds', 'arena', 'address', 'source', 'logoSource', 'logoAsset', 'logoGrant', 'rights', 'logoApproved', 'logoDisabled'],
+    venues: ['venueId', 'name', 'aliases', 'localityAliases17', 'venueStreet', 'venueHouseNumber', 'venuePostalCode', 'city', 'venueCountry', 'venueSource', 'source', 'addressVerified'],
     messages: ['title', 'text'],
     leagues: ['name'],
     results: ['id', 'date', 'time', 'league', 'home', 'away', 'hs', 'as', 'status', 'finish', 'periods', 'source']
@@ -50,6 +50,7 @@
       $('gate').hidden = true;
       $('admin').hidden = false;
       ready = true;
+      RP17BetaAdmin.setup(profile,loadUsers);
       return true;
     } catch (error) {
       $('admin').hidden = true;
@@ -64,10 +65,15 @@
     const row = el('article', undefined, 'user');
     const info = el('div');
     info.append(el('strong', user.email || user.display_name || user.id), el('small',
-      (user.role === 'admin' ? 'Administration' : 'Schiedsrichter') + ' · ' + (statusLabels[user.status] || user.status) +
+      (RP17BetaAdmin.roles[user.role] || 'Schiedsrichter') + ' · ' + (statusLabels[user.status] || user.status) +
       (user.created_at ? ' · seit ' + new Date(user.created_at).toLocaleDateString('de-DE', {timeZone: 'Europe/Berlin'}) : '')));
     row.append(info);
-    if (user.role === 'referee') {
+    if (RP17BetaAdmin.available()) {
+      const detail=el('button','Details','secondary');
+      detail.onclick=()=>RP17BetaAdmin.account(user);
+      row.append(detail);
+    }
+    if (!RP17BetaAdmin.available() && user.role === 'referee') {
       const approve = user.status !== 'active';
       const button = el('button', approve ? 'Freischalten' : 'Sperren', approve ? '' : 'secondary');
       button.onclick = async () => {
@@ -89,7 +95,12 @@
 
   function drawUsers() {
     const needle = $('search').value.toLowerCase().trim();
-    const list = users.filter(user => [user.email, user.display_name, statusLabels[user.status]].some(value => String(value || '').toLowerCase().includes(needle)));
+    const role=$('account-role').value, status=$('account-status').value, sort=$('account-order').value;
+    const list = users.filter(user => (!role || role===user.role) && (!status || status===user.status) &&
+      [user.email,user.display_name,statusLabels[user.status]].some(value=>String(value || '').toLowerCase().includes(needle)))
+      .sort((a,b)=>sort==='new' ? String(b.created_at || '').localeCompare(a.created_at || '') :
+        sort==='activity' ? String(b.last_active || b.last_sign_in_at || '').localeCompare(a.last_active || a.last_sign_in_at || '') :
+        String(a.display_name || a.email || '').localeCompare(b.display_name || b.email || '','de'));
     $('user-list').replaceChildren(...(list.length ? list.map(userRow) : [el('p', 'Keine passenden Konten.')]));
     $('more').hidden = !hasMore;
   }
@@ -157,6 +168,8 @@
       row.id ||= RefProArenas.record({name:row.name,city:row.city,address:row.address17 || row.address},true)?.id || '';
       if (!text(row.city) || !text(row.address) && !(row.id && text(row.name) && (baseUrl(row.venueSource) || row.calendarCandidate === true)) ||
           ['km', 'travelTime', 'departure'].some(key => key in row) ||
+          row.localityAliases17 != null && (!Array.isArray(row.localityAliases17) || row.localityAliases17.length>80 ||
+            row.localityAliases17.some(alias=>typeof alias!=='string' || alias.length>180)) ||
           row.id && (!/^[a-z0-9][a-z0-9-]{0,62}$/.test(row.id) || arenaIds.has(row.id)) ||
           row.verified === true && (!RefProAddress.fullAddress(RefProAddress.venueEntry(row).address) || !baseUrl(row.source))) return false;
       if (row.id) arenaIds.add(row.id);
@@ -186,6 +199,14 @@
     if (kind === 'clubs' && item.name) title.textContent += item.officialTeams?.length ? ' · ' + item.officialTeams.length + ' bestätigte Meldungen' : ' · Saisonmeldung offen';
     box.open = expand === index;
     box.append(title);
+    if (kind==='venues' && item.name) {
+      const current=RefProAddress.venueEntry(item);
+      const duplicates=content.venues.filter(row=>row!==item && (RefProClubs.norm(row.name)===RefProClubs.norm(item.name) &&
+        RefProClubs.norm(row.city)===RefProClubs.norm(item.city) ||
+        RefProAddress.fullAddress(current.address) && RefProAddress.fullAddress(RefProAddress.venueEntry(row).address) &&
+        RefProAddress.addressKey(current.address)===RefProAddress.addressKey(RefProAddress.venueEntry(row).address)));
+      if (duplicates.length) box.append(el('p','Mögliche Dubletten · '+duplicates.map(row=>row.name || row.city).join(', '),'muted'));
+    }
     const group = el('div', undefined, 'fields');
     const addressField = {venueStreet:'street',venueHouseNumber:'houseNumber',venuePostalCode:'postalCode',city:'city',venueCountry:'country'};
     for (const labelKey of fields[kind]) {
@@ -209,7 +230,7 @@
       else input.value = Array.isArray(value) ? value.join(', ') : value ?? '';
       input.oninput = () => {
         const entered = type === 'checkbox' ? input.checked : type === 'number' ? (input.value ? Number(input.value) : null) :
-          ['aliases', 'excludedAliases', 'leagues', 'arenaIds'].includes(key) ? input.value.split(',').map(value => value.trim()).filter(Boolean) : input.value;
+          ['aliases', 'excludedAliases', 'leagues', 'arenaIds', 'localityAliases17'].includes(key) ? input.value.split(',').map(value => value.trim()).filter(Boolean) : input.value;
         if (kind === 'leagues') content.leagues[index] = entered;
         else {
           if (part) {
@@ -234,6 +255,43 @@
       };
       label.append(input);
       group.append(label);
+    }
+    if (kind === 'clubs' && item.id) {
+      if (item.mergedInto17) {
+        const target = content.clubs.find(club=>club.id===item.mergedInto17);
+        group.append(el('p','Zusammengeführt mit ' + (target?.name || 'einem anderen Verein'),'wide'));
+      } else {
+        const ownNames = new Set([item.name,...item.aliases].map(RefProClubs.norm));
+        const active = RefProClubs.selectable(content).filter(club=>club.id!==item.id && club.id);
+        const duplicates = active.filter(club=>[club.name,...club.aliases].some(name=>ownNames.has(RefProClubs.norm(name))));
+        if (duplicates.length) group.append(el('p','Mögliche Dubletten · '+duplicates.map(club=>club.name).join(', '),'wide'));
+        const label=el('label','Zusammenführen mit','wide');
+        const choices=el('select');
+        const initial=el('option','Verein wählen');
+        initial.value='';
+        choices.append(initial);
+        active.sort((a,b)=>a.name.localeCompare(b.name,'de')).forEach(club=>{
+          const option=el('option',club.name); option.value=club.id; choices.append(option);
+        });
+        const merge=el('button','Vereine im Entwurf zusammenführen','secondary');
+        merge.onclick=()=>{
+          const target=active.find(club=>club.id===choices.value);
+          if (!target || !confirm('„'+item.name+'“ künftig unter „'+target.name+'“ führen?')) return;
+          const union=(a,b)=>[...new Set([...a,...b])];
+          const update={...target,aliases:union(target.aliases,[item.name,...item.aliases]),
+            leagues:union(target.leagues,item.leagues),arenaIds:union(target.arenaIds||[],item.arenaIds||[]),
+            officialTeams:[...new Map([...(target.officialTeams||[]),...(item.officialTeams||[])]
+              .map(team=>[[team.source,team.name,team.season].join('|'),team])).values()]};
+          const next=content.clubs.map(club=>club===target?update:club===item?{...club,mergedInto17:target.id}:club);
+          if (!RefProClubs.validate({...content,clubs:next})) { setMessage('Zusammenführung überschreitet die Kataloggrenzen oder enthält einen ungültigen Eintrag.'); return; }
+          content.clubs=next;
+          changed=true;
+          drawContent(index);
+          setMessage('Zusammenführung im Entwurf gespeichert. Bitte prüfe und veröffentliche den Entwurf.');
+        };
+        label.append(choices,merge);
+        group.append(label);
+      }
     }
     if (kind === 'clubs' && item.officialTeams?.length) {
       const notes = el('details', undefined, 'wide');
@@ -410,12 +468,24 @@
         add('RefPro-Dienst', healthSchema === 1 ? 'Erreichbar · Worker-Version ' + (workerVersion || 'nicht gemeldet') :
           'Diese Worker-Version liefert die aktuellen Diagnosedaten nicht. Prüfe, ob die Pages-Vorschau an refpro-api gebunden ist.');
         for (const issue of issues ?? []) add('Dienstdiagnose', issue);
+        $('beta-queue-settings').hidden=!worker.value.manualUsage;
+        const usage=worker.value.manualUsage;
+        if (usage) {
+          add('Cache-Treffer bei manuellen Abrufen',number(usage.cacheHits));
+          for (const [role,label] of Object.entries(RP17BetaAdmin.roles)) {
+            add('Manuelle DEB-Abrufe · ' + label,number(usage.roles?.[role] ?? 0));
+          }
+        }
+        add('Geladene App-Version','0.17-beta.1');
         add('DEB LIVE', deb ? 'Eingerichtet' : 'Nicht eingerichtet');
         if (schedule) {
           const form = $('deb-settings');
           form.hidden = !schedule.settings;
           if (schedule.settings) {
             for (const key of ['dailyLimit','queueLimit','intervalMinutes']) form.elements[key].value = schedule.settings[key];
+            for (const [key,fallback] of Object.entries({stopSeconds:540,upcomingDays:3,recentDays:3,priorityReferee:1,priorityBeta:1,priorityAdmin:1})) {
+              form.elements[key].value=schedule.settings[key] ?? fallback;
+            }
             add('Warteschlangenintervall', schedule.settings.intervalMinutes + ' Min.');
           }
           add('Automatischer Spielplanabruf', schedule.accessEnabled ? 'Aktiviert' : 'Deaktiviert · DEB_ACCESS_ENABLED=false');
@@ -556,10 +626,11 @@
   document.querySelectorAll('nav button').forEach(button => button.onclick = () => {
     section = button.dataset.section;
     document.querySelectorAll('nav button').forEach(item => item.setAttribute('aria-pressed', String(item === button)));
-    for (const name of ['users', 'content', 'status']) $(name).hidden = name !== section;
+    for (const name of ['users', 'content', 'status', 'beta']) $(name).hidden = name !== section;
     setMessage('');
     if (section === 'content' && !content) loadContent();
     if (section === 'status') loadStatus();
+    if (section === 'beta') RP17BetaAdmin.load();
   });
   $('search').oninput = drawUsers;
   $('refresh-users').onclick = () => loadUsers();
@@ -572,6 +643,11 @@
     button.disabled = true;
     try {
       const settings = Object.fromEntries(['dailyLimit','queueLimit','intervalMinutes'].map(key => [key,form.elements[key].valueAsNumber]));
+      if (!$('beta-queue-settings').hidden) {
+        for (const key of ['stopSeconds','upcomingDays','recentDays','priorityReferee','priorityBeta','priorityAdmin']) {
+          if (form.elements[key].value!=='') settings[key]=form.elements[key].valueAsNumber;
+        }
+      }
       await RefProAuth.service('deb/settings', settings, 'PUT');
       message.textContent = 'Abrufkontingente gespeichert.';
       await loadStatus();
@@ -684,5 +760,6 @@
   RefProAuth.client.auth.onAuthStateChange(event => {
     if (event === 'SIGNED_OUT') setTimeout(authorized, 0);
   });
+  for (const id of ['account-role','account-status','account-order']) $(id).onchange=drawUsers;
   authorized().then(ok => { if (ok) loadUsers(); });
 })();

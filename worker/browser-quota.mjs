@@ -60,8 +60,9 @@ export function browserDecision(reading, state = {}, now = Date.now()) {
   if (state.inFlightUntil > now) return quotaError('inFlight', state.inFlightUntil);
   if (reading.activeSessions > 0) return quotaError('inFlight', now + minimumLaunchSpacingMs);
   if (reading.checkedAt < now - minimumLaunchSpacingMs || reading.resetAt !== nextUtcDay(now)) return quotaError('unavailable', now + 60_000);
-  if (now + maxInFlightMs >= reading.resetAt || reading.usedSeconds + estimatedSeconds > stopSeconds) return quotaError('reserve', reading.resetAt);
-  if (projectedBrowserSeconds(reading, state) > stopSeconds) return quotaError('accounting', now + 5 * 60_000);
+  const ceiling = Math.min(stopSeconds,reading.stopSeconds ?? stopSeconds);
+  if (now + maxInFlightMs >= reading.resetAt || reading.usedSeconds + estimatedSeconds > ceiling) return quotaError('reserve', reading.resetAt);
+  if (projectedBrowserSeconds(reading, state) > ceiling) return quotaError('accounting', now + 5 * 60_000);
   if (state.nextStart > now) return quotaError('rate', state.nextStart);
   if (reading.allowedAcquisitions <= 0 || reading.activeSessions >= reading.maximumSessions) {
     return quotaError('rate', now + Math.max(minimumLaunchSpacingMs, reading.waitMs));

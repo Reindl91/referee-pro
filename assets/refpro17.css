@@ -121,3 +121,9 @@ button:focus-visible, .btn:focus-visible, a:focus-visible, summary:focus-visible
 @media(max-width:600px) {
   .rp17-fixture .rp17-game-actions { grid-template-columns:repeat(2,minmax(0,1fr)); }
 }
+
+.rp17-club-ranking { list-style:none; padding:0; }
+.rp17-club-stat.rp17-club-ranking li { display:block; padding:0; }
+.rp17-club-rank-row { width:100%; min-height:44px; display:grid; grid-template-columns:2ch auto minmax(0,1fr) auto; align-items:center; gap:.6rem; text-align:left; }
+.rp17-club-rank-row > :nth-child(3) { overflow-wrap:anywhere; }
+.rp17-legal-text { white-space:pre-wrap; overflow-wrap:anywhere; }
