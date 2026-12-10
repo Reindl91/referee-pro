@@ -73,7 +73,12 @@ globalThis.RefProScheduleData = (() => {
     const games = input.games.map(row).filter(Boolean);
     if (input.games.length && !games.length) return null;
     return {games, coverage:coverage(input.coverage), publishedAt:text(input.publishedAt, 40),
-      ...(input.officialRolling === true ? {officialRolling:true} : {})};
+      ...(input.officialRolling === true ? {officialRolling:true} : {}),
+      ...(Array.isArray(input.sourceStates) ? {sourceStates:input.sourceStates.slice(0,80).flatMap(source => {
+        const address = url(source?.url, 'schedule');
+        return address ? [{url:address, age:text(source.age,20), checked:Number.isFinite(source.checked) ? source.checked : 0,
+          from:day(source.from), to:day(source.to), incomplete:source.incomplete === true}] : [];
+      })} : {})};
   }
   return {day, time, url, row, feed, coverage};
 })();

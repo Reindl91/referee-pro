@@ -182,10 +182,16 @@ test('mobile and desktop app migrate, synchronize, resolve conflicts and export 
         calendar: {used: 1, limit: 250}, deb: {used: 1, limit: 30}
       },
         schedule:{accessEnabled:true,browserWorkerConfigured:true,browserScheduleSources:1,legacyEndpoints:['schedule','results'],
+          settings:{dailyLimit:50,queueLimit:40,intervalMinutes:5},
           progress:{upstream:{reachability:'reachable',authentication:'confirmed'},loadedGames:68,scheduleAt:Date.now(),
             competitions:[{org:'DEB',league:'DNL',division:'Division 1',scheduleAt:Date.now(),resultIssue:{code:'DEB_FORMAT',message:'Ergebnisantwort nicht lesbar.'}}]}},
         browserRun: {state: 'exhausted', usedSeconds: 612, limitSeconds: 600, activeSessions: 0, maximumSessions: 3}
       }});
+      if (endpoint === '/api/refpro/deb/settings') {
+        assert.equal(route.request().method(),'PUT');
+        assert.deepEqual(route.request().postDataJSON(),{dailyLimit:50,queueLimit:35,intervalMinutes:5});
+        return route.fulfill({json:route.request().postDataJSON()});
+      }
       if (endpoint.endsWith('/logos')) {
         const ids = route.request().postDataJSON().clubs;
         const logos = logosAvailable && ids.includes('bad-toelz') ? [{id:'bad-toelz', asset:RefProDebLogos['bad-toelz'].asset,
@@ -845,6 +851,11 @@ test('mobile and desktop app migrate, synchronize, resolve conflicts and export 
     assert.equal(await admin.page.getByText(/Routingabrufe|HeiGIT|Adressvorschläge/).count(), 0);
     await visible(admin.page.getByText('Browser Run · Heute (UTC)', {exact: true}));
     await visible(admin.page.getByText('10:12 Min. / 10:00 Min.', {exact: true}));
+    await admin.page.getByLabel('Davon für die gemeinsame Warteschlange').fill('35');
+    await admin.page.getByRole('button',{name:'Abrufkontingente speichern'}).click();
+    await visible(admin.page.getByText('Abrufkontingente gespeichert.',{exact:true}));
+    await admin.page.locator('#refresh-status').waitFor({state:'visible'});
+    await admin.page.waitForFunction(() => !document.querySelector('#refresh-status').disabled);
     healthHtml = true;
     await admin.page.getByRole('button', {name:'Aktualisieren', exact:true}).click();
     await visible(admin.page.getByText(/Cloudflare Pages liefert an der API-Adresse eine Webseite.*PAGES_HTML_FALLBACK/));
@@ -945,14 +956,14 @@ test('imports a real legacy worker pairing through the shared cache and assigns 
     assert.deepEqual(upstreamRequests,['/schedule']);
     now = env.BUDGET.alarmAt('official-schedule-browser-v1');
     await env.BUDGET.fire('official-schedule-browser-v1');
-    await page.clock.setFixedTime(new Date(now));
+    await page.clock.setFixedTime(new Date(now+1000));
     await page.evaluate(row => {
       db.games.push({id:'worker-format-past', officialId15:row.id, calendarUid:'legacy-worker-past@example.invalid', date:row.date,
         time:'13:00', home:row.home, away:row.away, league:'Unbekannt', season:'2026/27', fee:222, feeConfirmed:true});
       save();
     }, historical);
     await page.getByRole('button',{name:'Vergangene Spiele'}).click();
-    await page.getByRole('button',{name:'Liga und Honorar neu prüfen'}).click();
+    await page.evaluate(() => document.dispatchEvent(new Event('visibilitychange')));
     const finished = page.locator('#glist [data-game-card]').filter({hasText:historical.home});
     await visible(finished.getByText('4 : 5',{exact:true}));
     await visible(finished.getByText('Penaltyschießen · 0:1',{exact:true}));

@@ -401,6 +401,12 @@
         for (const issue of issues ?? []) add('Dienstdiagnose', issue);
         add('DEB LIVE', deb ? 'Eingerichtet' : 'Nicht eingerichtet');
         if (schedule) {
+          const form = $('deb-settings');
+          form.hidden = !schedule.settings;
+          if (schedule.settings) {
+            for (const key of ['dailyLimit','queueLimit','intervalMinutes']) form.elements[key].value = schedule.settings[key];
+            add('Warteschlangenintervall', schedule.settings.intervalMinutes + ' Min.');
+          }
           add('Automatischer Spielplanabruf', schedule.accessEnabled ? 'Aktiviert' : 'Deaktiviert · DEB_ACCESS_ENABLED=false');
           add('Freigegebener Spielplanfeed', schedule.feedConfigured ? 'Adresse hinterlegt' : 'Keine gültige Adresse hinterlegt');
           add('DEB-Worker mit Browser Run', schedule.browserWorkerConfigured ? 'Zugang hinterlegt · ' + schedule.legacyEndpoints.join(', ') : 'Zugang nicht vollständig hinterlegt');
@@ -432,6 +438,7 @@
             const results = competitions.filter(row => row.resultsAt).length;
             add('Wettbewerbe · Spielpläne', schedules + ' geladen · ' + (competitions.length-schedules) + ' offen');
             add('Wettbewerbe · Ergebnisse', results + ' geprüft · ' + (competitions.length-results) + ' offen');
+            add('Wettbewerbe mit technischen Abruffehlern', number(competitions.filter(row => row.scheduleIssue || row.resultIssue).length));
             if (competitions.length) {
               const details = el('details');
               details.append(el('summary', 'Abrufstatus je Wettbewerb'));
@@ -452,6 +459,31 @@
           const quota = schedule.queueQuota;
           if (quota) add('Gemeinsame DEB-Warteschlange (pro UTC-Tag)', quota.used + ' / ' + quota.limit + ' · ' + quota.remaining +
             ' frei · Rücksetzung ' + resetTime(quota.resetAt) + ' Uhr');
+        }
+        const games = account.status === 'fulfilled' && account.value?.snapshot?.db?.games;
+        if (Array.isArray(games) && games.some(game => game.calendarUid && !game.officialId15 && !game.historyImport17)) {
+          try {
+            const [cache, officialContent] = await Promise.all([RefProAuth.service('deb/cached'), call('rp17_get_content')]);
+            const catalog = RefProClubs.withDefaults(officialContent?.value ?? {});
+            const shared = RefProScheduleData.feed(cache);
+            const errors = new Set(schedule?.progress?.competitions?.filter(source => source.scheduleIssue).map(source => source.url));
+            for (const source of shared?.sourceStates ?? []) if (errors.has(source.url)) source.incomplete = true;
+            const imported = RefProScheduleData.feed(catalog.schedule17);
+            const index = RefProSchedule.index([shared, imported]);
+            const stats = {waiting:0, absent:0, ambiguous:0, ready:0};
+            for (const game of games) {
+              if (!game.calendarUid || game.officialId15 || game.historyImport17 || !game.home || !game.away || ['Abgesagt','Abgelehnt'].includes(game.status)) continue;
+              const answer = RefProSchedule.match(game,index,catalog);
+              if (answer.state === 'matched') stats.ready++;
+              else if (answer.ambiguous) stats.ambiguous++;
+              else if (answer.state === 'unmatched') stats.absent++;
+              else stats.waiting++;
+            }
+            add('EasyRef · Spielpläne oder Terminbelege ausstehend', number(stats.waiting));
+            add('EasyRef · Begegnung fehlt in den geprüften Spielplänen', number(stats.absent));
+            add('EasyRef · Mehrdeutige Zuordnungen', number(stats.ambiguous));
+            add('EasyRef · Eindeutige Treffer für den nächsten App-Abgleich', number(stats.ready));
+          } catch { add('EasyRef · Zuordnungsdiagnose', 'Der gemeinsame Spielplancache oder der Mannschaftskatalog ist nicht lesbar.'); }
         }
         const names = {deb: 'DEB-Abrufe', calendar: 'Kalenderabrufe', logos: 'Logo-Abrufe'};
         for (const [key, quota] of Object.entries(quotas ?? {})) {
@@ -483,13 +515,18 @@
             (/^http-\d{3}$/.test(browserRun.detail) ? 'Cloudflare antwortet mit HTTP ' + browserRun.detail.slice(5) + '.' : 'Unbekannter Fehler'));
           add('Browser Run · Heute (UTC)', browserRun.usedSeconds == null ? 'Nicht verfügbar' :
             time(browserRun.usedSeconds) + ' / ' + time(browserRun.limitSeconds));
+          if (Number.isFinite(browserRun.projectedSeconds)) add('Browser Run · Mit einem weiteren Abruf',
+            time(browserRun.projectedSeconds) + ' · RefPro-Stopp bei ' + time(browserRun.stopSeconds));
           if (browserRun.usedSeconds != null) add('Browser Run · Restkontingent', time(Math.max(0, browserRun.limitSeconds-browserRun.usedSeconds)) +
             (browserRun.resetAt ? ' · Rücksetzung ' + resetTime(browserRun.resetAt) + ' Uhr' : ''));
           if (browserRun.activeSessions != null) {
             add('Browser Run · Aktive Sitzungen', browserRun.activeSessions + ' / ' + browserRun.maximumSessions);
           }
         }
-      } else add('RefPro-Dienst', worker.reason.message + (worker.reason.code ? ' (' + worker.reason.code + ')' : ''));
+      } else {
+        $('deb-settings').hidden = true;
+        add('RefPro-Dienst', worker.reason.message + (worker.reason.code ? ' (' + worker.reason.code + ')' : ''));
+      }
       panel.append(...entries);
       list.replaceChildren(panel);
     } finally { $('refresh-status').disabled = false; }
@@ -507,6 +544,19 @@
   $('refresh-users').onclick = () => loadUsers();
   $('more').onclick = () => loadUsers(true);
   $('refresh-status').onclick = loadStatus;
+  $('deb-settings').onsubmit = async event => {
+    event.preventDefault();
+    const form = event.currentTarget, button = form.querySelector('button'), message = $('deb-settings-message');
+    if (!ready || button.disabled) return;
+    button.disabled = true;
+    try {
+      const settings = Object.fromEntries(['dailyLimit','queueLimit','intervalMinutes'].map(key => [key,form.elements[key].valueAsNumber]));
+      await RefProAuth.service('deb/settings', settings, 'PUT');
+      message.textContent = 'Abrufkontingente gespeichert.';
+      await loadStatus();
+    } catch (error) { message.textContent = error.message; }
+    finally { button.disabled = false; }
+  };
   $('club-logos-enabled').onchange = e => { content.clubLogosEnabled = e.target.checked; changed = true; };
   $('kind').onchange = () => { $('content-filter').value = ''; if (content) drawContent(); };
   $('content-filter').oninput = () => { if (content) drawContent(); };

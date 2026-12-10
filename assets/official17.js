@@ -2,6 +2,7 @@ globalThis.RefProOfficial = (() => {
   const cacheKey = './data/official-schedule-cache';
   const notice = 'Kein freigegebener aktueller Spielplan erreichbar. Die Zuordnung wird beim nächsten Abgleich erneut versucht.';
   let snapshot, cacheTask, fetchTask, nextRead = 0, lastRead = 0, message = '', serial = 0;
+  let priorityTask, priorityKey = '', priorityAt = 0;
   let prepared, reviews = new Map();
   const fee = () => ({today:today(), quote:autoFee, locked:RefProAssignments.locked});
   const review = (game, row) => RefProSchedule.apply(game, row, central15, fee());
@@ -43,7 +44,7 @@ globalThis.RefProOfficial = (() => {
     const cache = await cacheRead();
     if (fetchTask) return fetchTask;
     const now = Date.now();
-    const retryAllowed = retry && message && now - lastRead >= 60_000;
+    const retryAllowed = retry && now - lastRead >= 60_000;
     if (!RP17.active() || !navigator.onLine || now < nextRead && !retryAllowed) return;
     lastRead = now;
     fetchTask = (async () => {
@@ -51,17 +52,43 @@ globalThis.RefProOfficial = (() => {
         const value = await RefProAuth.service('deb/feed', undefined, 'GET', {schedule:true, etag:snapshot?.etag});
         const data = value.data ? RefProScheduleData.feed(value.data) : snapshot?.data;
         if (!data) throw Error('Der Spielplanfeed lieferte keine verwertbaren Daten.');
-        nextRead = Date.now() + Math.max(900, value.refresh || 21_600) * 1000;
+        nextRead = Date.now() + Math.max(300, value.refresh || 21_600) * 1000;
         snapshot = {data, etag:value.etag, read:value.stale ? snapshot?.read || Date.now() : Date.now(), next:nextRead, stale:value.stale};
         message = value.stale ? 'Der zuletzt gespeicherte Spielplan ist verfügbar. Der aktuelle Abruf wird später wiederholt.' : '';
         await cache?.put(cacheKey, new Response(JSON.stringify(snapshot))).catch(() => {});
       } catch (error) {
-        nextRead = Date.now() + Math.max(900, error.retryAfter || 3600) * 1000;
+        nextRead = Date.now() + Math.max(300, error.retryAfter || 3600) * 1000;
         if (snapshot) snapshot.stale = true;
         message = error.message || notice;
       } finally { serial++; fetchTask = null; }
     })();
     return fetchTask;
+  }
+
+  function prioritize(games) {
+    if (!RP17.active() || !navigator.onLine || priorityTask) return priorityTask;
+    const weights = new Map();
+    const loaded = snapshot?.stale ? [] : snapshot?.data.sourceStates ?? [];
+    const recent = Date.now() - 3 * 86400_000;
+    const oldest = new Date(Date.now() - 120 * 86400_000).toISOString().slice(0,10);
+    for (const game of games) {
+      if (!(game.calendarUid || game.uid) || game.officialId15 || game.historyImport17 || !game.home || !game.away ||
+          ['Abgesagt','Abgelehnt'].includes(game.status) || game.date < oldest) continue;
+      const {shared, other} = RefProSchedule.competitionSources(game, central15);
+      for (const url of shared.length ? shared : other) {
+        if (loaded.some(source => RefProSchedule.sourceMatches(source.url,url) && source.checked > recent && !source.incomplete)) continue;
+        weights.set(url, (weights.get(url) ?? 0) + (shared.length ? 3 : 1));
+      }
+    }
+    const urls = [...weights].sort((a,b) => b[1]-a[1]).slice(0,12).map(([url]) => url);
+    const key = [...urls].sort().join('\n');
+    if (!key || key === priorityKey && Date.now() - priorityAt < 3600_000) return;
+    priorityKey = key;
+    priorityAt = Date.now();
+    priorityTask = RefProAuth.service('deb/priorities', {urls}).catch(() => {
+      priorityAt = Date.now() - 55 * 60_000;
+    }).finally(() => { priorityTask = null; });
+    return priorityTask;
   }
 
   function candidates(game) {
@@ -78,7 +105,9 @@ globalThis.RefProOfficial = (() => {
   }
 
   function label(row) {
-    return [row.league, row.age, row.division, row.phase, row.time, row.venue || row.city, row.number && 'Nr. ' + row.number]
+    const date = row.date?.split('-').reverse().join('.');
+    return [row.home + ' – ' + row.away, [row.org, row.league, row.age, row.division, row.phase].filter(Boolean).join(' · '),
+      [date,row.time].filter(Boolean).join(', '), row.venue || row.city, row.number && 'Nr. ' + row.number]
       .filter(Boolean).join(' · ');
   }
 
@@ -118,11 +147,12 @@ globalThis.RefProOfficial = (() => {
     const before = db;
     const eligible = game => (game.officialId15 && ((!isComplete(game) || !game.resultManual15 &&
       !RefProScheduleData.url(game.result15?.source || game.deb16?.source, 'report')) && game.date <= today() || !game.deb16?.org)) ||
-      !game.officialId15 && game.date && game.home && game.away;
+      !game.officialId15 && !game.historyImport17 && game.date && game.home && game.away;
     if (!before.games.some(eligible)) {
       const repriced = reprice ? RefProAssignments.reprice() : 0;
       return repriced ? repriced + ' Honorare aktualisiert.' : 'Keine offenen Ergebnisse zum Abgleich.';
     }
+    await prioritize(before.games);
     await load(reprice);
     if (before !== db) return '';
     let changed = 0, pending = 0, ambiguous = 0;
@@ -131,7 +161,7 @@ globalThis.RefProOfficial = (() => {
     const updated = originals.map(game => {
       if (!eligible(game) || ['Abgesagt', 'Abgelehnt'].includes(game.status) && !game.officialId15) return game;
       const answer = candidates(game);
-      if (answer.state === 'review') { reviews.set(game.id, answer.choices); ambiguous++; }
+      if (answer.state === 'review') { reviews.set(game.id, answer.choices); if (answer.ambiguous) ambiguous++; }
       else reviews.delete(game.id);
       if (answer.state !== 'matched' || !game.officialId15 && claims.has(answer.row.key)) { pending++; return game; }
       claims.add(answer.row.key);
@@ -148,5 +178,5 @@ globalThis.RefProOfficial = (() => {
       (pending ? ' ' + pending + ' Spielzuordnungen oder Ergebnisse warten auf Abgleich.' : '') +
       (pending && message ? ' Der Abruf wird später erneut versucht.' : '');
   }
-  return {load, candidates, select, details, sync, review, label};
+  return {load, prioritize, due:() => Date.now() >= nextRead, candidates, select, details, sync, review, label};
 })();

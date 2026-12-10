@@ -53,10 +53,12 @@ test('the shared alarm advances beyond a failed competition without a second cli
   const raw = require('./fixtures/deb-live-22653-schedule.json');
   const originalFetch = global.fetch, originalNow = Date.now;
   const failed = 'https://deb-online.live/liga/herren/u20-dnl/?divisionId=21358';
+  const other = 'https://deb-online.live/liga/herren/u20-dnl/?divisionId=21360';
   let now = Date.UTC(2026, 11, 10, 8);
   const env = {SUPABASE_URL:'https://supabase.example.invalid', SUPABASE_PUBLISHABLE_KEY:'fixture', DEB_ACCESS_ENABLED:'true',
     DEB_UPSTREAM:'https://referee-pro-deb.reindlflorian2.workers.dev', DEB_UPSTREAM_TOKEN:'fixture-token',
     DEB_SCHEDULE_SOURCES:JSON.stringify({sources:[{url:failed, org:'DEB', league:'DNL',division:'Division 2'},
+      {url:other, org:'DEB', league:'DNL',division:'Division 3'},
       {url:raw.sourceUrl, org:'DEB', league:'DNL',division:'Division 1'}]}), BROWSER:{async fetch(endpoint) {
       assert.equal(endpoint, 'https://fake.host/v1/limits');
       return Response.json({usedBrowserTimeSeconds:0, activeSessions:[], maxConcurrentSessions:2, allowedBrowserAcquisitions:1});
@@ -71,12 +73,14 @@ test('the shared alarm advances beyond a failed competition without a second cli
     requests.push(url.searchParams.get('url'));
     return Response.json(url.searchParams.get('url') === failed ? {success:true, games:[{id:'bad'}]} : raw);
   };
-  const fetch = path => worker.fetch(new Request('https://preview.example.invalid/api/refpro/' + path,
-    {headers:{Authorization:'Bearer ' + 'token.'.repeat(12)}}), env, {});
+  const fetch = (path, body, method) => worker.fetch(new Request('https://preview.example.invalid/api/refpro/' + path,
+    {headers:{Authorization:'Bearer ' + 'token.'.repeat(12), 'Content-Type':'application/json'},
+      ...(body && {method:method || 'POST',body:JSON.stringify(body)})}), env, {});
   try {
     assert.equal((await fetch('deb/feed')).status, 503);
     assert.deepEqual(requests,[failed]);
-    assert.ok(env.BUDGET.alarmAt(bucket) > now);
+    assert.equal(env.BUDGET.alarmAt(bucket),now+300_000);
+    assert.equal((await fetch('deb/priorities', {urls:[raw.sourceUrl,'https://example.invalid/']})).status,200);
     now = env.BUDGET.alarmAt(bucket);
     await env.BUDGET.fire(bucket);
     assert.deepEqual(requests,[failed,raw.sourceUrl]);
@@ -88,8 +92,14 @@ test('the shared alarm advances beyond a failed competition without a second cli
     assert.equal(health.progress.scheduleAt,now);
     assert.equal(health.progress.nextAt,env.BUDGET.alarmAt(bucket));
     assert.equal(health.queueQuota.used, 2);
+    assert.equal(health.queueQuota.limit,40);
+    assert.deepEqual(health.settings,{dailyLimit:50,queueLimit:40,intervalMinutes:5});
     assert.equal((await (await fetch('deb/feed')).json()).games.length,68);
     assert.equal(requests.length,2);
+    assert.equal((await fetch('deb/settings',{dailyLimit:51,queueLimit:40,intervalMinutes:5},'PUT')).status,422);
+    assert.equal((await fetch('deb/settings',{dailyLimit:15,queueLimit:12,intervalMinutes:10},'PUT')).status,200);
+    assert.equal((await (await fetch('health')).json()).schedule.settings.intervalMinutes,10);
+    assert.equal(env.BUDGET.alarmAt(bucket),now+600_000);
   } finally { global.fetch = originalFetch; Date.now = originalNow; }
 });
 
@@ -106,6 +116,41 @@ test('Pages forwards the root API request and reports unavailable bindings expli
   const bound = await onRequest({request, env:{REFPRO_API:{fetch:forwarded => worker.fetch(forwarded,{}, {})}}});
   assert.equal(bound.status,401);
   assert.equal((await bound.json()).message,'Bitte melde dich erneut an.');
+});
+
+test('the queued schedule pauses on the projected nine-minute ceiling and resumes at midnight with no client request', async () => {
+  const {default:worker, Budget} = await import('../worker/index.mjs');
+  const {nextUtcDay} = await import('../worker/browser-quota.mjs');
+  const raw = require('./fixtures/deb-live-22653-schedule.json');
+  const clock = Date.now, original = global.fetch;
+  let now = Date.UTC(2026,11,10,20), used = 530, requests = 0;
+  const env = {SUPABASE_URL:'https://supabase.example.invalid', SUPABASE_PUBLISHABLE_KEY:'fixture', DEB_ACCESS_ENABLED:'true',
+    DEB_UPSTREAM:'https://referee-pro-deb.reindlflorian2.workers.dev', DEB_UPSTREAM_TOKEN:'fixture-token',
+    DEB_SCHEDULE_SOURCES:JSON.stringify({sources:[{url:raw.sourceUrl,org:'DEB',league:'DNL',division:'Division 1'}]}),
+    BROWSER:{async limits() { return {usedBrowserTimeSeconds:used,activeSessions:[],maxConcurrentSessions:2,allowedBrowserAcquisitions:1}; }}};
+  env.BUDGET = budgetFixture(Budget,env);
+  Date.now = () => now;
+  global.fetch = async input => {
+    if (new URL(input).hostname === 'supabase.example.invalid') return Response.json({status:'active',role:'admin',id:'00000000-0000-4000-8000-000000000001'});
+    requests++;
+    return Response.json(raw);
+  };
+  const get = path => worker.fetch(new Request('https://preview.example.invalid/api/refpro/' + path,
+    {headers:{Authorization:'Bearer ' + 'token.'.repeat(12)}}),env,{});
+  const bucket = 'official-schedule-browser-v1';
+  try {
+    assert.equal((await get('deb/feed')).status,503);
+    assert.equal(requests,0);
+    const status = await (await get('health')).json();
+    assert.equal(status.schedule.progress.problemCode,'BROWSER_RESERVE');
+    assert.equal(status.browserRun.projectedSeconds,605);
+    assert.equal(env.BUDGET.alarmAt(bucket),nextUtcDay(now));
+    now = env.BUDGET.alarmAt(bucket);
+    used = 0;
+    await env.BUDGET.fire(bucket);
+    assert.equal(requests,1);
+    assert.equal((await (await get('deb/cached')).json()).games.length,68);
+  } finally { Date.now = clock; global.fetch = original; }
 });
 
 test('worker checks account roles, retires routing endpoints and reports upstream failures', async () => {
@@ -284,7 +329,7 @@ test('shares private EasyRef cache hits, preserves the last good calendar and re
 test('browser budget blocks upstream sessions at the free limit, preserves feed access and resets per UTC day', async () => {
   const {default: worker, Budget} = await import('../worker/index.mjs');
   const {nextUtcDay} = await import('../worker/browser-quota.mjs');
-  const original = global.fetch;
+  const original = global.fetch, clock = Date.now;
   const uid = '00000000-0000-4000-8000-000000000001';
   const env = {
     SUPABASE_URL: 'https://supabase.example.invalid',
@@ -294,14 +339,15 @@ test('browser budget blocks upstream sessions at the free limit, preserves feed 
     DEB_UPSTREAM_TOKEN: 'test-secret',
     DEB_FEED_URL: 'https://feed.example.invalid/games.json'
   };
-  let used = 612, current = 'today', upstreams = 0, feedReads = 0, opaque = false;
+  let used = 612, now = Date.UTC(2026,11,10,8), upstreams = 0, feedReads = 0, opaque = false, sessions = [];
+  Date.now = () => now;
   env.BROWSER = {
     async limits() {
-      return {usedBrowserTimeSeconds: used, activeSessions: [], maxConcurrentSessions: 3,
+      return {usedBrowserTimeSeconds: used, activeSessions: sessions, maxConcurrentSessions: 3,
         allowedBrowserAcquisitions: 1, timeUntilNextAllowedBrowserAcquisition: 0};
     }
   };
-  env.BUDGET = budgetFixture(Budget, env, () => current);
+  env.BUDGET = budgetFixture(Budget, env);
   global.fetch = async raw => {
     const url = new URL(raw);
     if (url.hostname === 'supabase.example.invalid') return Response.json({id: uid, status: 'active', role: 'admin'});
@@ -324,24 +370,27 @@ test('browser budget blocks upstream sessions at the free limit, preserves feed 
     assert.equal((await fetchEndpoint('deb/competitions')).status, 429);
     assert.equal((await fetchEndpoint('deb/feed')).status, 200);
     assert.equal(feedReads, 1);
-    current = 'tomorrow';
-    used = 548;
+    now = nextUtcDay(now) + 60_000;
+    used = 466;
     const reserve = await fetchEndpoint('deb/competitions');
     assert.equal((await reserve.json()).code, 'BROWSER_RESERVE');
     assert.equal(upstreams, 0);
-    current = 'day-after';
+    now = nextUtcDay(now) + 60_000;
     used = undefined;
     const unverified = await fetchEndpoint('deb/competitions');
     assert.equal(unverified.status, 503);
     assert.equal((await unverified.json()).code, 'BROWSER_UNAVAILABLE');
     assert.equal(upstreams, 0);
-    current = 'new-day';
-    used = 500;
+    now = nextUtcDay(now) + 60_000;
+    used = 460;
+    sessions = [{id:'other-worker-session'}];
+    assert.equal((await (await fetchEndpoint('deb/competitions')).json()).code,'BROWSER_INFLIGHT');
+    sessions = [];
     assert.equal((await fetchEndpoint('deb/competitions')).status, 200);
     const rate = await fetchEndpoint('deb/competitions');
     assert.equal((await rate.json()).code, 'BROWSER_RATE');
     assert.equal(upstreams, 1);
-    current = 'next-day';
+    now = nextUtcDay(now) + 60_000;
     opaque = true;
     const wrapped = await fetchEndpoint('deb/competitions');
     assert.equal(wrapped.status, 429);
@@ -350,9 +399,10 @@ test('browser budget blocks upstream sessions at the free limit, preserves feed 
     assert.equal(upstreams, 2);
     const {browserRun} = await (await fetchEndpoint('health')).json();
     assert.equal(browserRun.state, 'exhausted');
-    assert.equal(browserRun.usedSeconds, 500);
+    assert.equal(browserRun.usedSeconds, 460);
     assert.equal(browserRun.limitSeconds, 600);
-  } finally { global.fetch = original; }
+    assert.equal(browserRun.stopSeconds,540);
+  } finally { global.fetch = original; Date.now = clock; }
 });
 
 test('shares the authorized schedule snapshot across accounts and returns 304 without new upstream reads', async () => {

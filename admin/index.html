@@ -71,6 +71,17 @@
         <h2>Systemstatus</h2>
         <button id="refresh-status" class="secondary">Aktualisieren</button>
         <div id="status-list"></div>
+        <form id="deb-settings" hidden>
+          <h3>DEB-Abrufkontingente</h3>
+          <div class="fields">
+            <label>DEB-Abrufe je UTC-Tag <input name="dailyLimit" type="number" min="0" max="50" required></label>
+            <label>Davon für die gemeinsame Warteschlange <input name="queueLimit" type="number" min="0" max="50" required></label>
+            <label>Warteschlangenintervall in Minuten <input name="intervalMinutes" type="number" min="5" max="60" required></label>
+          </div>
+          <p>Der Schutz bei neun Minuten Browserzeit gilt unabhängig von diesen Einstellungen.</p>
+          <button type="submit">Abrufkontingente speichern</button>
+          <p id="deb-settings-message" role="status"></p>
+        </form>
       </section>
     </div>
   </main>
@@ -88,6 +99,7 @@
   <script src="../assets/address17.js"></script>
   <script src="../assets/import-core17.js"></script>
   <script src="../assets/schedule-data17.js"></script>
+  <script src="../assets/schedule17.js"></script>
   <script src="../assets/schedule-import17.js"></script>
   <script src="../assets/admin17.js"></script>
 </body>

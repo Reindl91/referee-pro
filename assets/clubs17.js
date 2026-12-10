@@ -2,8 +2,10 @@ globalThis.RefProClubs = (() => {
   const clean = value => String(value ?? '').trim();
   const norm = value => clean(value).toLowerCase().replace(/ß/g, 'ss').normalize('NFD')
     .replace(/\p{M}/gu, '').replace(/[^a-z0-9]+/g, ' ').trim();
-  const withoutAge = value => norm(value).replace(/\b(?:u\s?(?:7|9|11|13|15|17|20|23)|nachwuchs|junioren)\b/g, ' ')
-    .replace(/\b(?:i|ii|iii|iv|1b|2b)\s*$/, '').replace(/ +/g, ' ').trim();
+  const ageOf = value => /\bu\s?(7|9|11|13|15|17|20|23)\b/i.exec(norm(value))?.[1] || '';
+  const withoutAge = value => norm(value).replace(/\b(?:u\s?(?:7|9|11|13|15|17|20|23)|nachwuchs|junioren|frauen|damen)\b/g, ' ')
+    .replace(/\b(?:i|ii|iii|iv|1b|2b)\s*$/, '').replace(/\s+e\s*v\s*$/, '').replace(/ +/g, ' ').trim();
+  const dialect = value => value.replace(/ae/g, 'a').replace(/oe/g, 'o').replace(/ue/g, 'u');
   const inferDivision = value => norm(value).replace(/\bu (\d+)\b/g, 'u$1');
   const groupScore = (league, declared) => {
     const left = inferDivision(league), right = inferDivision(declared);
@@ -23,7 +25,9 @@ globalThis.RefProClubs = (() => {
       if (!current) combined.set(local.id, local);
       else combined.set(local.id, {...current, ...local,
         aliases: [...new Set([...current.aliases, ...local.aliases])],
-        leagues: [...new Set([...current.leagues, ...local.leagues])]});
+        leagues: [...new Set([...current.leagues, ...local.leagues])],
+        officialTeams:[...new Map([...(current.officialTeams ?? []), ...(local.officialTeams ?? [])]
+          .map(team => [[team.source,team.name,team.alias,team.season].join('\0'),team])).values()]});
     }
     const venues = (content.venues ?? []).map(row => {
       const baseline = bundle.arenas.find(entry => entry.id === row.id || !row.id && norm(row.address) && norm(entry.address) === norm(row.address));
@@ -39,25 +43,30 @@ globalThis.RefProClubs = (() => {
   function index(content) {
     const rows = list(content);
     if (byContent.has(rows)) return byContent.get(rows);
-    const aliases = new Map(), ids = new Map();
+    const aliases = new Map(), folded = new Map(), ids = new Map();
     for (const club of rows) {
       ids.set(club.id, club);
-      const excluded = new Set((club.excludedAliases ?? []).map(norm));
+      const excluded = new Set((club.excludedAliases ?? []).flatMap(value => [norm(value), dialect(withoutAge(value))]));
       for (const name of [club.name, ...club.aliases, ...(club.officialTeams ?? []).flatMap(team => [team.name, team.alias])]) {
         const key = norm(name);
-        if (!key || excluded.has(key)) continue;
+        if (!key || excluded.has(key) || excluded.has(dialect(withoutAge(name)))) continue;
         if (!aliases.has(key)) aliases.set(key, new Set());
         aliases.get(key).add(club);
+        const variant = dialect(withoutAge(name));
+        if (variant) {
+          if (!folded.has(variant)) folded.set(variant, new Set());
+          folded.get(variant).add(club);
+        }
       }
     }
-    const result = {aliases, ids};
+    const result = {aliases, folded, ids};
     byContent.set(rows, result);
     return result;
   }
 
   function resolve(name, league, content) {
-    const aliases = index(content).aliases;
-    const matches = [...(aliases.get(norm(name)) ?? aliases.get(withoutAge(name)) ?? [])];
+    const {aliases, folded} = index(content);
+    const matches = [...(aliases.get(norm(name)) ?? aliases.get(withoutAge(name)) ?? folded.get(dialect(withoutAge(name))) ?? [])];
     if (matches.length <= 1) return matches[0] ?? null;
     if (!clean(league)) return null;
     const score = club => Math.max(0, ...club.leagues.map(value => groupScore(league, value)),
@@ -66,6 +75,15 @@ globalThis.RefProClubs = (() => {
     const best = Math.max(...matches.map(score));
     const byLeague = matches.filter(club => best && score(club) === best);
     return byLeague.length === 1 ? byLeague[0] : null;
+  }
+
+  function squadSources(name, season, content) {
+    const club = resolve(name, '', content);
+    const age = ageOf(name);
+    const women = /\b(frauen|damen)\b/.test(norm(name));
+    return [...new Set((club?.officialTeams ?? []).filter(team => (!season || !team.season || team.season === season) &&
+      (!age || age === (ageOf(team.league) || (norm(team.league).includes('dnl') ? '20' : ''))) &&
+      (!women || /\b(frauen|damen|dfel)\b/.test(norm(team.league)))).map(team => team.source))];
   }
 
   function associate(game, content) {
@@ -238,5 +256,5 @@ globalThis.RefProClubs = (() => {
           row.count + '</strong></li>').join('') + '</ul>' : '<p class="muted">In dieser Auswahl sind keine Mannschaften erfasst.</p>') + '</section>';
   }
 
-  return {list, norm, resolve, associate, importVenue, maxLogoBytes, safeLogo, validLogoApproval, validate, permittedLogo, title, scoreboard, statistics, withDefaults};
+  return {list, norm, resolve, ageOf, squadSources, associate, importVenue, maxLogoBytes, safeLogo, validLogoApproval, validate, permittedLogo, title, scoreboard, statistics, withDefaults};
 })();

@@ -1,11 +1,11 @@
 import '../assets/schedule-data17.js';
 import {provisionLogos, cachedClubLogo} from './club-logos.mjs';
-import {browserDecision, browserLease, nextUtcDay, quotaError, readBrowserQuota} from './browser-quota.mjs';
+import {browserDecision, browserLease, finishBrowserLease, nextUtcDay, projectedBrowserSeconds, quotaError, readBrowserQuota} from './browser-quota.mjs';
 import {legacyFixtures, legacyPlan, mergeLegacyGames} from './legacy-schedule.mjs';
 import defaultDebSources from './deb-sources17.json' with {type:'json'};
 
 const limits = {
-  deb: {config: 'DEB_DAILY_LIMIT', max: 30, perUser: 12},
+  deb: {config: 'DEB_DAILY_LIMIT', max: 50, perUser: 12},
   logos: {config: 'DEB_LOGO_DAILY_LIMIT', max: 96, perUser: 96},
   calendar: {config: 'CALENDAR_DAILY_LIMIT', max: 900, perUser: 12}
 };
@@ -129,21 +129,34 @@ function dailyLimit(env, name) {
   const value = Number(env[policy.config] ?? policy.max);
   return Number.isInteger(value) ? Math.min(Math.max(value, 0), policy.max) : policy.max;
 }
+function validDebSettings({dailyLimit, queueLimit, intervalMinutes}) {
+  return [dailyLimit, queueLimit, intervalMinutes].every(Number.isInteger) && dailyLimit >= 0 && dailyLimit <= limits.deb.max &&
+    queueLimit >= 0 && queueLimit <= dailyLimit && intervalMinutes >= 5 && intervalMinutes <= 60;
+}
+function defaultDebSettings(env) {
+  const limit = dailyLimit(env, 'deb');
+  const queue = Number(env.DEB_QUEUE_DAILY_LIMIT ?? 40), minutes = Number(env.DEB_QUEUE_INTERVAL_MINUTES ?? 5);
+  return {dailyLimit:limit, queueLimit:Math.min(limit, Number.isInteger(queue) && queue >= 0 ? queue : 40),
+    intervalMinutes:Number.isInteger(minutes) && minutes >= 5 && minutes <= 60 ? minutes : 5};
+}
 async function budget(env, mode, body = {}) {
   requireValue(env.BUDGET, 503, 'Die Begrenzung für externe Abrufe fehlt.');
-  const day = new Date().toISOString().slice(0, 10);
-  const bucket = mode.startsWith('logo-') ? 'club-logo-network' : mode.startsWith('calendar-provider-') ? 'easyref-provider' : day;
+  const day = new Date(Date.now()).toISOString().slice(0, 10);
+  const bucket = mode.startsWith('logo-') ? 'club-logo-network' : mode.startsWith('calendar-provider-') ? 'easyref-provider' :
+    mode.startsWith('browser-') ? 'browser-quota-v1' : mode.startsWith('deb-settings') ? 'deb-settings-v1' : day;
   const object = env.BUDGET.get(env.BUDGET.idFromName(bucket));
   const result = await object.fetch('https://budget.invalid/' + mode, {method: 'POST', body: JSON.stringify(body)});
   requireValue(result.ok, 503, 'Das Abfragelimit kann derzeit nicht geprüft werden.');
   return result.json();
 }
-async function reserve(env, name, user) {
+async function reserve(env, name, user, settings) {
   if (name === 'calendar') {
     const {until} = await budget(env, 'calendar-provider-status');
     if (until > Date.now()) throw new ServiceError(429, 'EasyRef begrenzt derzeit neue Kalenderabrufe.', retrySeconds(until), 'EASYREF_PROVIDER_PAUSE');
   }
-  const allowed = await budget(env, 'reserve', {name, uid: user.id, limit: dailyLimit(env, name)});
+  const policy = name === 'deb' ? settings ?? await budget(env, 'deb-settings') : null;
+  const allowed = await budget(env, 'reserve', {name, uid: user.id, limit:policy?.dailyLimit ?? dailyLimit(env, name),
+    ...(policy && user.id === sharedScheduleAccount ? {accountLimit:policy.queueLimit} : {})});
   if (!allowed.ok && name === 'calendar') {
     const personal = allowed.scope === 'account';
     const message = personal ? 'Dein EasyRef-Abruflimit bei RefPro ist für heute erreicht.' : 'Das gemeinsame EasyRef-Abruflimit bei RefPro ist für heute erreicht.';
@@ -232,14 +245,14 @@ function verifiedRows(rows) {
     return {id, source, date, time, home, away, hs, as, finish, periods, cells, status, league, tariff};
   });
 }
-async function legacyDeb(mode, target, env, user) {
+async function legacyDeb(mode, target, env, user, settings) {
   const base = asHttps(env.DEB_UPSTREAM, legacyHost);
   requireValue(base && env.DEB_UPSTREAM_TOKEN, 503, 'Der Zugang zum bestehenden DEB-Worker ist noch nicht eingerichtet.');
   const decision = await budget(env, 'browser-start');
   if (!decision.ok) throw browserPause(decision);
   let release = true;
   try {
-    await reserve(env, 'deb', user);
+    await reserve(env, 'deb', user, settings);
     const upstream = new URL('/' + mode, base);
     if (target) upstream.searchParams.set('url', target);
     const data = await upstreamJson(upstream, {
@@ -307,10 +320,10 @@ async function debFetch(url, mode, target, env, user, context) {
 const scheduleCacheName = 'official-schedule-v1';
 const browserScheduleCacheName = 'official-schedule-browser-v1';
 const adapterVersion = 2;
-const scheduleActivity = 36 * 3600_000;
+const scheduleActivity = 7 * 86400_000;
 const sharedScheduleAccount = 'shared-browser-schedules';
 const scheduleLifetime = 6 * 60 * 60_000;
-const legacySpacing = 15 * 60_000;
+const feedErrorSpacing = 15 * 60_000;
 const legacyDay = 24 * 60 * 60_000;
 const scheduleRetention = 7 * 86400_000;
 const configuredPlan = env => legacyPlan(env.DEB_SCHEDULE_SOURCES === 'default' ? JSON.stringify(defaultDebSources) : env.DEB_SCHEDULE_SOURCES, debTarget);
@@ -329,7 +342,7 @@ function scheduleConfiguration(env) {
   };
 }
 
-async function sharedSchedule(request, env) {
+async function sharedSchedule(request, env, action = '/official-schedule', body) {
   const config = scheduleConfiguration(env);
   if (!config.accessEnabled) throw new ServiceError(503, 'Der automatische DEB-/BEV-Spielplanabruf ist deaktiviert. Zentral importierte Spielpläne sind weiterhin verfügbar.', 21_600, 'DEB_ACCESS_DISABLED');
   if (!config.feedConfigured && !(config.browserWorkerConfigured && config.browserScheduleSources)) {
@@ -339,8 +352,9 @@ async function sharedSchedule(request, env) {
   const legacy = !config.feedConfigured;
   const cacheName = legacy ? browserScheduleCacheName : scheduleCacheName;
   const object = env.BUDGET.get(env.BUDGET.idFromName(cacheName));
-  return object.fetch(new Request('https://budget.invalid/official-schedule', {
-    headers: request.headers.has('If-None-Match') ? {'If-None-Match':request.headers.get('If-None-Match')} : {}
+  return object.fetch(new Request('https://budget.invalid' + action, {
+    headers: request.headers.has('If-None-Match') ? {'If-None-Match':request.headers.get('If-None-Match')} : {},
+    ...(body ? {method:'POST', body:JSON.stringify(body)} : {})
   }));
 }
 
@@ -360,7 +374,7 @@ async function storeSchedule(storage, previous, feed, info) {
   return {...state, payload};
 }
 
-async function refreshBrowserSchedule(storage, env, previous, now) {
+async function refreshBrowserSchedule(storage, env, previous, now, settings, priorities) {
   const plan = configuredPlan(env);
   const configured = JSON.stringify(plan);
   const snapshot = previous.configured === configured ? previous : {};
@@ -368,7 +382,9 @@ async function refreshBrowserSchedule(storage, env, previous, now) {
   const results = {...snapshot.results};
   const failed = {...snapshot.failed};
   const issues = {...snapshot.issues};
-  const refreshPeriod = Math.ceil(plan.sources.length / 10) * legacyDay;
+  const spacing = settings.intervalMinutes * 60_000;
+  // Keep the existing revalidation cadence as the test allowance increases.
+  const refreshPeriod = Math.ceil(plan.sources.length / Math.max(1, Math.min(10, settings.queueLimit))) * legacyDay;
   const today = new Date(now).toISOString().slice(0,10);
   const oldest = new Date(now - 120 * legacyDay).toISOString().slice(0,10);
   const latest = new Date(now + 90 * legacyDay).toISOString().slice(0,10);
@@ -389,13 +405,17 @@ async function refreshBrowserSchedule(storage, env, previous, now) {
   const pending = jobs(checked, stored);
   const warm = Object.keys(checked).length >= Math.min(2, plan.sources.length);
   const nextMode = snapshot.lastMode === 'schedule' ? 'results' : 'schedule';
-  const nextJob = warm && pending.find(job => job.mode === nextMode && job.due <= now) || pending[0];
+  const ready = pending.filter(job => job.due <= now);
+  const nextJob = ready.find(job => job.mode === 'schedule' && priorities[job.key] > now) ||
+    warm && ready.find(job => job.mode === nextMode) || ready[0];
+  if (!nextJob) return persistScheduleError(storage, {...snapshot, configured, expires:pending[0].due});
   const {source, mode, key} = nextJob;
   const current = stored.filter(game => game.scheduleSource === source.url);
   const parsing = {};
   let incoming, upstream = snapshot.upstream;
   try {
-    const raw = await legacyDeb(mode, source.url, env, {id:sharedScheduleAccount});
+    if (!settings.queueLimit) throw new ServiceError(429, 'Die gemeinsame DEB-Warteschlange ist pausiert.', retrySeconds(nextUtcDay(now)), 'DEB_QUEUE_LIMIT');
+    const raw = await legacyDeb(mode, source.url, env, {id:sharedScheduleAccount}, settings);
     upstream = {reachability:'reachable', authentication:'confirmed', checkedAt:Date.now(), version:/^[\w.-]{1,60}$/.test(raw.version ?? '') ? raw.version : ''};
     incoming = legacyFixtures(raw, source, current, mode === 'results', parsing);
     if (!incoming) throw new ServiceError(502, 'Die Antwort enthielt keine lesbaren Spiele für diesen Wettbewerb.', 3600, 'DEB_FORMAT');
@@ -405,11 +425,11 @@ async function refreshBrowserSchedule(storage, env, previous, now) {
         authentication:error.code === 'UPSTREAM_AUTH' ? 'rejected' : upstream?.authentication};
     }
     if (error.code?.startsWith('BROWSER_') || error.status === 429 || error.code === 'UPSTREAM_AUTH') {
-      return scheduleProblem(storage, {...snapshot, configured, upstream}, error, now, legacySpacing);
+      return scheduleProblem(storage, {...snapshot, configured, upstream}, error, now, spacing);
     }
     failed[key] = now + Math.max(3600, error.retry || 0) * 1000;
     issues[key] = {at:now, code:error.code || 'DEB_READ', message:error instanceof ServiceError ? error.message : 'Abruf konnte nicht abgeschlossen werden.'};
-    return persistScheduleError(storage, {...snapshot, configured, failed, issues, upstream, expires:now + legacySpacing});
+    return persistScheduleError(storage, {...snapshot, configured, failed, issues, upstream, lastAttempt:now, expires:now + spacing});
   }
   delete failed[key];
   delete issues[key];
@@ -424,10 +444,22 @@ async function refreshBrowserSchedule(storage, env, previous, now) {
   const matches = [...other, ...mergeLegacyGames(keep, incoming)].filter(game => game.date >= oldest && game.date <= latest);
   const coverage = plan.sources.every(entry => !issues[entry.url] && (sources[entry.url] ?? 0) > now - refreshPeriod) ? plan.coverage : null;
   const feed = legacyWindow(matches, coverage, today);
+  const windows = new Map();
+  for (const row of feed.games) {
+    const window = windows.get(row.scheduleSource);
+    if (!window) windows.set(row.scheduleSource, {from:row.date,to:row.date});
+    else {
+      if (row.date < window.from) window.from = row.date;
+      if (row.date > window.to) window.to = row.date;
+    }
+  }
+  feed.sourceStates = plan.sources.map(({url, age}) => ({url, age, checked:sources[url] ?? 0,
+    incomplete:Boolean(issues[url]) || matches.length > feed.games.length, ...windows.get(url)}));
   return storeSchedule(storage, previous, feed, {configured, sources, results, failed, issues, upstream, checked:now, lastMode:mode,
+    lastAttempt:now,
     adapterVersion, activeUntil:snapshot.activeUntil ?? 0,
     loadedGames:new Set(feed.games.map(game => game.key)).size, windowTrimmed:matches.length-feed.games.length,
-    expires:Math.max(now + legacySpacing, jobs(sources,matches)[0].due), availableUntil:now + scheduleRetention});
+    expires:Math.max(now + spacing, jobs(sources,matches)[0].due), availableUntil:now + scheduleRetention});
 }
 
 function legacyWindow(matches, coverage, today) {
@@ -456,11 +488,11 @@ async function scheduleProblem(storage, previous, error, now, minimum) {
     problem:error instanceof ServiceError ? error.message : 'Der Spielplan ist derzeit nicht erreichbar.', problemCode:error.code || 'DEB_READ'});
 }
 
-async function refreshSchedule(storage, env, previous) {
+async function refreshSchedule(storage, env, previous, settings, priorities) {
   const now = Date.now(), url = asHttps(env.DEB_FEED_URL);
   if (env.DEB_ACCESS_ENABLED !== 'true') return previous;
   try {
-    if (!url) return await refreshBrowserSchedule(storage, env, previous, now);
+    if (!url) return await refreshBrowserSchedule(storage, env, previous, now, settings, priorities);
     await reserve(env, 'deb', {id:scheduleCacheName});
     const data = await upstreamJson(url, {headers:env.DEB_FEED_TOKEN ? {Authorization:'Bearer ' + env.DEB_FEED_TOKEN} : {}},
       'Der freigegebene Spielplanfeed');
@@ -469,7 +501,7 @@ async function refreshSchedule(storage, env, previous) {
     return await storeSchedule(storage, previous, feed, {checked:now, loadedGames:feed.games.length,
       expires:now + scheduleLifetime, availableUntil:now + scheduleRetention});
   } catch (error) {
-    return scheduleProblem(storage, previous, error, now, legacySpacing);
+    return scheduleProblem(storage, previous, error, now, url ? feedErrorSpacing : (settings?.intervalMinutes ?? 5) * 60_000);
   }
 }
 
@@ -494,7 +526,7 @@ export class Budget {
     const plan = feed ? null : configuredPlan(this.env);
     const competitions = plan?.sources.map(source => {
       const {url, org, league, division, phase} = source;
-      return {org, league, division, phase, scheduleAt:info.sources?.[url] ?? null, resultsAt:info.results?.[url] ?? null,
+      return {url, age:source.age, org, league, division, phase, scheduleAt:info.sources?.[url] ?? null, resultsAt:info.results?.[url] ?? null,
         ...(info.issues?.[url] ? {scheduleIssue:info.issues[url]} : {}),
         ...(info.issues?.['results:' + url] ? {resultIssue:info.issues['results:' + url]} : {})};
     }) ?? [];
@@ -579,7 +611,7 @@ export class Budget {
         }
         return decision;
       }
-      const lease = browserLease(time);
+      const lease = browserLease(reading, current, time);
       await tx.put('browser', {...current, ...lease, pauseUntil: 0, pauseReason: ''});
       return {ok: true, leaseId: lease.leaseId};
     });
@@ -601,8 +633,17 @@ export class Budget {
           payload = info.keys.map(key => chunks.get(key)).join('');
         }
         const now = Date.now();
+        const [settings, priorities] = configured ? await Promise.all([
+          budget(this.env, 'deb-settings'), this.storage.get('schedule:priorities')
+        ]) : [null, null];
         const previous = {...info, payload};
-        let state = info.expires > now ? previous : await refreshSchedule(this.storage, this.env, previous);
+        const quotaChanged = settings && (saved.queueLimit !== settings.queueLimit || saved.dailyLimit !== settings.dailyLimit);
+        const refproPaused = /^DEB_.*_LIMIT$/.test(info.problemCode ?? '');
+        const hasPause = /^(BROWSER_(EXHAUSTED|RESERVE)|DEB_.*_LIMIT|UPSTREAM_RATE|UPSTREAM_AUTH)$/.test(info.problemCode ?? '');
+        const intervalDue = settings ? (info.lastAttempt ?? 0) + settings.intervalMinutes * 60_000 : 0;
+        const adjust = settings && (refproPaused && quotaChanged || !hasPause && info.lastAttempt && saved.intervalMinutes !== settings.intervalMinutes);
+        const expires = adjust ? intervalDue : info.expires;
+        let state = expires > now ? {...previous, expires} : await refreshSchedule(this.storage, this.env, previous, settings, priorities ?? {});
         if (configured && this.env.DEB_ACCESS_ENABLED === 'true' && this.env.DEB_UPSTREAM_TOKEN) {
           let activeUntil = saved.activeUntil ?? 0;
           if (activeRequest && activeUntil < now + scheduleActivity / 2) activeUntil = now + scheduleActivity;
@@ -610,9 +651,9 @@ export class Budget {
             const alarm = await this.storage.getAlarm();
             if (alarm !== state.expires) await this.storage.setAlarm(Math.max(Date.now() + 1000, state.expires));
           }
-          if (upgrade || activeUntil !== saved.activeUntil) {
+          if (upgrade || activeUntil !== saved.activeUntil || saved.intervalMinutes !== settings.intervalMinutes || quotaChanged) {
             const {payload:body, ...metadata} = state;
-            await this.storage.put('schedule:info', {...metadata, adapterVersion, activeUntil});
+            await this.storage.put('schedule:info', {...metadata, adapterVersion, activeUntil, ...settings});
           }
           state = {...state, adapterVersion, activeUntil};
         }
@@ -626,7 +667,36 @@ export class Budget {
     const action = new URL(request.url).pathname;
     if (action === '/official-schedule' && request.method === 'GET') return this.schedule(request);
     if (action === '/official-schedule-status' && request.method === 'GET') return this.scheduleStatus();
+    if (action === '/official-schedule-cached' && request.method === 'GET') {
+      const info = await this.storage.get('schedule:info') ?? {};
+      const chunks = info.keys?.length && info.availableUntil > Date.now() ? await this.storage.get(info.keys) : null;
+      return chunks ? new Response(info.keys.map(key => chunks.get(key)).join(''), {
+        headers:{'Content-Type':'application/json','Cache-Control':'no-store'}
+      }) : response({games:[]});
+    }
     const body = await request.json();
+    if (action === '/deb-settings') return response(await this.storage.get('deb:settings') ?? defaultDebSettings(this.env));
+    if (action === '/deb-settings-update') {
+      await this.storage.put('deb:settings', body);
+      return response(body);
+    }
+    if (action === '/official-schedule-replan') {
+      const state = await this.storage.get('schedule:info');
+      if (state?.activeUntil > Date.now() && !/^(BROWSER_(EXHAUSTED|RESERVE)|UPSTREAM_RATE|UPSTREAM_AUTH)$/.test(state.problemCode ?? '')) {
+        await this.storage.setAlarm(Math.max(Date.now() + 1000, (state.lastAttempt ?? 0) + body.intervalMinutes * 60_000));
+      }
+      return response({ok:true});
+    }
+    if (action === '/official-schedule-priorities') {
+      const now = Date.now();
+      await this.storage.transaction(async tx => {
+        const previous = await tx.get('schedule:priorities') ?? {};
+        const priorities = Object.fromEntries(Object.entries(previous).filter(([, until]) => until > now));
+        for (const url of body.urls) if (!priorities[url] || priorities[url] < now + 6 * 3600_000) priorities[url] = now + 12 * 3600_000;
+        await tx.put('schedule:priorities', priorities);
+      });
+      return response({ok:true});
+    }
     if (action === '/easyref-calendar') return this.privateCalendar(body);
     if (action === '/calendar-provider-status') return response({until:await this.storage.get('calendar:provider') ?? 0});
     if (action === '/calendar-provider-pause') {
@@ -674,22 +744,19 @@ export class Budget {
       return response({used:state.get('logo:day') === today ? state.get('total:logos') ?? 0 : 0});
     }
     if (action === '/status') {
-      const counts = await this.storage.get([...Object.keys(limits).map(name => 'total:' + name), 'browser', 'deb:' + sharedScheduleAccount]);
+      const counts = await this.storage.get([...Object.keys(limits).map(name => 'total:' + name), 'deb:' + sharedScheduleAccount]);
+      return response({...Object.fromEntries(Object.keys(limits).map(name => [name, counts.get('total:' + name) ?? 0])),
+        sharedDeb:counts.get('deb:' + sharedScheduleAccount) ?? 0});
+    }
+    if (action === '/browser-status') {
+      const state = await this.storage.get('browser') ?? {};
       const usage = await readBrowserQuota(this.env.BROWSER);
-      const decision = browserDecision(usage, counts.get('browser'));
-      return response({
-        ...Object.fromEntries(Object.keys(limits).map(name => [name, counts.get('total:' + name) ?? 0])),
-        sharedDeb:counts.get('deb:' + sharedScheduleAccount) ?? 0,
-        browserRun: {
-          ...usage, state: decision.ok ? 'available' : decision.reason,
-          retryAt: decision.ok ? null : decision.retryAt
-        }
-      });
+      const decision = browserDecision(usage, state);
+      return response({...usage, projectedSeconds:projectedBrowserSeconds(usage, state), state:decision.ok ? 'available' : decision.reason,
+        retryAt:decision.ok ? null : decision.retryAt});
     }
     if (action === '/browser-start') {
-      const decision = await this.startBrowser();
-      if (!(await this.storage.getAlarm())) await this.storage.setAlarm(nextUtcDay() + 60_000);
-      return response(decision);
+      return response(await this.startBrowser());
     }
     if (action === '/browser-stop' || action === '/browser-finish') {
       await this.storage.transaction(async tx => {
@@ -697,7 +764,7 @@ export class Budget {
         if (action === '/browser-stop') {
           await tx.put('browser', {...previous, pauseReason: 'exhausted', pauseUntil: nextUtcDay()});
         } else if (previous.leaseId === body.leaseId && body.leaseId) {
-          await tx.put('browser', {...previous, inFlightUntil: 0, leaseId: null});
+          await tx.put('browser', finishBrowserLease(previous));
         }
       });
       return response({ok: true});
@@ -705,17 +772,17 @@ export class Budget {
     const {name, uid, limit} = body;
     if (action !== '/reserve' || !(name in limits) || !uid || !Number.isInteger(limit)) return response({}, 400);
     const total = 'total:' + name, personal = name + ':' + uid;
+    const accountLimit = name === 'deb' && uid === sharedScheduleAccount ? body.accountLimit : limits[name].perUser;
     const ok = await this.storage.transaction(async tx => {
       const values = await tx.get([total, personal]);
       const all = values.get(total) ?? 0, count = values.get(personal) ?? 0;
-      if (all >= limit || count >= limits[name].perUser) return {ok:false, scope:all >= limit ? 'global' : 'account'};
+      if (all >= limit || count >= accountLimit) return {ok:false, scope:all >= limit ? 'global' : 'account'};
       await tx.put({[total]: all + 1, [personal]: count + 1});
       return {ok:true};
     });
-    const tomorrow = new Date();
-    tomorrow.setUTCHours(24, 0, 0, 0);
-    if (ok.ok && !(await this.storage.getAlarm())) await this.storage.setAlarm(+tomorrow + 60000);
-    return response({retryAfter:retrySeconds(+tomorrow), ...ok});
+    const tomorrow = nextUtcDay();
+    if (ok.ok && !(await this.storage.getAlarm())) await this.storage.setAlarm(tomorrow + 60000);
+    return response({retryAfter:retrySeconds(tomorrow), ...ok});
   }
   async alarm() {
     const info = await this.storage.get('schedule:info');
@@ -738,31 +805,34 @@ async function serviceHealth(env) {
     try { return await action(); }
     catch { issues.push(label); return null; }
   };
-  const [used, logos, calendarProvider, progress] = schedule.cacheBound ? await Promise.all([
-    read('Abrufkontingente und Browser-Run-Status nicht lesbar.', () => budget(env, 'status')),
+  const [used, logos, calendarProvider, progress, browserRun, storedSettings] = schedule.cacheBound ? await Promise.all([
+    read('Abrufkontingente nicht lesbar.', () => budget(env, 'status')),
     read('Logo-Kontingent nicht lesbar.', () => budget(env, 'logo-status')),
     read('EasyRef-Anbieterstatus nicht lesbar.', () => budget(env, 'calendar-provider-status')),
     read('Der gemeinsame Spielplancache antwortet nicht mit einem lesbaren Status.', async () => {
       const state = await env.BUDGET.get(env.BUDGET.idFromName(cacheName)).fetch('https://budget.invalid/official-schedule-status');
       if (!state.ok) throw Error('Cache status ' + state.status);
       return state.json();
-    })
-  ]) : [null, null, null, null];
+    }),
+    read('Browser-Run-Status nicht lesbar.', () => budget(env, 'browser-status')),
+    read('DEB-Abrufeinstellungen nicht lesbar.', () => budget(env, 'deb-settings'))
+  ]) : [];
   if (!schedule.cacheBound) issues.push('Die Bindung BUDGET für den gemeinsamen Spielplancache und die Kontingente fehlt.');
   const resetAt = nextUtcDay();
+  const settings = storedSettings ?? defaultDebSettings(env);
   const quotas = Object.fromEntries(Object.keys(limits).flatMap(name => {
     const count = name === 'logos' ? logos?.used : used?.[name];
-    const limit = dailyLimit(env, name);
+    const limit = name === 'deb' ? settings.dailyLimit : dailyLimit(env, name);
     if (!Number.isInteger(count)) return [];
     return [[name, {used:count, limit, remaining:Math.max(0, limit-count), resetAt,
       ...(name === 'calendar' ? {perAccountLimit:limits.calendar.perUser, providerRetryAt:calendarProvider?.until > Date.now() ? calendarProvider.until : null} : {})}]];
   }));
-  const queueLimit = Math.min(dailyLimit(env, 'deb'), limits.deb.perUser);
+  const queueLimit = settings.queueLimit;
   const queueQuota = used ? {used:used.sharedDeb, limit:queueLimit, resetAt,
     remaining:Math.max(0, Math.min(queueLimit-used.sharedDeb, quotas.deb?.remaining ?? 0))} : null;
   return response({healthSchema, workerVersion:env.REFPRO_VERSION?.id ?? null,
     deb:schedule.accessEnabled && (schedule.feedConfigured || schedule.browserWorkerConfigured), feed:schedule.accessEnabled && schedule.feedConfigured,
-    browserRun:used?.browserRun, schedule:{...schedule, progress, queueQuota}, quotas, issues, timezone:'UTC'});
+    browserRun, schedule:{...schedule, progress, queueQuota, settings:storedSettings}, quotas, issues, timezone:'UTC'});
 }
 
 export default {
@@ -777,6 +847,37 @@ export default {
       if (endpoint === 'health' && request.method === 'GET') {
         requireValue(user.role === 'admin', 403, 'Administratorzugriff erforderlich.');
         return await serviceHealth(env);
+      }
+      if (endpoint === 'deb/settings' && request.method === 'PUT') {
+        requireValue(user.role === 'admin', 403, 'Administratorzugriff erforderlich.');
+        const {dailyLimit,queueLimit,intervalMinutes} = (await jsonBody(request)) ?? {};
+        const settings = {dailyLimit,queueLimit,intervalMinutes};
+        requireValue(validDebSettings(settings), 422, 'Zulässig sind bis zu 50 DEB-Abrufe pro UTC-Tag, ein höchstens ebenso großes Warteschlangenlimit und ein Intervall von 5 bis 60 Minuten.');
+        await budget(env, 'deb-settings-update', settings);
+        if (env.DEB_ACCESS_ENABLED === 'true' && configuredPlan(env) && !asHttps(env.DEB_FEED_URL)) {
+          const queue = env.BUDGET.get(env.BUDGET.idFromName(browserScheduleCacheName));
+          await queue.fetch('https://budget.invalid/official-schedule-replan', {method:'POST', body:JSON.stringify(settings)});
+        }
+        return response(settings);
+      }
+      if (endpoint === 'deb/priorities' && request.method === 'POST') {
+        const {urls} = (await jsonBody(request)) ?? {};
+        requireValue(Array.isArray(urls) && urls.length <= 12, 400, 'Ungültige Wettbewerbsauswahl.');
+        const known = configuredPlan(env)?.sources.map(source => source.url) ?? [];
+        const allowed = [...new Set(urls.flatMap(value => {
+          const target = debTarget(value);
+          if (!target) return [];
+          if (known.includes(target)) return [target];
+          if (new URL(target).search) return [];
+          const samePath = known.filter(url => new URL(url).pathname === new URL(target).pathname);
+          return samePath.length === 1 ? samePath : [];
+        }))];
+        if (!allowed.length || asHttps(env.DEB_FEED_URL)) return response({ok:true});
+        return await sharedSchedule(request, env, '/official-schedule-priorities', {urls:allowed});
+      }
+      if (endpoint === 'deb/cached' && request.method === 'GET') {
+        requireValue(user.role === 'admin', 403, 'Administratorzugriff erforderlich.');
+        return await sharedSchedule(request, env, '/official-schedule-cached');
       }
       if (endpoint === 'deb/feed' && request.method === 'GET' && !url.search) return await sharedSchedule(request, env);
       if (service === 'deb' && endpoint === 'deb/' + mode && request.method === 'GET' && Object.hasOwn(ttlSeconds, mode) && mode !== 'feed') {

@@ -98,9 +98,9 @@ const RP17Features = (() => {
       await debTask;
       return debSync(manual, specificId, assignments);
     }
-    if (!manual && Date.now() < nextDeb) return debMessage;
+    if (!manual && (Date.now() < nextDeb || !RefProOfficial.due())) return debMessage;
     if (specificId && db.games.some(game => game.id === specificId && RefProSchedule.complete(game))) return 'Das Endergebnis ist bereits gespeichert.';
-    nextDeb = Date.now() + 15 * 60_000;
+    nextDeb = Date.now() + 60_000;
     debTask = (async () => {
       try {
         if (assignments && navigator.onLine) await sync15();

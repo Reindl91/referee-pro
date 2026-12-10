@@ -100,3 +100,44 @@ test('converts an administrator spreadsheet to official rows and enriches a save
   const historical = RefProSchedule.apply({...existing,fee:91}, match.row, content, {today:'2027-01-09',quote:proposal});
   assert.equal(historical.fee, 91);
 });
+
+test('matches all ten published DEB LIVE pairings with their exact official competitions', async () => {
+  const {legacyFixtures} = await import('../worker/legacy-schedule.mjs');
+  const {sources} = require('../worker/deb-sources17.json');
+  const {cases} = require('./fixtures/deb-live-easyref-2026-12-10.json');
+  const games = cases.flatMap(({official}) => {
+    const source = sources.find(entry => entry.url === official.schedule);
+    const divisionId = new URL(official.schedule).searchParams.get('divisionId');
+    return legacyFixtures({games:[{id:official.id, divisionId, status:'Spielplan',
+      cells:[official.date,official.time,official.date + official.time,official.home,'','',':','','',official.away,official.venue,'','']}]},source);
+  });
+  assert.equal(games.length,10);
+  const index = RefProSchedule.index([{games, officialRolling:true}]);
+  for (const {calendar, official} of cases) {
+    const source = sources.find(entry => entry.url === official.schedule);
+    const local = {...calendar, date:RefProScheduleData.day(calendar.date), time:official.time, calendarLocation:official.venue,
+      calendarUid:'fixture', league:'Unbekannt', fee:77, feeConfirmed:true, notes:'Privat', km:42, actualTravel17:12.60, receipts:['saved-document']};
+    if (local.home === 'SC Riessersee') local.home = 'SCR';
+    const match = RefProSchedule.match(local,index,content);
+    assert.equal(match.row?.id, official.id, `${local.date} ${local.home} – ${local.away}`);
+    assert.deepEqual([match.row.org,match.row.league,match.row.division,match.row.phase], [source.org,source.league,source.division,source.phase]);
+    assert.equal(new URL(match.row.report).searchParams.get('gameId'), official.id);
+    const updated = RefProSchedule.apply(local,match.row,content,{today:'2026-12-10',quote:() => ({fee:999})});
+    assert.deepEqual([updated.fee,updated.notes,updated.km,updated.actualTravel17,updated.receipts],[77,'Privat',42,12.60,['saved-document']]);
+    assert.ok(RefProSchedule.competitionSources(local,content).shared.some(url => RefProSchedule.sourceMatches(url,official.schedule)));
+  }
+});
+
+test('distinguishes unqueried competitions, missing games and ambiguous fixtures', () => {
+  const {cases} = require('./fixtures/deb-live-easyref-2026-12-10.json');
+  const {calendar,official:record} = cases[0];
+  const game = {...calendar,date:RefProScheduleData.day(calendar.date),time:record.time,calendarLocation:record.venue};
+  const source = {url:record.schedule,checked:0,from:'2026-12-10',to:'2026-12-20'};
+  const base = RefProScheduleData.row({...record,date:game.date,league:'U17',age:'U17',org:'DEB',scheduleSource:record.schedule});
+  const match = (games,sourceStates) => RefProSchedule.match(game,RefProSchedule.index([{games,officialRolling:true,sourceStates}]),content);
+  assert.equal(match([],[source]).state,'pending');
+  assert.equal(match([],[{...source,checked:1}]).state,'unmatched');
+  assert.equal(match([],[{...source,checked:1,incomplete:true}]).state,'pending');
+  assert.equal(match([base],[source]).state,'review');
+  assert.equal(match([base,{...base,key:'other',time:'16:32',age:'U15',league:'U15'}],[{...source,checked:1}]).ambiguous,true);
+});

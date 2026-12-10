@@ -45,7 +45,7 @@ function calendarRows17(s){
 async function previewCalendar(s, notice = ''){
   const rows=calendarRows17(s), modal=$('#modal'), generation=modal.firstChild;
   const label=$('#calmsg');if(label) label.textContent='Offizielle Spielpläne werden abgeglichen …';
-  if(rows.length) await Promise.race([RefProOfficial.load(),new Promise(resolve=>setTimeout(resolve,5000))]);
+  if(rows.length) await Promise.race([(async()=>{await RefProOfficial.prioritize(rows);await RefProOfficial.load();})(),new Promise(resolve=>setTimeout(resolve,5000))]);
   if(!modal.open||modal.firstChild!==generation)return;
   calendarPending=rows;RefProEasyRef.preview(rows);
   if(notice){const info=document.createElement('p');info.setAttribute('role','status');info.textContent=notice;modal.querySelector('h2')?.after(info);}
