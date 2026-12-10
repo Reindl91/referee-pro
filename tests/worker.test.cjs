@@ -125,13 +125,13 @@ test('Pages forwards the root API request and reports unavailable bindings expli
   const {onRequest} = await import('../functions/api/refpro/[[path]].js');
   const {default:worker} = await import('../worker/index.mjs');
   const request = new Request('https://preview.example.invalid/api/refpro/health');
-  const missing = await onRequest({request, env:{}});
+  const missing = await onRequest({request, env:{REFPRO_API:{fetch() { assert.fail('Production binding must never be called by test preview'); }}}});
   assert.equal(missing.status,503);
   assert.equal((await missing.json()).code,'PAGES_BINDING_MISSING');
-  const failed = await onRequest({request, env:{REFPRO_API:{async fetch() { throw Error('private configuration'); }}}});
+  const failed = await onRequest({request, env:{REFPRO_API_TEST:{async fetch() { throw Error('private configuration'); }}}});
   assert.equal(failed.status,502);
   assert.equal((await failed.json()).code,'PAGES_BINDING_FAILED');
-  const bound = await onRequest({request, env:{REFPRO_API:{fetch:forwarded => worker.fetch(forwarded,{}, {})}}});
+  const bound = await onRequest({request, env:{REFPRO_API_TEST:{fetch:forwarded => worker.fetch(forwarded,{}, {})}}});
   assert.equal(bound.status,401);
   assert.equal((await bound.json()).message,'Bitte melde dich erneut an.');
 });
@@ -544,7 +544,7 @@ test('shares legacy schedules and official results, rotates sources and keeps th
 test('shares licensed original logos, checks publication and never forwards user-provided asset URLs', async () => {
   const {default:worker, Budget} = await import('../worker/index.mjs');
   const original = global.fetch;
-  const image = require('node:fs').readFileSync(require('node:path').join(__dirname, '../icon.png'));
+  const image = require('node:fs').readFileSync(require('node:path').join(__dirname, '../icon-192.png'));
   const club = 'bad-toelz';
   const asset = RefProDebLogos[club].asset;
   const env = {SUPABASE_URL:'https://supabase.example.invalid', SUPABASE_PUBLISHABLE_KEY:'fixture'};
@@ -585,7 +585,7 @@ test('revalidates cached DEB LIVE artwork conditionally and preserves the origin
   const {cachedClubLogo} = await import('../worker/club-logos.mjs');
   const original = global.fetch;
   const asset = RefProDebLogos.fuessen.asset;
-  const image = require('node:fs').readFileSync(require('node:path').join(__dirname, '../icon.png'));
+  const image = require('node:fs').readFileSync(require('node:path').join(__dirname, '../icon-192.png'));
   let saved, pause, responses = 0;
   const state = {storage:{async get() { return saved; }, async put(_, value) { saved = value; }, async setAlarm() {}}};
   const helpers = {response:(data, status=200) => Response.json(data, {status}), boundedBody:async body => new Uint8Array(await new Response(body).arrayBuffer()),

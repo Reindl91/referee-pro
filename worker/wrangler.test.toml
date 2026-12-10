@@ -1,0 +1,26 @@
+name = "refpro-api-test"
+main = "index.mjs"
+compatibility_date = "2026-11-01"
+compatibility_flags = ["nodejs_compat"]
+workers_dev = false
+preview_urls = false
+version_metadata = { binding = "REFPRO_VERSION" }
+
+[observability.logs]
+enabled = true
+invocation_logs = false
+
+[vars]
+SUPABASE_URL = "https://ltvfbktnretrccmqotbv.supabase.co"
+SUPABASE_PUBLISHABLE_KEY = "sb_publishable_EwB1-_cI-OwjslKZYFiCHA_SQBLro5-"
+DEB_ACCESS_ENABLED = "false"
+ENABLE_CLUB_LOGOS = "false"
+CALENDAR_DAILY_LIMIT = "10"
+
+[[durable_objects.bindings]]
+name = "BUDGET"
+class_name = "Budget"
+
+[[migrations]]
+tag = "v1"
+new_sqlite_classes = ["Budget"]

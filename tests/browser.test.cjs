@@ -182,12 +182,12 @@ test('mobile and desktop app migrate, synchronize, resolve conflicts and export 
   const browser = await chromium.launch({executablePath, headless: true, args: ['--no-sandbox']});
   const fixture = mocks(), errors = [];
   let debReads = 0, retiredRequests = 0, logosAvailable = false, deliveredLogos = 0, healthHtml = false;
-  const originalImage = 'data:image/png;base64,' + (await fs.readFile(path.join(root, 'icon.png'))).toString('base64');
+  const originalImage = 'data:image/png;base64,' + (await fs.readFile(path.join(root, 'icon-192.png'))).toString('base64');
   const contexts = [];
   async function device(viewport) {
     const context = await browser.newContext({...viewport, acceptDownloads: true});
     contexts.push(context);
-    await context.route('https://ricpnsfulcepzcseylnm.supabase.co/**', fixture.intercept);
+    await context.route('https://ltvfbktnretrccmqotbv.supabase.co/**', fixture.intercept);
     await context.route('**/api/refpro/**', route => {
       const endpoint = new URL(route.request().url()).pathname;
       if (endpoint.endsWith('/address') || endpoint.endsWith('/route')) {
@@ -775,7 +775,7 @@ test('mobile and desktop app migrate, synchronize, resolve conflicts and export 
     await admin.page.getByLabel('In diesem Bereich suchen').fill('EV Füssen');
     const club = admin.page.locator('details.content-row').filter({has: admin.page.locator('summary', {hasText: /^EV Füssen ·/})});
     await club.locator('summary').first().click();
-    await club.getByLabel('Logo hochladen', {exact: false}).setInputFiles(path.join(root, 'icon.png'));
+    await club.getByLabel('Logo hochladen', {exact: false}).setInputFiles(path.join(root, 'icon-192.png'));
     await visible(club.getByText('Originaldatei unverändert hinterlegt. Bitte Nutzungsrecht dokumentieren und bestätigen.'));
     await club.getByLabel('Offizielle Logoquelle').fill('https://deb-online.live/liga/herren/oberliga-sued/');
     await club.getByLabel('Geltungsbereich der Logofreigabe').selectOption('deb-platform');
@@ -989,12 +989,12 @@ test('imports a real legacy worker pairing through the shared cache and assigns 
   try {
     const context = await browser.newContext({...devices['iPhone 13'], defaultBrowserType:'chromium'});
     const fixture = mocks();
-    await context.route('https://ricpnsfulcepzcseylnm.supabase.co/**',fixture.intercept);
+    await context.route('https://ltvfbktnretrccmqotbv.supabase.co/**',fixture.intercept);
     await context.route('**/api/refpro/**',async route => {
       const target = new URL(route.request().url());
       if (!target.pathname.endsWith('/deb/feed')) return route.fulfill({json:{logos:[]}});
       const request = new Request(target,{headers:route.request().headers()});
-      const result = await onRequest({request, env:{REFPRO_API:{fetch:forwarded => worker.fetch(forwarded,env,{})}}});
+      const result = await onRequest({request, env:{REFPRO_API_TEST:{fetch:forwarded => worker.fetch(forwarded,env,{})}}});
       return route.fulfill({status:result.status,headers:Object.fromEntries(result.headers),body:await result.text()});
     });
     const page = await context.newPage();
@@ -1051,7 +1051,7 @@ test('resumes first-login setup and resolves new work with compact, dismissible 
   const fixture = mocks();
   const prepare = async options => {
     const context = await browser.newContext(options);
-    await context.route('https://ricpnsfulcepzcseylnm.supabase.co/**',fixture.intercept);
+    await context.route('https://ltvfbktnretrccmqotbv.supabase.co/**',fixture.intercept);
     await context.route('**/api/refpro/**',route => route.fulfill({json:{games:[],venues:[],logos:[]}}));
     const page = await context.newPage();
     await page.clock.setFixedTime(new Date('2026-12-10T10:00:00Z'));
@@ -1192,7 +1192,7 @@ test('uploads mobile photos, PDFs and legacy local documents while both document
   const executablePath = process.env.REFPRO_CHROMIUM || (existsSync('/usr/bin/chromium') ? '/usr/bin/chromium' : undefined);
   const browser = await chromium.launch({executablePath, headless:true, args:['--no-sandbox']});
   const fixture = mocks(), uploads = [];
-  const png = await fs.readFile(path.join(root,'icon.png'));
+  const png = await fs.readFile(path.join(root,'icon-192.png'));
   const mobilePDF = Buffer.from('%PDF-1.4\n% Mobile date picker fixture\n%%EOF');
   const desktopPDF = Buffer.from('%PDF-1.4\n% Desktop file fixture\n%%EOF');
   const localPDF = '%PDF-1.4\n% Old local file\n%%EOF';
@@ -1204,7 +1204,7 @@ test('uploads mobile photos, PDFs and legacy local documents while both document
 
   async function connect(device) {
     const context = await browser.newContext(device);
-    await context.route('https://ricpnsfulcepzcseylnm.supabase.co/**', route => {
+    await context.route('https://ltvfbktnretrccmqotbv.supabase.co/**', route => {
       const request = route.request();
       if (request.method()==='POST' && request.url().includes('/storage/v1/object/')) {
         uploads.push({bytes:request.postDataBuffer(),type:request.headers()['content-type']});
@@ -1348,7 +1348,7 @@ test('filters and corrects historical home clubs solely in statistics without re
   fixture.snapshots.set(ids.a,{revision:1,snapshot:{db:{games,profile,receipts:[],rules:[],coaches:[],rates:{}},files:{}}});
   try {
     const context = await browser.newContext({viewport:{width:1250,height:850}});
-    await context.route('https://ricpnsfulcepzcseylnm.supabase.co/**',fixture.intercept);
+    await context.route('https://ltvfbktnretrccmqotbv.supabase.co/**',fixture.intercept);
     await context.route('**/api/refpro/**',route=>route.fulfill({json:{games:[],venues:[],logos:[]}}));
     const page = await context.newPage();
     await login(page,url,'a',true);
@@ -1395,7 +1395,7 @@ test('opens the beta dashboard and reports feedback with explicit diagnostic con
   let sent;
   try {
     const context=await browser.newContext({...devices['iPhone 13'],defaultBrowserType:'chromium'});
-    await context.route('https://ricpnsfulcepzcseylnm.supabase.co/**',route=>{
+    await context.route('https://ltvfbktnretrccmqotbv.supabase.co/**',route=>{
       const rpc=new URL(route.request().url()).pathname.split('/').at(-1);
       const reply=json=>route.fulfill({json,headers:{'access-control-allow-origin':'*'}});
       if (route.request().method()==='OPTIONS') return fixture.intercept(route);
@@ -1472,7 +1472,7 @@ test('creates a personal invitation, opens signup on the iPhone layout and revok
   }
   try {
     const desktop=await browser.newContext();
-    await desktop.route('https://ricpnsfulcepzcseylnm.supabase.co/**',intercept);
+    await desktop.route('https://ltvfbktnretrccmqotbv.supabase.co/**',intercept);
     const admin=await desktop.newPage();
     admin.setDefaultTimeout(7500);
     await login(admin,url,'admin');
@@ -1487,7 +1487,7 @@ test('creates a personal invitation, opens signup on the iPhone layout and revok
     await visible(admin.getByText('0 von 2 Plätzen belegt, 1 reserviert.'));
 
     const mobile=await browser.newContext({...devices['iPhone 13']});
-    await mobile.route('https://ricpnsfulcepzcseylnm.supabase.co/**',intercept);
+    await mobile.route('https://ltvfbktnretrccmqotbv.supabase.co/**',intercept);
     const referee=await mobile.newPage();
     referee.setDefaultTimeout(7500);
     await referee.goto(link);
@@ -1513,7 +1513,7 @@ test('handles Pages redirects and the auth lifecycle after the first service wor
   const fixture = mocks(), unexpected = [];
   try {
     const context = await browser.newContext({...devices['iPhone 13']});
-    await context.route('https://ricpnsfulcepzcseylnm.supabase.co/**', fixture.intercept);
+    await context.route('https://ltvfbktnretrccmqotbv.supabase.co/**', fixture.intercept);
     const page = await context.newPage();
     page.setDefaultTimeout(7500);
     clickConfirm(page);
@@ -1523,6 +1523,19 @@ test('handles Pages redirects and the auth lifecycle after the first service wor
     await page.goto(url + '/index.html');
     assert.equal(page.url(), url + '/');
     await visible(page.getByText('EISHOCKEY · 0.17-beta.3', {exact:true}));
+    const installedApp = await page.evaluate(async () => {
+      const manifestURL = document.querySelector('link[rel=manifest]').href;
+      const manifest = await (await fetch(manifestURL)).json();
+      const touchIcon = document.querySelector('link[rel=apple-touch-icon]').href;
+      const sizes = await Promise.all([touchIcon, ...manifest.icons.map(icon => new URL(icon.src, manifestURL).href)].map(async url => {
+        const image = new Image();
+        image.src = url;
+        await image.decode();
+        return [image.naturalWidth,image.naturalHeight];
+      }));
+      return {id:manifest.id, name:manifest.name, display:manifest.display, sizes};
+    });
+    assert.deepEqual(installedApp, {id:'./index.html',name:'RefPro',display:'standalone',sizes:[[180,180],[192,192],[512,512],[1024,1024]]});
     await page.waitForFunction(() => !!navigator.serviceWorker.controller);
     await login(page,url,'a');
     await nav(page,'Profil');
@@ -1574,7 +1587,7 @@ test('replaces a worker with cached redirected HTML and retains local data', {ti
   const browser = await browserForSafariRegression();
   try {
     const context = await browser.newContext({...devices['iPhone 13']});
-    await context.route('https://ricpnsfulcepzcseylnm.supabase.co/**', mocks().intercept);
+    await context.route('https://ltvfbktnretrccmqotbv.supabase.co/**', mocks().intercept);
     const page = await context.newPage();
     await page.goto(url);
     await page.getByRole('button',{name:'Lokal verwenden'}).click();
@@ -1614,7 +1627,7 @@ test('offers a service worker update, protects a draft and keeps local files aft
   const fixture=mocks();
   try {
     const context=await browser.newContext();
-    await context.route('https://ricpnsfulcepzcseylnm.supabase.co/**',fixture.intercept);
+    await context.route('https://ltvfbktnretrccmqotbv.supabase.co/**',fixture.intercept);
     const page=await context.newPage();
     page.setDefaultTimeout(7000);
     await page.goto(url);
