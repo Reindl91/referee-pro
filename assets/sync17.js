@@ -1,0 +1,304 @@
+globalThis.RefProSync = (() => {
+  const sizeLimit = 50 * 1024 * 1024;
+  const validKey = key => typeof key === 'string' && key.length > 0 && key.length <= 600 && !/[\x00-\x1f\x7f]/.test(key) &&
+    !['__proto__', 'constructor', 'prototype'].includes(key);
+  const knownTypes = /^(?:application\/(?:pdf|json|octet-stream)|image\/(?:jpeg|png|gif|webp|heic|heif|avif|bmp|tiff))$/i;
+  const hash = async bytes => Array.from(new Uint8Array(await crypto.subtle.digest('SHA-256', bytes)),
+    value => value.toString(16).padStart(2, '0')).join('');
+
+  async function prepare(key, value) {
+    if (!validKey(key)) throw Error('Ungültiger Dateiname im privaten Speicher.');
+    const blob = value instanceof Blob ? value : new Blob([JSON.stringify(value)], {type: 'application/json'});
+    if (blob.size > sizeLimit) throw Error('Dateien dürfen höchstens 50 MB groß sein.');
+    const type = knownTypes.test(blob.type) ? blob.type : 'application/octet-stream';
+    // Storage checks the MIME type on the multipart file part.
+    const uploadBlob = blob.type === type ? blob : blob.slice(0, blob.size, type);
+    return {key, value, blob: uploadBlob, descriptor: {hash: await hash(await blob.arrayBuffer()), type, size: blob.size,
+      format: value instanceof Blob ? 'blob' : 'json'}};
+  }
+
+  function open(uid = '') {
+    return new Promise((resolve, reject) => {
+      const request = indexedDB.open('referee-pro-documents' + (uid ? ':' + uid : ''), uid ? 2 : undefined);
+      request.onupgradeneeded = () => {
+        if (!request.result.objectStoreNames.contains('pdf')) request.result.createObjectStore('pdf');
+        if (uid && !request.result.objectStoreNames.contains('meta')) request.result.createObjectStore('meta');
+      };
+      request.onsuccess = () => resolve(request.result);
+      request.onerror = () => reject(request.error);
+    });
+  }
+
+  async function transact(uid, stores, mode, action) {
+    const db = await open(uid);
+    return new Promise((resolve, reject) => {
+      const transaction = db.transaction(stores, mode);
+      transaction.oncomplete = () => { db.close(); resolve(output?.result); };
+      transaction.onabort = transaction.onerror = () => { db.close(); reject(transaction.error || Error('Dateispeicher nicht verfügbar.')); };
+      let output;
+      try { output = action(transaction); }
+      catch (error) { transaction.abort(); reject(error); }
+    });
+  }
+
+  const get = (uid, store, key) => transact(uid, [store], 'readonly', tx => tx.objectStore(store).get(key));
+  const set = (uid, store, key, value) => transact(uid, [store], 'readwrite', tx => tx.objectStore(store).put(value, key));
+  const getManifest = async uid => {
+    const db = await open(uid);
+    return new Promise((resolve, reject) => {
+      const tx = db.transaction('meta');
+      const request = tx.objectStore('meta').openCursor(IDBKeyRange.bound('file:', 'file;'));
+      const result = {};
+      request.onsuccess = () => {
+        const cursor = request.result;
+        if (!cursor) return;
+        result[cursor.key.slice(5)] = cursor.value;
+        cursor.continue();
+      };
+      tx.oncomplete = () => { db.close(); resolve(result); };
+      tx.onabort = tx.onerror = () => { db.close(); reject(tx.error); };
+    });
+  };
+
+  function updateDocuments(tx, changes) {
+    const meta = tx.objectStore('meta');
+    const pdf = tx.objectStore('pdf');
+    for (const change of changes) {
+      if (!change.descriptor) {
+        pdf.delete(change.key);
+        meta.delete('file:' + change.key);
+      } else {
+        pdf.put(change.value, change.key);
+        meta.put(change.descriptor, 'file:' + change.key);
+      }
+    }
+  }
+
+  function fileLock(uid, task) {
+    return navigator.locks?.request('refpro-files-' + uid, task) ?? task();
+  }
+
+  async function file(uid, mode, key, value) {
+    if (mode === 'readonly') return get(uid, 'pdf', key);
+    if (!uid) {
+      return transact('', ['pdf'], 'readwrite', tx => value ? tx.objectStore('pdf').put(value, key) : tx.objectStore('pdf').delete(key));
+    }
+    const change = value ? await prepare(key, value) : {key};
+    return fileLock(uid, () => transact(uid, ['meta', 'pdf'], 'readwrite', tx => updateDocuments(tx, [change])));
+  }
+
+  async function listFiles(uid) {
+    const db = await open(uid);
+    return new Promise((resolve, reject) => {
+      const tx = db.transaction('pdf'), result = [];
+      const request = tx.objectStore('pdf').openCursor();
+      request.onsuccess = () => {
+        const cursor = request.result;
+        if (!cursor) return;
+        result.push([cursor.key, cursor.value]);
+        cursor.continue();
+      };
+      tx.oncomplete = () => { db.close(); resolve(result); };
+      tx.onabort = tx.onerror = () => { db.close(); reject(tx.error); };
+    });
+  }
+
+  function snapshot(input) {
+    const db = RefProData.cleanDb(input?.db);
+    const files = input?.files;
+    if (!files || typeof files !== 'object' || Array.isArray(files)) throw Error('Ungültige Dateiliste.');
+    for (const [key, file] of Object.entries(files)) {
+      if (!validKey(key) || !/^[a-f0-9]{64}$/.test(file?.hash) ||
+          !Number.isInteger(file.size) || file.size < 0 || file.size > sizeLimit ||
+          !knownTypes.test(file.type) || !['blob', 'json'].includes(file.format)) throw Error('Ungültige Dateiliste.');
+    }
+    return {db, files};
+  }
+
+  function create({uid, empty, readDb, writeDb, canApply, status, profileChanged}) {
+    const bucket = RefProAuth.client.storage.from('rp-documents');
+    const path = file => uid + '/v17/' + file.hash;
+    let running = null, timer, failures = 0, conflict = null, waitFrom = 0, cancelled = false;
+
+    async function recover() {
+      const journal = await get(uid, 'meta', 'database-journal');
+      if (!journal) return true;
+      if (!journal.pending) {
+        // A journal written before this build contains only the database.
+        writeDb(journal);
+        await set(uid, 'meta', 'database-journal', null);
+        return true;
+      }
+      const latest = RefProData.cleanDb(readDb());
+      const rebased = RefProData.merge({db: journal.expected}, {db: latest}, {db: journal.database});
+      if (rebased.conflicts.length) {
+        await set(uid, 'meta', 'database-journal', null);
+        return false;
+      }
+      writeDb(rebased.value.db);
+      await transact(uid, ['meta'], 'readwrite', tx => {
+        if (journal.acknowledged) tx.objectStore('meta').put(journal.acknowledged, 'cloud-base');
+        tx.objectStore('meta').put(null, 'database-journal');
+      });
+      return true;
+    }
+
+    async function apply(data, revision, changes, expected) {
+      return fileLock(uid, async () => {
+        if (!RefProData.equal(await getManifest(uid), expected.files)) return false;
+        await transact(uid, ['meta', 'pdf'], 'readwrite', tx => {
+          updateDocuments(tx, changes);
+          tx.objectStore('meta').put({
+            pending: true, database: data.db, expected: expected.db, acknowledged: {snapshot: data, revision}
+          }, 'database-journal');
+        });
+        return recover();
+      });
+    }
+
+    async function upload(key, descriptor) {
+      const value = await get(uid, 'pdf', key);
+      if (value === undefined) throw Error('Eine lokale Datei fehlt. Bitte prüfe die Sicherheitskopie.');
+      const prepared = await prepare(key, value);
+      if (!RefProData.equal(prepared.descriptor, descriptor)) throw Error('Eine Datei wurde während des Abgleichs geändert.');
+      const {error} = await bucket.upload(path(descriptor), prepared.blob, {upsert: false, contentType: descriptor.type});
+      if (error && ![409, '409'].includes(error.statusCode) && error.status !== 409 && error.error !== 'Duplicate') throw error;
+    }
+
+    async function downloadFile(key, descriptor) {
+      const blob = RefProAuth.result(await bucket.download(path(descriptor)));
+      if (blob.size !== descriptor.size || await hash(await blob.arrayBuffer()) !== descriptor.hash) {
+        throw Error('Eine Cloud-Datei ist unvollständig. Der Abgleich wird wiederholt.');
+      }
+      const value = descriptor.format === 'json' ? JSON.parse(await blob.text()) : blob.slice(0, blob.size, descriptor.type);
+      if (descriptor.format === 'json' && !RefProData.safeTree(value)) throw Error('Ungültige Dokumentendaten.');
+      return {key, descriptor, value};
+    }
+
+    async function current() {
+      return {db: RefProData.cleanDb(readDb()), files: await getManifest(uid)};
+    }
+
+    async function sync(review) {
+      await recover();
+      const profile = await RefProAuth.request('rp17_profile');
+      profileChanged(profile);
+      if (profile?.status !== 'active') return;
+      if (!canApply()) return; // Give the editor ownership of its draft until it is saved or closed.
+      for (let attempt = 0; attempt < 3; attempt++) {
+        const local = await current();
+        const base = await get(uid, 'meta', 'cloud-base');
+        const cloud = await RefProAuth.request('rp17_pull');
+        const remote = cloud.snapshot ? snapshot(cloud.snapshot) : (base?.snapshot ?? empty);
+        let decisions = {};
+        if (review && review.revision === cloud.revision && RefProData.equal(review.local, local)) decisions = review.decisions;
+        const merged = RefProData.merge(base?.snapshot ?? empty, local, remote, decisions);
+        if (merged.conflicts.length) {
+          conflict = {revision: cloud.revision, local, conflicts: merged.conflicts};
+          status('conflict', 'Gleichzeitige Änderungen benötigen deine Auswahl.');
+          return;
+        }
+        const data = snapshot(merged.value);
+        if (!canApply()) return;
+        const changes = [];
+        const remoteHashes = new Set(Object.values(remote.files).map(file => file.hash));
+        const uploads = new Set();
+        for (const [key, descriptor] of Object.entries(data.files)) {
+          if (!RefProData.equal(local.files[key], descriptor)) changes.push(await downloadFile(key, descriptor));
+          if (!remoteHashes.has(descriptor.hash) && !uploads.has(descriptor.hash)) {
+            await upload(key, descriptor);
+            uploads.add(descriptor.hash);
+          }
+        }
+        for (const key of Object.keys(local.files)) if (!(key in data.files)) changes.push({key});
+        if (!canApply() || !RefProData.equal(local, await current())) {
+          schedule(1000);
+          return;
+        }
+        let revision = cloud.revision;
+        if (!RefProData.equal(data, remote)) {
+          const pushed = await RefProAuth.request('rp17_push', {p_revision: revision, p_snapshot: data});
+          if (pushed.conflict) continue;
+          revision = pushed.revision;
+        }
+        if (!canApply() || !RefProData.equal(local, await current())) {
+          // Incorporate the acknowledged write before the next retry. A genuine overlapping edit still opens review.
+          const latest = await current();
+          const rebased = RefProData.merge(local, latest, data);
+          if (!rebased.conflicts.length && RefProData.equal(rebased.value, latest)) {
+            await set(uid, 'meta', 'cloud-base', {snapshot: data, revision});
+          }
+          schedule(1000);
+          return;
+        }
+        if (changes.length || !RefProData.equal(local.db, data.db)) {
+          if (!(await apply(data, revision, changes, local))) {
+            schedule(1000);
+            return;
+          }
+        } else if (!base || base.revision !== revision || !RefProData.equal(base.snapshot, data)) {
+          await set(uid, 'meta', 'cloud-base', {snapshot: data, revision});
+        }
+        failures = 0;
+        conflict = null;
+        status('ok', 'Abgeglichen · ' + new Date().toLocaleTimeString('de-DE', {hour: '2-digit', minute: '2-digit', timeZone: 'Europe/Berlin'}));
+        return;
+      }
+      throw Error('Auf einem anderen Gerät wird gerade gespeichert. Der Abgleich wird wiederholt.');
+    }
+
+    function run(review, force = false) {
+      if (cancelled || running) return running;
+      if (!navigator.onLine) { status('offline', 'Offline · Änderungen bleiben auf diesem Gerät.'); return; }
+      if (!force && Date.now() < waitFrom) return;
+      status('working', 'Gleiche Daten ab …');
+      const work = () => sync(review);
+      running = (navigator.locks?.request('refpro-sync-' + uid, work) ?? work()).catch(error => {
+        if (error.code === '42501' || Number(error.status ?? error.statusCode) === 401 || Number(error.status ?? error.statusCode) === 403) {
+          RefProAuth.request('rp17_profile').then(profileChanged).catch(() => {});
+        }
+        const delay = Math.min(300_000, 5000 * 2 ** Math.min(failures++, 6));
+        waitFrom = Date.now() + delay;
+        const message = error instanceof Error && !('code' in error) && !('status' in error)
+          ? error.message : RefProAuth.checked(error);
+        status('error', message + ' Der Abgleich wird wiederholt.');
+        schedule(delay + 100);
+      }).finally(() => { running = null; });
+      return running;
+    }
+
+    function schedule(delay = 1200) {
+      clearTimeout(timer);
+      if (!cancelled) timer = setTimeout(() => run(), Math.max(delay, waitFrom - Date.now() + 50));
+    }
+
+    async function importData(database, files, expected) {
+      if (running) await running;
+      const clean = RefProData.cleanDb(database);
+      const changes = [];
+      for (const [key, value] of files) changes.push(await prepare(key, value));
+      const execute = () => fileLock(uid, async () => {
+        const latest = RefProData.cleanDb(readDb());
+        const merged = RefProData.merge({db: expected}, {db: latest}, {db: clean});
+        if (merged.conflicts.length) throw Error('Das Konto wurde in einem anderen Tab geändert. Lade die Daten neu und prüfe den Import erneut.');
+        await transact(uid, ['meta', 'pdf'], 'readwrite', tx => {
+          updateDocuments(tx, changes);
+          tx.objectStore('meta').put({pending: true, database: merged.value.db, expected: latest}, 'database-journal');
+        });
+        if (!(await recover())) throw Error('Eine gleichzeitige lokale Änderung benötigt eine erneute Prüfung des Imports.');
+      });
+
+      if (navigator.locks) await navigator.locks.request('refpro-sync-' + uid, execute);
+      else await execute();
+      schedule();
+    }
+
+    return {
+      run, schedule, recover, importData,
+      get conflict() { return conflict; },
+      resolve(decisions) { if (conflict) return run({...conflict, decisions}, true); },
+      stop() { cancelled = true; clearTimeout(timer); }
+    };
+  }
+  return {create, open, file, listFiles, hash, validKey};
+})();

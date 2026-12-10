@@ -1,0 +1,84 @@
+globalThis.RefProScheduleData = (() => {
+  const text = (value, limit = 160) => typeof value === 'string' ? value.trim().slice(0, limit) : '';
+  const id = value => /^[\w.-]{1,100}$/.test(String(value ?? '')) ? String(value) : '';
+  const day = value => {
+    const raw = text(value);
+    const parts = /^(\d{1,2})\.(\d{1,2})\.(\d{4})$/.exec(raw);
+    const iso = parts ? parts[3] + '-' + parts[2].padStart(2, '0') + '-' + parts[1].padStart(2, '0') : raw;
+    if (!/^\d{4}-\d{2}-\d{2}$/.test(iso)) return '';
+    const time = Date.parse(iso + 'T00:00:00Z');
+    return Number.isFinite(time) && new Date(time).toISOString().slice(0, 10) === iso ? iso : '';
+  };
+  const time = value => /^(?:[01]\d|2[0-3]):[0-5]\d$/.test(value || '') ? value : '';
+  const score = value => /^\d{1,3}$/.test(String(value ?? '')) ? Number(value) : null;
+  const statuses = ['Geplant', 'Läuft', 'Beendet', 'Abgesagt', 'Unterbrochen', 'Verschoben', 'Abgebrochen'];
+  function url(raw, type) {
+    try {
+      const address = new URL(raw);
+      if (address.protocol !== 'https:' || address.username || address.password || address.port || address.hash || address.href.length > 420) return '';
+      if (address.hostname === 'deb-online.live') {
+        if (type === 'report') return /^\/spielbericht\/?$/.test(address.pathname) &&
+          address.searchParams.getAll('gameId').length === 1 && id(address.searchParams.get('gameId')) ? address.href : '';
+        return /^\/(?:liga|turniere)\//.test(address.pathname) ? address.href : '';
+      }
+      if (['www.bev-eissport.de', 'bev-eissport.de'].includes(address.hostname) && address.pathname !== '/') return address.href;
+    } catch {}
+    return '';
+  }
+  function result(input) {
+    const hs = score(input.hs), as = score(input.as);
+    const status = statuses.includes(input.status) ? input.status : 'Geplant';
+    const pair = value => {
+      const raw = Array.isArray(value) ? value.slice(0, 2).join(':') : value && typeof value === 'object' ?
+        [value.hs ?? value.home, value.as ?? value.away].join(':') : text(value);
+      return /^\d{1,3}\s*:\s*\d{1,3}$/.test(raw) ? raw.replace(/\s/g, '') : '';
+    };
+    const rawPeriods = Array.isArray(input.periods) ? input.periods : text(input.periods, 80).replace(/^\(|\)$/g,'').split(/\s*[·,;|/]\s*/);
+    const scores = rawPeriods.slice(0, 6).map(pair);
+    const rawFinish = text(input.finish, 30);
+    const finish = {OT:'Verlängerung', SO:'Penaltyschießen', PS:'Penaltyschießen', GWS:'Penaltyschießen', REG:'Regulär'}[rawFinish.toUpperCase()] || rawFinish;
+    const extra = ['Verlängerung','Penaltyschießen'].includes(finish);
+    const periods = (extra ? scores.slice(0,3) : scores).filter(Boolean).join(' · ');
+    const overtime = pair(input.overtime) || (finish === 'Verlängerung' || finish === 'Penaltyschießen' && scores.length >= 5 ? scores[3] || '' : '');
+    const shootout = pair(input.shootout) || (finish === 'Penaltyschießen' && scores.length >= 4 ? scores.at(-1) || '' : '');
+    return {hs, as, status, finish, periods, overtime, shootout, complete: input.complete === true};
+  }
+  function row(input) {
+    if (!input || typeof input !== 'object') return null;
+    const report = url(input.report || input.source, 'report');
+    const schedule = url(input.scheduleSource, 'schedule');
+    const gameId = id(input.id), date = day(input.date);
+    const home = text(input.home), away = text(input.away);
+    const league = text(input.league || input.tariff);
+    const org = ['DEB', 'BEV'].includes(input.org) ? input.org : /\/liga\/lev\/bev\//.test(schedule) || /^BEV\b/i.test(league) ? 'BEV' :
+      /^DEB\b|\b(?:Oberliga|DNL|DFEL)\b/i.test(league) || /\/liga\/(?:herren|damen)\//.test(schedule) ? 'DEB' : '';
+    if (!gameId || !date || !home || !away || !report && !schedule) return null;
+    const division = text(input.division, 80) || text(/\b(?:division|gruppe|pool)\s+(?:[1-9]\d?|[A-Z]|I{1,3})(?:\s+(?:Nord|Süd|Ost|West))?\b/i.exec(league)?.[0],80);
+    const age = text(input.age, 20) || /\bU\s?\d{1,2}\b/i.exec([league, division].join(' '))?.[0] ||
+      (/\bDNL\b/i.test(league) ? 'U20' : /\b(?:DFEL|Frauen|Damen)\b/i.test(league) ? 'Frauen' : /\b(?:Oberliga|Senioren)\b/i.test(league) ? 'Senioren' : '');
+    const names = value => Array.isArray(value) ? value.slice(0, 8).map(alias => text(alias)).filter(Boolean) : [];
+    const provider = new URL(report || schedule).hostname.replace(/^www\./, '');
+    return {id:gameId, key:provider + ':' + gameId, date, time:time(input.time), home, away,
+      homeAliases:names(input.homeAliases), awayAliases:names(input.awayAliases), homeClub:id(input.homeClub), awayClub:id(input.awayClub),
+      league, org, age:/^(?:U\s?\d{1,2}|Senioren|Frauen)$/i.test(age) ? age.toUpperCase().replace(/\s/g, '') : '',
+      division, phase:text(input.phase, 80), number:text(String(input.number ?? ''), 50),
+      venue:text(input.venue), city:text(input.city, 80), address:text(input.address,260), report, scheduleSource:schedule, ...result(input)};
+  }
+  function coverage(input) {
+    const from = day(input?.from), to = day(input?.to);
+    return from && to && from <= to && input.complete === true ? {from, to, complete:true} : null;
+  }
+  function feed(input) {
+    if (!Array.isArray(input?.games) || input.games.length > 12_000) return null;
+    const games = input.games.map(row).filter(Boolean);
+    if (input.games.length && !games.length) return null;
+    return {games, coverage:coverage(input.coverage), publishedAt:text(input.publishedAt, 40),
+      ...(input.officialRolling === true ? {officialRolling:true} : {}),
+      ...(Array.isArray(input.sourceStates) ? {sourceStates:input.sourceStates.slice(0,80).flatMap(source => {
+        const address = url(source?.url, 'schedule');
+        return address ? [{url:address, age:text(source.age,20), archivedBefore:day(source.archivedBefore), checked:Number.isFinite(source.checked) ? source.checked : 0,
+          from:day(source.from), to:day(source.to), incomplete:source.incomplete === true}] : [];
+      })} : {})};
+  }
+  return {day, time, url, row, feed, coverage};
+})();

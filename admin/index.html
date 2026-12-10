@@ -1,2 +1,108 @@
-<!doctype html><html lang="de"><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1"><title>Referee Pro · Inhaltspflege</title><style>body{font:16px system-ui;background:#191919;color:white;max-width:850px;margin:auto;padding:20px}h1{color:#e5b343}section{background:#292929;padding:16px;border-radius:12px;margin:12px 0}input,textarea,select,button{box-sizing:border-box;font:inherit;padding:10px;border-radius:6px;border:1px solid #777;max-width:100%}input,textarea{width:100%;margin:5px 0;background:#fff;color:#111}button{background:#e5b343;color:#111;cursor:pointer;margin:5px}label{display:block;margin:10px 0}small{color:#ccc}a{color:#e5b343}</style><h1>REFEREE PRO · INHALTSPFLEGE</h1><p>Lokaler Editor ohne Schreibzugriff auf GitHub. Nur der Repository-Inhaber kann die exportierten Inhalte veröffentlichen. Keine persönlichen Daten eingeben.</p><section><button onclick="load()">Aktuelle Inhalte laden</button><input type="file" accept=".json" onchange="importFile(this)"><label>Inhaltsversion<input id="version"></label><label>Bereich<select id="kind" onchange="draw()"><option value="rules">Regelwerke</option><option value="fees">Gebühren</option><option value="venues">Eishallen</option><option value="leagues">Ligen</option><option value="messages">Mitteilungen</option><option value="results">Öffentliche Ergebnisse</option></select></label><button onclick="add()">+ Eintrag</button><div id="rows"></div><button onclick="exportData()">Prüfen & content.json exportieren</button><p id="status"></p><a href="https://github.com/Reindl91/referee-pro/upload/main/data" target="_blank" rel="noopener">GitHub-Upload für data/ öffnen</a></section><script>
-let data;const $=s=>document.querySelector(s),spec={rules:['title','org','season','category','language','version','published','from','to','url'],fees:['label','season','system','h','l','from','to','source'],venues:['city','address','name','aliases'],messages:['title','text'],results:['id','date','time','league','home','away','hs','as','status','finish','source']};let nums=new Set(['system','h','l','hs','as']);function status(s){$('#status').textContent=s}async function load(){try{let r=await fetch('../data/content.json',{cache:'no-store'});if(!r.ok)throw Error('HTTP '+r.status);set(await r.json())}catch(e){status(e.message)}}async function importFile(e){try{set(JSON.parse(await e.files[0].text()))}catch(x){status(x.message)}}function set(x){if(x.schema!=='rp-content-15'||!Object.keys({...spec,leagues:[]}).every(k=>Array.isArray(x[k])))throw Error('Ungültige Datei');data=x;$('#version').value=x.version;draw()}function draw(){if(!data)return;let k=$('#kind').value,root=$('#rows');root.replaceChildren();data[k].forEach((row,i)=>{let s=document.createElement('section');for(let f of spec[k]||['value']){let l=document.createElement('label');l.textContent=f;let inp=document.createElement('input');inp.value=k==='leagues'?row:row[f]??'';inp.oninput=()=>{if(k==='leagues')data[k][i]=inp.value;else row[f]=nums.has(f)?inp.value===''?null:Number(inp.value):inp.value};l.append(inp);s.append(l)}let b=document.createElement('button');b.textContent='Entfernen';b.onclick=()=>{data[k].splice(i,1);draw()};s.append(b);root.append(s)})}function add(){if(!data)return;let k=$('#kind').value;data[k].push(k==='leagues'?'':{});draw()}function exportData(){try{if(!data)throw Error('Keine Daten');data.version=$('#version').value.trim();let url=v=>{try{return new URL(v).protocol==='https:'}catch{return false}};if(!data.version||!data.rules.every(r=>r.title&&url(r.url))||!data.fees.every(r=>r.label&&/^\d{4}\/\d{2}$/.test(r.season)&&[1,2,3,4].includes(r.system)&&[r.h,r.l].every(v=>v===null||Number.isFinite(v)&&v>=0))||!data.venues.every(r=>r.city&&r.address&&!('km' in r)&&!('departure' in r)&&!('travelTime' in r))||!data.results.every(r=>r.date&&r.home&&r.away&&r.league&&url(r.source)&&['Beendet','Läuft','Abgesagt','Verschoben','Abgebrochen','Unterbrochen'].includes(r.status)&&(r.status!=='Beendet'||[r.hs,r.as].every(v=>Number.isInteger(v)&&v>=0))))throw Error('Bitte Pflichtfelder, Gebühren und Quellen prüfen.');let a=document.createElement('a');a.href=URL.createObjectURL(new Blob([JSON.stringify(data,null,2)],{type:'application/json'}));a.download='content.json';a.click();status('Export erstellt. Auf GitHub data/content.json ersetzen; keine automatische Veröffentlichung.')}catch(e){status(e.message)}}load();</script></html>
+<!doctype html>
+<html lang="de">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <meta name="referrer" content="no-referrer">
+  <meta name="theme-color" content="#151515">
+  <title>RefPro · Administration</title>
+  <link rel="stylesheet" href="../assets/admin17.css">
+</head>
+<body>
+  <header><div><strong>RefPro</strong><small>ADMINISTRATION</small></div><a href="../index.html">Zur App</a></header>
+  <main>
+    <p id="gate" role="status">Zugriff wird geprüft …</p>
+    <div id="admin" hidden>
+      <h1>Administration</h1>
+      <nav aria-label="Administration">
+        <button data-section="users" aria-pressed="true">Benutzer</button>
+        <button data-section="content" aria-pressed="false">Zentrale Inhalte</button>
+        <button data-section="status" aria-pressed="false">Systemstatus</button>
+      </nav>
+      <p id="message" role="status"></p>
+      <section id="users">
+        <h2>Benutzer</h2>
+        <div class="toolbar">
+          <label>Geladene Konten suchen<input id="search" type="search" autocomplete="off"></label>
+          <button id="refresh-users" class="secondary">Aktualisieren</button>
+        </div>
+        <div id="user-list"></div>
+        <button id="more" class="secondary" hidden>Weitere Benutzer laden</button>
+      </section>
+      <section id="content" hidden>
+        <h2>Zentrale Inhalte</h2>
+        <div class="toolbar">
+          <label><span id="content-kind-label">Bereich</span><select id="kind" aria-labelledby="content-kind-label">
+            <option value="fees">Gebührenordnungen</option>
+            <option value="rules">Regelwerke und Durchführungsbestimmungen</option>
+            <option value="clubs">Mannschaften und Vereinslogos</option>
+            <option value="venues">Eishallen</option>
+            <option value="messages">Mitteilungen</option>
+            <option value="leagues">Spielklassen</option>
+            <option value="results">Öffentliche Spielergebnisse</option>
+          </select></label>
+          <label>Inhaltsversion<input id="version"></label>
+          <button id="add" class="secondary">Eintrag hinzufügen</button>
+        </div>
+        <p id="content-details"></p>
+        <label id="content-filter-label">In diesem Bereich suchen<input id="content-filter" type="search"></label>
+        <label id="club-logo-switch" hidden><input id="club-logos-enabled" type="checkbox"> Einzeln freigegebene Vereinslogos anzeigen</label>
+        <button id="venue-review" class="secondary" type="button" hidden>Neue Spielorte zur Prüfung laden</button>
+        <fieldset id="schedule-upload" hidden>
+          <legend>Freigegebener öffentlicher Spielplan</legend>
+          <p id="schedule-summary"></p>
+          <label>Nachweis der Nutzungsberechtigung für den Spielplan<input id="schedule-rights" maxlength="350"></label>
+          <label>Offizielle Spielplanquelle (HTTPS, für Zeilen ohne Quellenangabe)<input id="schedule-source" type="url" placeholder="https://deb-online.live/liga/…"></label>
+          <label>Liga (für Zeilen ohne Liga)<input id="schedule-league"></label>
+          <label><input id="schedule-complete" type="checkbox"> Die Datei deckt im angegebenen Zeitraum alle für RefPro vorgesehenen Wettbewerbe vollständig ab</label>
+          <label>Zeitraum ab<input id="schedule-from" type="date"></label>
+          <label>Zeitraum bis<input id="schedule-to" type="date"></label>
+          <label class="file-label">Spielplandatei zum Entwurf hinzufügen<input id="schedule-file" type="file" accept=".json,.csv,.xlsx,.xls"></label>
+          <button type="button" class="secondary" id="schedule-template">CSV-Vorlage herunterladen</button>
+        </fieldset>
+        <div id="rows"></div>
+        <div class="toolbar actions">
+          <button id="publish">Veröffentlichen</button>
+          <button id="export" class="secondary">JSON exportieren</button>
+          <button id="reload" class="secondary">Veröffentlichte Inhalte laden</button>
+          <label class="file-label">Öffentliche Inhaltsdatei importieren<input id="import" type="file" accept=".json,application/json"></label>
+        </div>
+      </section>
+      <section id="status" hidden>
+        <h2>Systemstatus</h2>
+        <button id="refresh-status" class="secondary">Aktualisieren</button>
+        <div id="status-list"></div>
+        <form id="deb-settings" hidden>
+          <h3>DEB-Abrufkontingente</h3>
+          <div class="fields">
+            <label>DEB-Abrufe je UTC-Tag <input name="dailyLimit" type="number" min="0" max="50" required></label>
+            <label>Davon für die gemeinsame Warteschlange <input name="queueLimit" type="number" min="0" max="50" required></label>
+            <label>Warteschlangenintervall in Minuten <input name="intervalMinutes" type="number" min="5" max="60" required></label>
+          </div>
+          <p>Der Schutz bei neun Minuten Browserzeit gilt unabhängig von diesen Einstellungen.</p>
+          <button type="submit">Abrufkontingente speichern</button>
+          <p id="deb-settings-message" role="status"></p>
+        </form>
+      </section>
+    </div>
+  </main>
+  <script src="../assets/vendor/supabase.js"></script>
+  <script src="../assets/config17.js"></script>
+  <script src="../assets/data17.js"></script>
+  <script src="../assets/fees17-data.js"></script>
+  <script src="../assets/fees17.js"></script>
+  <script src="../assets/auth17.js"></script>
+  <script src="../assets/clubs17-data.js"></script>
+  <script src="../assets/catalog17-data.js"></script>
+  <script src="../assets/logo-data17.js"></script>
+<script src="../assets/deb-logo-sources17.js"></script>
+<script src="../assets/clubs17.js"></script>
+  <script src="../assets/address17.js"></script>
+  <script src="../assets/arenas17.js"></script>
+  <script src="../assets/import-core17.js"></script>
+  <script src="../assets/schedule-data17.js"></script>
+  <script src="../assets/schedule17.js"></script>
+  <script src="../assets/schedule-import17.js"></script>
+  <script src="../assets/admin17.js"></script>
+</body>
+</html>

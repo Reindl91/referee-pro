@@ -1,0 +1,612 @@
+const test = require('node:test');
+const assert = require('node:assert/strict');
+
+const budgetFixture = require('./worker-fixture.cjs');
+
+test('reconciles delayed browser billing and drops only the legacy estimated pause', async () => {
+  const {browserDecision,browserLease,currentBrowserPolicy,finishBrowserLease,nextUtcDay,projectedBrowserSeconds} = await import('../worker/browser-quota.mjs');
+  const now=Date.UTC(2026,11,10,9);
+  const sample = {usedSeconds:198.4,limitSeconds:600,checkedAt:now,resetAt:nextUtcDay(now),activeSessions:0,maximumSessions:4,allowedAcquisitions:1};
+  const legacy = currentBrowserPolicy({usageDay:sample.resetAt, usageFloor:488,pauseReason:'reserve',pauseUntil:sample.resetAt});
+  assert.equal(projectedBrowserSeconds(sample,legacy),273.4);
+  assert.equal(browserDecision(sample,legacy,now).ok,true);
+  const settled = finishBrowserLease(browserLease(sample,legacy,now),now+11_000);
+  const next = {...sample,checkedAt:now+300_000,usedSeconds:209.4};
+  assert.equal(projectedBrowserSeconds(next,settled),289.4);
+  assert.equal(browserDecision({...next,activeSessions:1},settled,next.checkedAt).reason,'inFlight');
+  assert.equal(browserDecision({...next,usedSeconds:null},settled,next.checkedAt).reason,'unavailable');
+  assert.equal(browserDecision({...next,usedSeconds:466},settled,next.checkedAt).reason,'reserve');
+  assert.equal(browserDecision(next,{...settled,pendingSeconds:300},next.checkedAt).reason,'accounting');
+});
+
+test('reads all 68 unmodified legacy worker rows, including a date without a start time', async () => {
+  const {legacyFixtures} = await import('../worker/legacy-schedule.mjs');
+  const raw = require('./fixtures/deb-live-22653-schedule.json');
+  const source = {url:raw.sourceUrl, org:'DEB', league:'DNL', age:'U20', division:'Division 1'};
+  const stats = {};
+  const games = legacyFixtures(raw, source, [], false, stats);
+  assert.equal(games.length, raw.totalGames);
+  assert.equal(games.length, 68);
+  assert.equal(stats.rejected, 0);
+  const first = games[0];
+  assert.deepEqual([first.date,first.time,first.home,first.away,first.city,first.venue,first.status],
+    ['2026-12-12','16:00','Eisbären Juniors Berlin','Kölner Junghaie','Berlin','Berlin - Wellblechpalast','Geplant']);
+  assert.deepEqual([first.homeAliases,first.awayAliases,first.hs,first.as], [['EJB'],['KEC'],null,null]);
+  assert.equal(first.report, raw.games[0].source);
+  assert.equal(first.homeLogo, undefined);
+  const tba = raw.games.find(game => game.cells[1] === 'TBA');
+  assert.equal(games.find(game => game.id === tba.id).time, '');
+  const results = legacyFixtures({games:[{id:first.id, status:'Ergebnis', cells:['12.12.2026',first.home,'EJB','','2',':','1','SO','','KEC',first.away,'(0:0,1:1,0:0,0:0,1:0)']}]},
+    source, games, true);
+  assert.deepEqual([results[0].time,results[0].status,results[0].hs,results[0].as,results[0].periods,results[0].overtime,results[0].shootout],
+    ['16:00','Beendet',2,1,'0:0 · 1:1 · 0:0','0:0','1:0']);
+  assert.equal(results[0].report, first.report);
+  const partial = legacyFixtures({games:[{id:'bad'},raw.games[0]]}, source, [], false, stats);
+  assert.equal(partial.length, 1);
+  assert.equal(stats.rejected, 1);
+  assert.equal(legacyFixtures({games:[raw.games[0],raw.games[0]]},source,[],false,stats).length,1);
+  assert.deepEqual(stats,{rejected:0,duplicates:1});
+});
+
+test('reads 44 real Worker results and separates regulation, overtime and shootout', async () => {
+  const {legacyFixtures} = await import('../worker/legacy-schedule.mjs');
+  const raw = require('./fixtures/deb-live-22653-results.json');
+  const games = legacyFixtures(raw, {url:raw.sourceUrl, org:'DEB', league:'DNL', age:'U20', division:'Division 1'}, [], true);
+  assert.equal(games.length,44);
+  assert.equal(new Set(games.map(game => game.key)).size,44);
+  assert.ok(games.every(game => game.status === 'Beendet' && Number.isInteger(game.hs) && Number.isInteger(game.as) && game.report));
+  assert.ok(games.every(game => !game.time && !game.venue));
+  for (const [input, game] of raw.games.map((row, i) => [row, games[i]])) {
+    assert.equal(game.home,input.home);
+    assert.equal(game.away,input.away);
+    assert.equal(game.report,input.source);
+    assert.equal(game.periods.split(' · ').length,3);
+    assert.equal(Boolean(game.overtime),['OT','SO'].includes(input.finishCode));
+    assert.equal(Boolean(game.shootout),input.finishCode === 'SO');
+  }
+});
+
+test('the shared alarm advances beyond a failed competition without a second client request', async () => {
+  const {default:worker, Budget} = await import('../worker/index.mjs');
+  const raw = require('./fixtures/deb-live-22653-schedule.json');
+  const originalFetch = global.fetch, originalNow = Date.now;
+  const failed = 'https://deb-online.live/liga/herren/u20-dnl/?divisionId=21358';
+  const other = 'https://deb-online.live/liga/herren/u20-dnl/?divisionId=21360';
+  let now = Date.UTC(2026, 11, 10, 8);
+  const env = {SUPABASE_URL:'https://supabase.example.invalid', SUPABASE_PUBLISHABLE_KEY:'fixture', DEB_ACCESS_ENABLED:'true',
+    DEB_UPSTREAM:'https://referee-pro-deb.reindlflorian2.workers.dev', DEB_UPSTREAM_TOKEN:'fixture-token',
+    DEB_SCHEDULE_SOURCES:JSON.stringify({sources:[{url:failed, org:'DEB', league:'DNL',division:'Division 2'},
+      {url:other, org:'DEB', league:'DNL',division:'Division 3'},
+      {url:raw.sourceUrl, org:'DEB', league:'DNL',division:'Division 1'}]}), BROWSER:{async fetch(endpoint) {
+      assert.equal(endpoint, 'https://fake.host/v1/limits');
+      return Response.json({usedBrowserTimeSeconds:0, activeSessions:[], maxConcurrentSessions:2, allowedBrowserAcquisitions:1});
+    }}};
+  env.BUDGET = budgetFixture(Budget, env);
+  const requests = [], bucket = 'official-schedule-browser-v1';
+  Date.now = () => now;
+  global.fetch = async (input, options) => {
+    const url = new URL(input);
+    if (url.hostname === 'supabase.example.invalid') return Response.json({status:'active', role:'admin', id:'00000000-0000-4000-8000-000000000001'});
+    assert.equal(options.headers.Authorization, 'Bearer fixture-token');
+    requests.push(url.searchParams.get('url'));
+    return Response.json(url.searchParams.get('url') === failed ? {success:true, games:[{id:'bad'}]} : raw);
+  };
+  const fetch = (path, body, method) => worker.fetch(new Request('https://preview.example.invalid/api/refpro/' + path,
+    {headers:{Authorization:'Bearer ' + 'token.'.repeat(12), 'Content-Type':'application/json'},
+      ...(body && {method:method || 'POST',body:JSON.stringify(body)})}), env, {});
+  try {
+    assert.equal((await fetch('deb/feed')).status, 503);
+    assert.deepEqual(requests,[failed]);
+    assert.equal(env.BUDGET.alarmAt(bucket),now+300_000);
+    assert.equal((await fetch('deb/priorities', {urls:[raw.sourceUrl,'https://example.invalid/']})).status,200);
+    now = env.BUDGET.alarmAt(bucket);
+    await env.BUDGET.fire(bucket);
+    assert.deepEqual(requests,[failed,raw.sourceUrl]);
+    assert.ok(env.BUDGET.alarmAt(bucket) > now);
+    const health = (await (await fetch('health')).json()).schedule;
+    assert.equal(health.progress.loadedGames, 68);
+    assert.equal(health.progress.upstream.authentication, 'confirmed');
+    assert.equal(health.progress.competitions[0].scheduleIssue.code,'DEB_FORMAT');
+    assert.equal(health.progress.scheduleAt,now);
+    assert.equal(health.progress.nextAt,env.BUDGET.alarmAt(bucket));
+    assert.equal(health.queueQuota.used, 2);
+    assert.equal(health.queueQuota.limit,40);
+    assert.deepEqual(health.settings,{dailyLimit:50,queueLimit:40,intervalMinutes:5});
+    assert.equal((await (await fetch('deb/feed')).json()).games.length,68);
+    assert.equal(requests.length,2);
+    assert.equal((await fetch('deb/settings',{dailyLimit:51,queueLimit:40,intervalMinutes:5},'PUT')).status,422);
+    assert.equal((await fetch('deb/settings',{dailyLimit:15,queueLimit:12,intervalMinutes:10},'PUT')).status,200);
+    assert.equal((await (await fetch('health')).json()).schedule.settings.intervalMinutes,10);
+    assert.equal(env.BUDGET.alarmAt(bucket),now+600_000);
+  } finally { global.fetch = originalFetch; Date.now = originalNow; }
+});
+
+test('Pages forwards the root API request and reports unavailable bindings explicitly', async () => {
+  const {onRequest} = await import('../functions/api/refpro/[[path]].js');
+  const {default:worker} = await import('../worker/index.mjs');
+  const request = new Request('https://preview.example.invalid/api/refpro/health');
+  const missing = await onRequest({request, env:{}});
+  assert.equal(missing.status,503);
+  assert.equal((await missing.json()).code,'PAGES_BINDING_MISSING');
+  const failed = await onRequest({request, env:{REFPRO_API:{async fetch() { throw Error('private configuration'); }}}});
+  assert.equal(failed.status,502);
+  assert.equal((await failed.json()).code,'PAGES_BINDING_FAILED');
+  const bound = await onRequest({request, env:{REFPRO_API:{fetch:forwarded => worker.fetch(forwarded,{}, {})}}});
+  assert.equal(bound.status,401);
+  assert.equal((await bound.json()).message,'Bitte melde dich erneut an.');
+});
+
+test('the queued schedule pauses on the projected nine-minute ceiling and resumes at midnight with no client request', async () => {
+  const {default:worker, Budget} = await import('../worker/index.mjs');
+  const {nextUtcDay} = await import('../worker/browser-quota.mjs');
+  const raw = require('./fixtures/deb-live-22653-schedule.json');
+  const clock = Date.now, original = global.fetch;
+  let now = Date.UTC(2026,11,10,20), used = 530, requests = 0;
+  const env = {SUPABASE_URL:'https://supabase.example.invalid', SUPABASE_PUBLISHABLE_KEY:'fixture', DEB_ACCESS_ENABLED:'true',
+    DEB_UPSTREAM:'https://referee-pro-deb.reindlflorian2.workers.dev', DEB_UPSTREAM_TOKEN:'fixture-token',
+    DEB_SCHEDULE_SOURCES:JSON.stringify({sources:[{url:raw.sourceUrl,org:'DEB',league:'DNL',division:'Division 1'}]}),
+    BROWSER:{async limits() { return {usedBrowserTimeSeconds:used,activeSessions:[],maxConcurrentSessions:2,allowedBrowserAcquisitions:1}; }}};
+  env.BUDGET = budgetFixture(Budget,env);
+  Date.now = () => now;
+  global.fetch = async input => {
+    if (new URL(input).hostname === 'supabase.example.invalid') return Response.json({status:'active',role:'admin',id:'00000000-0000-4000-8000-000000000001'});
+    requests++;
+    return Response.json(raw);
+  };
+  const get = path => worker.fetch(new Request('https://preview.example.invalid/api/refpro/' + path,
+    {headers:{Authorization:'Bearer ' + 'token.'.repeat(12)}}),env,{});
+  const bucket = 'official-schedule-browser-v1';
+  try {
+    assert.equal((await get('deb/feed')).status,503);
+    assert.equal(requests,0);
+    const status = await (await get('health')).json();
+    assert.equal(status.schedule.progress.problemCode,'BROWSER_RESERVE');
+    assert.equal(status.browserRun.projectedSeconds,605);
+    assert.equal(env.BUDGET.alarmAt(bucket),nextUtcDay(now));
+    now = env.BUDGET.alarmAt(bucket);
+    used = 0;
+    await env.BUDGET.fire(bucket);
+    assert.equal(requests,1);
+    assert.equal((await (await get('deb/cached')).json()).games.length,68);
+  } finally { Date.now = clock; global.fetch = original; }
+});
+
+test('worker checks account roles, retires routing endpoints and reports upstream failures', async () => {
+  const {default: worker, Budget} = await import('../worker/index.mjs');
+  const original = global.fetch;
+  const uuid = '00000000-0000-4000-8000-000000000001';
+  const env = {
+    SUPABASE_URL: 'https://supabase.example.invalid',
+    SUPABASE_PUBLISHABLE_KEY: 'public-fixture',
+    DEB_ACCESS_ENABLED: 'true',
+    DEB_UPSTREAM: 'https://referee-pro-deb.reindlflorian2.workers.dev',
+    DEB_UPSTREAM_TOKEN: 'test-upstream-secret', REFPRO_VERSION:{id:'version-fixture'}
+  };
+  env.BROWSER = {async limits() {
+    return {usedBrowserTimeSeconds: 0, activeSessions: [], maxConcurrentSessions: 3,
+      allowedBrowserAcquisitions: 1, timeUntilNextAllowedBrowserAcquisition: 0};
+  }};
+  env.BUDGET = budgetFixture(Budget, env);
+  const background = [];
+  const ctx = {waitUntil(promise) { background.push(promise); }};
+  let accesses = [];
+  let status = 'active';
+  let role = 'referee', upstreamAuth = [];
+  global.fetch = async (raw, options) => {
+    const url = new URL(raw);
+    accesses.push(url);
+    assert.equal(options.redirect, 'manual', 'Worker requests must reject redirects without the fetch_redirect_error flag');
+    if (url.hostname === 'supabase.example.invalid') {
+      assert.equal(url.pathname, '/rest/v1/rpc/rp17_profile');
+      assert.equal(options.method, 'GET');
+      assert.equal(options.redirect, 'manual');
+      assert.equal(options.cache, 'no-store');
+      assert.equal(options.headers.apikey, 'public-fixture');
+      assert.equal(options.headers.Authorization, 'Bearer ' + 'token.'.repeat(12));
+      const planned = upstreamAuth.shift();
+      if (planned instanceof Error) throw planned;
+      if (planned) return new Response(null, {status: planned, headers: {Location: 'https://elsewhere.invalid'}});
+      return Response.json({id: uuid, status, role});
+    }
+    if (url.hostname === 'referee-pro-deb.reindlflorian2.workers.dev') {
+      assert.equal(options.headers.Authorization, 'Bearer test-upstream-secret');
+      return Response.json({error: 'provider error details are private'}, {status: 502});
+    }
+    throw Error('Unexpected request ' + url.hostname);
+  };
+  function call(path, body, authenticated = true) {
+    return worker.fetch(new Request('https://refpro.example.invalid/api/refpro/' + path, {
+      method: body === undefined ? 'GET' : 'POST',
+      headers: {'Content-Type': 'application/json', ...(authenticated ? {Authorization: 'Bearer ' + 'token.'.repeat(12)} : {})},
+      body: body === undefined ? undefined : JSON.stringify(body)
+    }), env, ctx);
+  }
+  try {
+    assert.equal((await call('health', undefined, false)).status, 401);
+    assert.equal(accesses.length, 0);
+    assert.equal((await call('health')).status, 403);
+    status = 'blocked';
+    assert.equal((await call('calendar', {})).status, 403);
+    status = 'active';
+    assert.equal((await call('calendar', {url: 'https://somewhere.example.invalid/calendar'})).status, 400);
+    upstreamAuth = [401];
+    assert.equal((await call('health')).status, 401);
+    upstreamAuth = [302];
+    assert.equal((await (await call('health')).json()).code, 'PROFILE_REDIRECT');
+    upstreamAuth = [new DOMException('timeout', 'TimeoutError'), new DOMException('timeout', 'TimeoutError')];
+    assert.equal((await (await call('health')).json()).code, 'PROFILE_TIMEOUT');
+    upstreamAuth = [new TypeError('fetch failed')];
+    const upstreamCount = accesses.length;
+    assert.equal((await call('route', {origin: 'Alt', destination: 'Alt'})).status, 404);
+    assert.equal((await call('address', {text: 'Stichprobe'})).status, 404);
+    assert.ok(accesses.slice(upstreamCount).every(url => url.hostname === 'supabase.example.invalid'));
+    assert.equal((await call('deb/results?url=https%3A%2F%2Fexample.invalid%2Fliga%2Fherren')).status, 400);
+    const missingFeed = await call('deb/feed');
+    assert.equal((await missingFeed.json()).code, 'DEB_SCHEDULE_UNCONFIGURED');
+    env.DEB_ACCESS_ENABLED = 'false';
+    const disabledFeed = await call('deb/feed');
+    assert.equal((await disabledFeed.json()).code, 'DEB_ACCESS_DISABLED');
+    assert.equal(disabledFeed.headers.get('Retry-After'), '21600');
+    env.DEB_ACCESS_ENABLED = 'true';
+    const target = 'https://deb-online.live/liga/herren/u17/?divisionId=1234';
+    const resultPath = 'deb/results?url=' + encodeURIComponent(target);
+    assert.equal((await call(resultPath)).status, 403);
+    role = 'admin';
+    assert.equal((await call(resultPath)).status, 403);
+    env.DEB_SCHEDULE_SOURCES = JSON.stringify({sources:[{url:target, league:'U17', org:'DEB'}]});
+    const failure = await call(resultPath);
+    assert.equal(failure.status, 502);
+    assert.equal(failure.headers.get('Retry-After'), '300');
+    assert.match((await failure.json()).message, /DEB-Worker.*502/);
+    role = 'admin';
+    await Promise.all(background);
+    const health = await call('health');
+    assert.equal(health.status, 200);
+    const healthData = await health.json();
+    assert.equal(healthData.healthSchema,1);
+    assert.equal(healthData.workerVersion,'version-fixture');
+    assert.equal(healthData.schedule.browserWorkerTokenPresent,true);
+    assert.ok(!JSON.stringify(healthData).includes('test-upstream-secret'));
+    assert.deepEqual(Object.keys(healthData.quotas).sort(), ['calendar', 'deb', 'logos']);
+    assert.equal(healthData.routing, undefined);
+    assert.equal(healthData.routingMetrics, undefined);
+    assert.equal(healthData.browserRun.usedSeconds, 0);
+    role = 'referee';
+    const location = 'Eisstadion - 12345,Teststadt,Bahnhofstraße 3,';
+    assert.equal((await call('venues',{locations:[location]})).status,200);
+    assert.deepEqual((await (await call('venues')).json()).rows,[]);
+    assert.equal((await call('venues/review')).status,403);
+    role = 'admin';
+    const review = await (await call('venues/review')).json();
+    assert.equal(review.rows[0].address17.street,'Bahnhofstraße');
+    assert.equal(review.rows[0].calendarCandidate,true);
+    delete env.BUDGET;
+    const degraded = await call('health');
+    assert.equal(degraded.status,200);
+    assert.match((await degraded.json()).issues.join(' '), /Bindung BUDGET/);
+    await Promise.all(background);
+  } finally { global.fetch = original; }
+});
+
+test('shares private EasyRef cache hits, preserves the last good calendar and reports separate limits', async () => {
+  const {default:worker, Budget} = await import('../worker/index.mjs');
+  const former = global.fetch;
+  const clock = Date.now;
+  let now = clock(), upstream = 0, mode = 200, browserReads = 0;
+  Date.now = () => now;
+  const env = {SUPABASE_URL:'https://supabase.example.invalid', SUPABASE_PUBLISHABLE_KEY:'fixture', CALENDAR_DAILY_LIMIT:'3',
+    BROWSER:{async limits() { browserReads++; }}};
+  env.BUDGET = budgetFixture(Budget, env);
+  const link = 'https://easyref.gamepitch.net/private-a.ics';
+  const ics = 'BEGIN:VCALENDAR\nEND:VCALENDAR';
+  global.fetch = async (input, options) => {
+    const url = new URL(input);
+    if (url.hostname === 'supabase.example.invalid') return Response.json({status:'active', role:'admin',
+      id:'00000000-0000-4000-8000-00000000000' + (options.headers.Authorization.includes('first') ? '1' : '2')});
+    assert.equal(url.hostname, 'easyref.gamepitch.net');
+    assert.equal(options.headers.Authorization, undefined);
+    upstream++;
+    if (mode === 304) {
+      assert.equal(options.headers['If-None-Match'], '"fixture"');
+      return new Response(null, {status:304});
+    }
+    return new Response(mode === 200 ? ics : '', {status:mode, headers:{ETag:'"fixture"'}});
+  };
+  const call = (account, url = link) => worker.fetch(new Request('https://preview.example.invalid/api/refpro/' + (url ? 'calendar' : 'health'), {
+    method:url ? 'POST' : 'GET', headers:{Authorization:'Bearer ' + account.repeat(15), 'Content-Type':'application/json'},
+    body:url ? JSON.stringify({url}) : undefined
+  }), env, {});
+  try {
+    const responses = await Promise.all([call('first'), call('first'), call('first')]);
+    for (const result of responses) {
+      const body = await result.json();
+      assert.equal(body.ics, ics, JSON.stringify(body));
+    }
+    assert.equal(upstream, 1);
+    now += 16 * 60_000;
+    mode = 304;
+    assert.equal((await (await call('first')).json()).fetchedAt, now);
+    now += 16 * 60_000;
+    mode = 502;
+    const last = await (await call('first')).json();
+    assert.equal(last.ics, ics);
+    assert.equal(last.stale, true);
+    assert.equal((await call('second')).status, 429);
+    assert.equal((await (await call('second')).json()).code, 'EASYREF_GLOBAL_LIMIT');
+    const changed = await call('first', 'https://easyref.gamepitch.net/private-b.ics');
+    assert.equal((await changed.json()).ics, undefined);
+    assert.equal(upstream, 3);
+    assert.equal(browserReads, 0);
+    const {quotas} = await (await call('first', null)).json();
+    assert.equal(quotas.calendar.used, 3);
+    assert.equal(quotas.calendar.remaining, 0);
+    assert.equal(quotas.calendar.perAccountLimit, 12);
+    assert.equal(quotas.deb.used, 0);
+    env.CALENDAR_DAILY_LIMIT = '900';
+    mode = 200;
+    for (let i = 0; i < 9; i++) assert.equal((await call('first', link + '?change=' + i)).status, 200);
+    assert.equal((await (await call('first', link + '?account')).json()).code, 'EASYREF_ACCOUNT_LIMIT');
+    mode = 429;
+    assert.equal((await (await call('second', link + '?provider')).json()).code, 'EASYREF_PROVIDER_LIMIT');
+    assert.equal((await (await call('second', link + '?provider-paused')).json()).code, 'EASYREF_PROVIDER_PAUSE');
+    assert.equal(upstream, 13);
+  } finally { global.fetch = former; Date.now = clock; }
+});
+
+test('browser budget blocks upstream sessions at the free limit, preserves feed access and resets per UTC day', async () => {
+  const {default: worker, Budget} = await import('../worker/index.mjs');
+  const {nextUtcDay} = await import('../worker/browser-quota.mjs');
+  const original = global.fetch, clock = Date.now;
+  const uid = '00000000-0000-4000-8000-000000000001';
+  const env = {
+    SUPABASE_URL: 'https://supabase.example.invalid',
+    SUPABASE_PUBLISHABLE_KEY: 'public-fixture',
+    DEB_ACCESS_ENABLED: 'true',
+    DEB_UPSTREAM: 'https://referee-pro-deb.reindlflorian2.workers.dev',
+    DEB_UPSTREAM_TOKEN: 'test-secret',
+    DEB_FEED_URL: 'https://feed.example.invalid/games.json'
+  };
+  let used = 612, now = Date.UTC(2026,11,10,8), upstreams = 0, feedReads = 0, opaque = false, sessions = [];
+  Date.now = () => now;
+  env.BROWSER = {
+    async limits() {
+      return {usedBrowserTimeSeconds: used, activeSessions: sessions, maxConcurrentSessions: 3,
+        allowedBrowserAcquisitions: 1, timeUntilNextAllowedBrowserAcquisition: 0};
+    }
+  };
+  env.BUDGET = budgetFixture(Budget, env);
+  global.fetch = async raw => {
+    const url = new URL(raw);
+    if (url.hostname === 'supabase.example.invalid') return Response.json({id: uid, status: 'active', role: 'admin'});
+    if (url.hostname === 'feed.example.invalid') { feedReads++; return Response.json({games: []}); }
+    assert.equal(url.hostname, 'referee-pro-deb.reindlflorian2.workers.dev');
+    upstreams++;
+    if (opaque) return Response.json({error: 'Browser time limit exceeded for today'}, {status: 502});
+    return Response.json({success: true, competitions: []});
+  };
+  const fetchEndpoint = path => worker.fetch(new Request('https://refpro.example.invalid/api/refpro/' + path,
+    {headers: {Authorization: 'Bearer ' + 'token.'.repeat(12)}}), env, {waitUntil() {}});
+  try {
+    assert.equal(nextUtcDay(Date.UTC(2026, 11, 9, 23, 59, 59)), Date.UTC(2026, 11, 10));
+    const stopped = await fetchEndpoint('deb/competitions');
+    assert.equal(stopped.status, 429);
+    assert.equal((await stopped.json()).code, 'BROWSER_EXHAUSTED');
+    assert.ok(+stopped.headers.get('Retry-After') > 0);
+    assert.equal(upstreams, 0);
+    used = 0;
+    assert.equal((await fetchEndpoint('deb/competitions')).status, 429);
+    assert.equal((await fetchEndpoint('deb/feed')).status, 200);
+    assert.equal(feedReads, 1);
+    now = nextUtcDay(now) + 60_000;
+    used = 466;
+    const reserve = await fetchEndpoint('deb/competitions');
+    assert.equal((await reserve.json()).code, 'BROWSER_RESERVE');
+    assert.equal(upstreams, 0);
+    now = nextUtcDay(now) + 60_000;
+    used = undefined;
+    const unverified = await fetchEndpoint('deb/competitions');
+    assert.equal(unverified.status, 503);
+    assert.equal((await unverified.json()).code, 'BROWSER_UNAVAILABLE');
+    assert.equal(upstreams, 0);
+    now = nextUtcDay(now) + 60_000;
+    used = 460;
+    sessions = [{id:'other-worker-session'}];
+    assert.equal((await (await fetchEndpoint('deb/competitions')).json()).code,'BROWSER_INFLIGHT');
+    sessions = [];
+    assert.equal((await fetchEndpoint('deb/competitions')).status, 200);
+    const rate = await fetchEndpoint('deb/competitions');
+    assert.equal((await rate.json()).code, 'BROWSER_RATE');
+    assert.equal(upstreams, 1);
+    now = nextUtcDay(now) + 60_000;
+    opaque = true;
+    const wrapped = await fetchEndpoint('deb/competitions');
+    assert.equal(wrapped.status, 429);
+    assert.equal((await wrapped.json()).code, 'BROWSER_EXHAUSTED');
+    assert.equal((await fetchEndpoint('deb/competitions')).status, 429);
+    assert.equal(upstreams, 2);
+    const {browserRun} = await (await fetchEndpoint('health')).json();
+    assert.equal(browserRun.state, 'exhausted');
+    assert.equal(browserRun.usedSeconds, 460);
+    assert.equal(browserRun.limitSeconds, 600);
+    assert.equal(browserRun.stopSeconds,540);
+  } finally { global.fetch = original; Date.now = clock; }
+});
+
+test('shares the authorized schedule snapshot across accounts and returns 304 without new upstream reads', async () => {
+  const {default:worker, Budget} = await import('../worker/index.mjs');
+  const original = global.fetch;
+  const env = {SUPABASE_URL:'https://supabase.example.invalid', SUPABASE_PUBLISHABLE_KEY:'fixture',
+    DEB_FEED_URL:'https://feed.example.invalid/fixtures', DEB_FEED_TOKEN:'test-feed-token', DEB_ACCESS_ENABLED:'true'};
+  env.BUDGET = budgetFixture(Budget, env);
+  let requests = 0;
+  global.fetch = async (input, options) => {
+    const url = new URL(input);
+    if (url.hostname === 'supabase.example.invalid') return Response.json({status:'active', role:'referee',
+      id:options.headers.Authorization.includes('first') ? '00000000-0000-4000-8000-000000000001' : '00000000-0000-4000-8000-000000000002'});
+    assert.equal(url.hostname, 'feed.example.invalid');
+    assert.equal(options.headers.Authorization, 'Bearer test-feed-token');
+    requests++;
+    return Response.json({coverage:{from:'2026-12-01', to:'2027-01-08', complete:true}, games:[
+      {id:'match-1', org:'BEV', league:'Landesliga', home:'Test Heim', away:'Test Gast', date:'2027-01-08', time:'19:30',
+        scheduleSource:'https://deb-online.live/liga/lev/bev/senioren/', privateField:'discard'}
+    ]});
+  };
+  const fetchSchedule = (name, etag) => worker.fetch(new Request('https://preview.example.invalid/api/refpro/deb/feed',
+    {headers:{Authorization:'Bearer ' + name.repeat(15), ...(etag ? {'If-None-Match':etag} : {})}}), env, {});
+  try {
+    const results = await Promise.all([fetchSchedule('first'), fetchSchedule('second')]);
+    const data = await results[0].json();
+    assert.equal(data.games[0].league, 'Landesliga');
+    assert.equal(data.games[0].privateField, undefined);
+    assert.equal(results[1].status, 200);
+    assert.equal((await fetchSchedule('second', results[1].headers.get('ETag'))).status, 304);
+    assert.equal(requests, 1);
+    env.DEB_ACCESS_ENABLED = 'false';
+    assert.equal((await fetchSchedule('first')).status, 503);
+    assert.equal(requests, 1);
+  } finally { global.fetch = original; }
+});
+
+test('shares legacy schedules and official results, rotates sources and keeps the browser quota', async () => {
+  const {default:worker, Budget} = await import('../worker/index.mjs');
+  const originalFetch = global.fetch, originalNow = Date.now;
+  const firstUrl = 'https://deb-online.live/liga/herren/oberliga-sued/?divisionId=21614';
+  const secondUrl = 'https://deb-online.live/liga/herren/u20-dnl/?divisionId=21358';
+  const coverage = {from:'2026-12-10', to:'2026-12-16', complete:true};
+  const sources = [{url:firstUrl, league:'Oberliga Süd', org:'DEB', phase:'Hauptrunde'},
+    {url:secondUrl, league:'DNL', org:'DEB', division:'Division 2', age:'U20'}];
+  const configure = sourceList => JSON.stringify({sources:sourceList, coverage});
+  let now = Date.UTC(2026, 11, 12), used = 0;
+  const env = {SUPABASE_URL:'https://supabase.example.invalid', SUPABASE_PUBLISHABLE_KEY:'fixture',
+    DEB_ACCESS_ENABLED:'false', DEB_UPSTREAM:'https://referee-pro-deb.reindlflorian2.workers.dev', DEB_UPSTREAM_TOKEN:'fixture-token',
+    DEB_SCHEDULE_SOURCES:configure(sources), BROWSER:{async limits() {
+      return {usedBrowserTimeSeconds:used, activeSessions:[], maxConcurrentSessions:2,
+        allowedBrowserAcquisitions:1, timeUntilNextAllowedBrowserAcquisition:0};
+    }}};
+  env.BUDGET = budgetFixture(Budget, env);
+  const requests = [], routes = [];
+  Date.now = () => now;
+  global.fetch = async (input, options) => {
+    const url = new URL(input);
+    if (url.hostname === 'supabase.example.invalid') return Response.json({status:'active', role:'referee',
+      id:options.headers.Authorization.includes('first') ? '00000000-0000-4000-8000-000000000001' : '00000000-0000-4000-8000-000000000002'});
+    assert.equal(url.hostname, 'referee-pro-deb.reindlflorian2.workers.dev');
+    assert.equal(options.headers.Authorization, 'Bearer fixture-token');
+    const target = url.searchParams.get('url');
+    requests.push(target);
+    routes.push(url.pathname);
+    if (url.pathname === '/results') return Response.json({success:true, games:[{id:'first-fixture', hs:2, as:1,
+      periods:'(0:0,1:1,0:0,0:0,1:0)', finish:'SO', source:'https://deb-online.live/spielbericht/?gameId=first-fixture'}]});
+    assert.equal(url.pathname, '/schedule');
+    return Response.json({success:true, games:[{id:target === firstUrl ? 'first-fixture' : 'second-fixture',
+      date:'Fr. 11.12.2026', time:'19:30 Uhr', home:'Test Heim', away:'Test Gast', venue:'Testarena', token:'discarded'}]});
+  };
+  const fetchSchedule = (name, etag) => worker.fetch(new Request('https://preview.example.invalid/api/refpro/deb/feed',
+    {headers:{Authorization:'Bearer ' + name.repeat(15), ...(etag ? {'If-None-Match':etag} : {})}}), env, {});
+  try {
+    assert.equal((await fetchSchedule('first')).status, 503);
+    assert.deepEqual(requests, []);
+    env.DEB_ACCESS_ENABLED = 'true';
+    env.DEB_SCHEDULE_SOURCES = configure([{...sources[0], url:'https://example.invalid/schedule'}]);
+    assert.equal((await fetchSchedule('first')).status, 503);
+    assert.deepEqual(requests, []);
+    env.DEB_SCHEDULE_SOURCES = configure(sources);
+    const [initial, shared] = await Promise.all([fetchSchedule('first'), fetchSchedule('second')]);
+    assert.equal(initial.status, 200);
+    const partial = await initial.json();
+    assert.equal(partial.coverage, null);
+    assert.equal(partial.games[0].token, undefined);
+    assert.equal(partial.games[0].time, '19:30');
+    assert.equal((await fetchSchedule('second', shared.headers.get('ETag'))).status, 304);
+    assert.deepEqual(requests, [firstUrl]);
+    now += 16 * 60_000;
+    const full = await (await fetchSchedule('second')).json();
+    assert.deepEqual(full.coverage, coverage);
+    assert.deepEqual(full.games.map(game => game.league), ['Oberliga Süd','DNL']);
+    assert.equal(full.games[1].division, 'Division 2');
+    assert.deepEqual(requests, [firstUrl, secondUrl]);
+    now += 16 * 60_000;
+    const finalized = await (await fetchSchedule('first')).json();
+    const result = finalized.games.find(game => game.id === 'first-fixture');
+    assert.deepEqual(routes, ['/schedule','/schedule','/results']);
+    assert.deepEqual([result.status,result.hs,result.as,result.periods,result.overtime,result.shootout],
+      ['Beendet',2,1,'0:0 · 1:1 · 0:0','0:0','1:0']);
+    assert.equal(result.report, 'https://deb-online.live/spielbericht/?gameId=first-fixture');
+    used = 600;
+    now += 86400_000;
+    const cached = await fetchSchedule('second');
+    assert.equal(cached.headers.get('X-RefPro-Schedule-Stale'), '1');
+    assert.equal((await cached.json()).games.length, 2);
+    assert.deepEqual(requests, [firstUrl, secondUrl, firstUrl]);
+  } finally { global.fetch = originalFetch; Date.now = originalNow; }
+});
+
+test('shares licensed original logos, checks publication and never forwards user-provided asset URLs', async () => {
+  const {default:worker, Budget} = await import('../worker/index.mjs');
+  const original = global.fetch;
+  const image = require('node:fs').readFileSync(require('node:path').join(__dirname, '../icon.png'));
+  const club = 'bad-toelz';
+  const asset = RefProDebLogos[club].asset;
+  const env = {SUPABASE_URL:'https://supabase.example.invalid', SUPABASE_PUBLISHABLE_KEY:'fixture'};
+  env.BUDGET = budgetFixture(Budget, env);
+  let downloads = 0, central = null, account = 'active';
+  global.fetch = async (input, options) => {
+    const url = new URL(input);
+    if (url.pathname === '/rest/v1/rpc/rp17_profile') return Response.json({status:account, role:'referee', id:'00000000-0000-4000-8000-000000000001'});
+    if (url.pathname === '/rest/v1/rpc/rp17_get_content') return Response.json({value:central});
+    assert.equal(url.href, asset);
+    assert.equal(options.redirect, 'manual');
+    assert.equal(options.headers.Authorization, undefined);
+    downloads++;
+    return new Response(image, {headers:{'Content-Type':'image/png', ETag:'"source-png"'}});
+  };
+  const request = (clubs, token = 'token.'.repeat(12)) => worker.fetch(new Request('https://preview.example.invalid/api/refpro/logos', {
+    method:'POST', headers:{'Content-Type':'application/json', Authorization:'Bearer ' + token},
+    body:JSON.stringify({clubs, asset:'https://example.invalid/ignore'})
+  }), env, {});
+  try {
+    assert.equal((await request([club], 'missing')).status, 401);
+    assert.deepEqual((await (await request(['unmapped-team'])).json()).logos, []);
+    const results = await Promise.all([request([club]), request([club])]);
+    const [{logos:[first]}, {logos:[second]}] = await Promise.all(results.map(item => item.json()));
+    assert.equal(downloads, 1);
+    assert.equal(first.data, 'data:image/png;base64,' + image.toString('base64'));
+    assert.equal(second.data, first.data);
+    assert.ok(first.refresh < first.until);
+    central = {clubLogosEnabled:false};
+    assert.deepEqual((await (await request([club])).json()).logos, []);
+    account = 'blocked';
+    assert.equal((await request([club])).status, 403);
+    assert.equal(downloads, 1);
+  } finally { global.fetch = original; }
+});
+
+test('revalidates cached DEB LIVE artwork conditionally and preserves the original through a source pause', async () => {
+  const {cachedClubLogo} = await import('../worker/club-logos.mjs');
+  const original = global.fetch;
+  const asset = RefProDebLogos.fuessen.asset;
+  const image = require('node:fs').readFileSync(require('node:path').join(__dirname, '../icon.png'));
+  let saved, pause, responses = 0;
+  const state = {storage:{async get() { return saved; }, async put(_, value) { saved = value; }, async setAlarm() {}}};
+  const helpers = {response:(data, status=200) => Response.json(data, {status}), boundedBody:async body => new Uint8Array(await new Response(body).arrayBuffer()),
+    reserve:async () => {}, retryAfter:Number, pause:async value => { pause = value; }};
+  global.fetch = async (_, options) => {
+    responses++;
+    if (responses > 1) assert.equal(options.headers['If-None-Match'], '"source-png"');
+    if (responses === 3) return new Response(null, {status:429, headers:{'Retry-After':'7200'}});
+    if (responses === 2) return new Response(null, {status:304});
+    return new Response(image, {headers:{'Content-Type':'image/png', ETag:'"source-png"'}});
+  };
+  try {
+    const first = await (await cachedClubLogo(state, asset, helpers)).json();
+    saved.next = 0;
+    const fresh = await (await cachedClubLogo(state, asset, helpers)).json();
+    assert.equal(fresh.data, first.data);
+    saved.next = 0;
+    const delayed = await (await cachedClubLogo(state, asset, helpers)).json();
+    assert.equal(delayed.data, first.data);
+    assert.equal(pause, 7_200_000);
+    await cachedClubLogo(state, asset, helpers);
+    assert.equal(responses, 3);
+  } finally { global.fetch = original; }
+});

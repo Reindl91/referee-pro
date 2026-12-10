@@ -1,0 +1,123 @@
+.rp17-auth { max-width: 470px; margin: 22px auto; }
+.rp17-auth h1 { font-size: clamp(24px, 6vw, 34px); letter-spacing: -.5px; }
+.rp17-auth label { margin-top: 16px; }
+.rp17-check { display: flex; align-items: baseline; gap: .55rem; font-size: .88rem; line-height: 1.4; }
+.rp17-check input, label.card input[type=checkbox] { width: auto; accent-color: var(--accent); flex: 0 0 auto; }
+[hidden] { display: none !important; }
+.rp17-login-call { display: flex; justify-content: space-between; align-items: center; gap: 12px; }
+.rp17-fields { display: grid; grid-template-columns: repeat(auto-fit, minmax(138px, 1fr)); gap: 12px; }
+.rp17-sensitive .row { margin-top: 6px; }
+.rp17-sensitive textarea { flex: 1 1 185px; min-height: 44px; resize: vertical; }
+.rp17-sensitive [aria-invalid="true"] { border-color: #b81928; }
+.rp17-field-error:empty { display: none; }
+.rp17-kpis { grid-template-columns: repeat(auto-fit, minmax(145px, 1fr)); margin-block: 14px; }
+.rp17-kpis .metric { font-size: clamp(18px, 3.9vw, 26px); overflow-wrap: anywhere; }
+.rp17-tax label { max-width: 200px; margin-bottom: 12px; }
+.rp17-official { display: grid; gap: 5px; justify-items: start; margin-block: 8px; }
+.rp17-official:empty { display: none; }
+.rp17-trip legend { font-weight: 650; }
+.rp17-trip [data-trip-map] { margin-top: 12px; }
+.rp17-personal-route { border-top: 1px solid var(--line); padding-block: 12px; }
+details > summary { cursor: pointer; font-weight: 650; }
+#rp17-conflict-banner { overflow-wrap: anywhere; }
+fieldset { border: 1px solid var(--line); border-radius: 10px; margin: 12px 0; min-width: 0; overflow-wrap: anywhere; }
+button:focus-visible, .btn:focus-visible, a:focus-visible, summary:focus-visible { outline: 3px solid var(--gold); outline-offset: 3px; }
+@media (max-width: 480px) {
+  .rp17-fields { grid-template-columns: repeat(2, minmax(0, 1fr)); }
+  .rp17-auth .row button { min-height: 44px; }
+}
+@media print {
+  .rp17-no-print { display: none !important; }
+  .rp17-print .stat-table { overflow: visible; }
+  .rp17-print table { font-size: 8pt; white-space: normal; }
+  .rp17-print h3 { break-after: avoid; }
+  .rp17-print tr { break-inside: avoid; }
+}
+.rp17-club-title, .rp17-club-team { display: flex; align-items: center; flex-wrap: wrap; gap: .45rem; }
+.rp17-club-title { overflow-wrap: anywhere; }
+.rp17-club-team { flex-wrap: nowrap; min-width: 0; }
+.rp17-club-team > span:last-child { min-width: 0; }
+.rp17-club-vs { opacity: .65; }
+.rp17-club-badge { display: inline-grid; place-items: center; position: relative; flex: 0 0 34px; width: 34px; height: 34px; border: 1px solid var(--line); border-radius: 9px; overflow: hidden; }
+.rp17-club-badge img { position: absolute; inset: 0; width: 100%; height: 100%; object-fit: contain; padding: 2px; background: var(--panel); }
+.rp17-club-placeholder { color: var(--muted); font-size: .75rem; }
+.rp17-club-stat { list-style: none; padding: 0; }
+.rp17-club-stat li { display: grid; grid-template-columns: 34px 1fr auto; align-items: center; gap: .65rem; padding: .4rem 0; border-top: 1px solid var(--line); }
+.rp17-import-sheet { border-block: 1px solid var(--line); padding-block: .65rem; }
+.rp17-import-sheet select { max-width: 100%; }
+.rp17-visually-hidden { position: absolute; width: 1px; height: 1px; overflow: hidden; clip-path: inset(50%); white-space: nowrap; }
+.rp17-import-name { overflow-wrap: anywhere; }
+.rp17-import-summary { display: grid; grid-template-columns: repeat(auto-fit, minmax(132px, 1fr)); gap: .65rem; }
+.rp17-import-summary > div { padding: .8rem; border: 1px solid var(--line); border-radius: 12px; }
+.rp17-import-summary dt { color: var(--muted); font-size: .85rem; }
+.rp17-import-summary dd { margin: .25rem 0 0; font-size: clamp(1.05rem, 3vw, 1.4rem); font-weight: 700; font-variant-numeric: tabular-nums; }
+.rp17-import-review { padding: .65rem 0; border-top: 1px solid var(--line); }
+.rp17-import-review :is(h3, p) { margin: .35rem 0; }
+#modal :is([data-import-review], [data-import-advanced]) { margin-block: .8rem; }
+.rp17-club-badge { flex-basis: var(--rp17-logo-size, 34px); width: var(--rp17-logo-size, 34px); height: var(--rp17-logo-size, 34px); }
+.rp17-club-detail { --rp17-logo-size: clamp(42px, 11vw, 58px); }
+.rp17-match-result { --rp17-logo-size: clamp(44px, 12vw, 66px); display: grid; grid-template-columns: minmax(0, 1fr) auto minmax(0, 1fr); align-items: center; gap: .6rem; padding: .5rem 0; }
+.rp17-match-result .metric { white-space: nowrap; text-align: center; }
+.rp17-score-team { display: grid; justify-items: center; align-content: start; gap: .35rem; min-width: 0; text-align: center; overflow-wrap: anywhere; }
+.rp17-game-result { text-align: center; padding: .5rem 0; }
+.rp17-game-result a { margin-top: .5rem; }
+.rp17-result-lines { display: grid; gap: .25rem; }
+.rp17-game-summary { display: grid; grid-template-columns: repeat(auto-fit,minmax(125px,1fr)); gap: .65rem; }
+.rp17-game-summary div { padding: .65rem; border: 1px solid var(--line); border-radius: 12px; }
+.rp17-game-summary dt { font-size: .82rem; color: var(--muted); }
+.rp17-game-summary dd { margin: .25rem 0 0; font-weight: 650; }
+.rp17-secondary-actions { margin-top: .8rem; }
+.rp17-secondary-actions summary { width: fit-content; color: var(--muted); cursor: pointer; padding: .4rem 0; }
+.rp17-editor-group { min-inline-size: 0; border: 1px solid var(--line); border-radius: 12px; margin: .85rem 0; padding: .65rem; }
+.rp17-editor-group legend { padding-inline: .35rem; font-weight: 650; }
+[data-game-card] { cursor: pointer; }
+[data-game-card]:focus-within { outline: 2px solid var(--accent); outline-offset: 2px; }
+.rp17-navigation { padding: .75rem; margin-block: .85rem; border: 1px solid var(--line); border-radius: 12px; }
+.rp17-navigation h3 { margin: 0 0 .4rem; }
+.rp17-navigation address { font-style: normal; }
+.rp17-navigation a, .rp17-easyref-actions button { min-height: 44px; }
+.rp17-easyref-list { display: grid; gap: .6rem; margin-bottom: .75rem; }
+.rp17-easyref-row { border: 1px solid var(--line); border-radius: 12px; padding: .65rem; }
+.rp17-easyref-row > label { display: flex; align-items: center; gap: .65rem; margin: 0; color: var(--ink); }
+.rp17-easyref-row > label > input { flex: 0 0 auto; width: auto; margin: 0; }
+.rp17-easyref-row > label > span:nth-last-child(2) { flex: 1; min-width: 0; overflow-wrap: anywhere; }
+.rp17-easyref-row strong { display: flex; flex-wrap: wrap; align-items: center; gap: .4rem; }
+.rp17-easyref-row small { display: block; margin-top: .3rem; }
+.rp17-easyref-actions { position: sticky; bottom: -.25rem; padding: .45rem 0; background: var(--panel); }
+
+.rp17-fixture { display:grid; gap:1rem; padding:clamp(.95rem,3vw,1.35rem); border-radius:1rem; }
+.rp17-fixture-next { border-color:var(--accent); background:linear-gradient(130deg,color-mix(in srgb,var(--accent) 10%,var(--panel)),var(--panel) 70%); }
+.rp17-fixture-head { display:flex; align-items:flex-start; justify-content:space-between; gap:.7rem; color:var(--ink); background:none; padding:0; border:0; }
+.rp17-fixture-head div { display:grid; gap:.25rem; }
+.rp17-fixture-head small { color:var(--muted); letter-spacing:0; }
+.rp17-fixture-head time { font-weight:750; font-variant-numeric:tabular-nums; }
+.rp17-fixture-status { font-size:.75rem; border:1px solid var(--line); padding:.3rem .55rem; border-radius:.6rem; white-space:nowrap; }
+.rp17-fixture .rp17-club-title { margin:0; }
+.rp17-fixture .rp17-club-badge { --rp17-logo-size:40px; }
+.rp17-fixture-next .rp17-club-badge { --rp17-logo-size:48px; }
+.rp17-fixture-facts { display:grid; grid-template-columns:repeat(2,minmax(0,1fr)) auto; gap:.7rem 1rem; margin:0; padding:.75rem 0 0; border-top:1px solid var(--line); }
+.rp17-fixture-facts dt { font-size:.72rem; color:var(--muted); }
+.rp17-fixture-facts dd { margin:.2rem 0 0; overflow-wrap:anywhere; }
+.rp17-fixture-fee { text-align:right; }
+.rp17-fixture-fee dd { font-weight:750; font-variant-numeric:tabular-nums; }
+.rp17-fixture footer { display:flex; flex-wrap:wrap; gap:.5rem; align-items:center; }
+.rp17-fixture footer button, .rp17-fixture footer a { min-height:44px; }
+.rp17-distance-list article { border:1px solid var(--line); border-radius:.85rem; padding:1rem; margin:.75rem 0; }
+.rp17-distance-list address { font-style:normal; color:var(--muted); }
+.rp17-venue-stats li { margin-block:.45rem; }
+@media (max-width:480px) {
+  .rp17-fixture-facts { grid-template-columns:minmax(0,1fr) auto; }
+  .rp17-fixture-fee { grid-area:1 / 2 / span 2 / 3; }
+  .rp17-fixture-status { white-space:normal; text-align:right; }
+}
+
+.rp17-fixture .rp17-game-actions { display:grid; grid-template-columns:repeat(4,minmax(0,1fr)); gap:.45rem; }
+.rp17-game-actions > :is(button,a) { text-align:center; justify-content:center; padding:.45rem .35rem; margin:0; font-size:.84rem; line-height:1.2; }
+.rp17-game-actions > :disabled { opacity:.55; cursor:default; }
+#modal progress { width:100%; accent-color:var(--accent); }
+.rp17-task-list { list-style:none; padding:0; }
+.rp17-task-list li { display:flex; align-items:center; justify-content:space-between; gap:.65rem; padding:.65rem 0; border-top:1px solid var(--line); }
+.rp17-task-list small { display:block; margin-top:.25rem; color:var(--muted); }
+@media(max-width:600px) {
+  .rp17-fixture .rp17-game-actions { grid-template-columns:repeat(2,minmax(0,1fr)); }
+}

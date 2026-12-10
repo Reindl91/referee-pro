@@ -1,0 +1,1177 @@
+const test = require('node:test');
+const assert = require('node:assert/strict');
+const fs = require('node:fs/promises');
+const {existsSync} = require('node:fs');
+const http = require('node:http');
+const path = require('node:path');
+const {chromium, devices} = require('playwright');
+require('../assets/deb-logo-sources17.js');
+
+const root = path.resolve(__dirname, '..');
+const types = {'.html': 'text/html', '.js': 'application/javascript', '.mjs': 'application/javascript', '.css': 'text/css', '.json': 'application/json', '.png': 'image/png'};
+const ids = {
+  a: '00000000-0000-4000-8000-000000000001',
+  b: '00000000-0000-4000-8000-000000000002',
+  pending: '00000000-0000-4000-8000-000000000003',
+  admin: '00000000-0000-4000-8000-000000000004'
+};
+const fakeToken = label => ['eyJhbGciOiJIUzI1NiIsInR5cCI6IkpXVCJ9',
+  Buffer.from(JSON.stringify({sub: ids[label], exp: Math.floor(Date.now() / 1000) + 3600})).toString('base64url'), 'Zml4dHVyZQ'].join('.');
+const users = Object.fromEntries(Object.entries(ids).map(([label, id]) => [label, {id, label, email: label + '@example.invalid',
+  status: label === 'pending' ? 'pending' : 'active', role: label === 'admin' ? 'admin' : 'referee'}]));
+
+async function server() {
+  const instance = http.createServer(async (req, res) => {
+    const url = new URL(req.url, 'http://localhost');
+    let location = url.pathname.endsWith('/') ? url.pathname + 'index.html' : url.pathname;
+    if (location === '/admin') { res.writeHead(308, {Location: '/admin/'}).end(); return; }
+    location = path.resolve(root, '.' + location);
+    if (!location.startsWith(root + path.sep)) return res.writeHead(403).end();
+    try {
+      res.writeHead(200, {'Content-Type': types[path.extname(location)] || 'application/octet-stream'});
+      res.end(await fs.readFile(location));
+    } catch { res.destroy(); }
+  });
+  await new Promise(resolve => instance.listen(0, '127.0.0.1', resolve));
+  return {instance, url: 'http://127.0.0.1:' + instance.address().port};
+}
+function mocks() {
+  const snapshots = new Map(), blobs = new Map();
+  let activeContent = {revision: 0, value: null};
+  let failures = 0;
+  let registered = 0;
+  let recovered = 0;
+  let passwordChanged = false;
+  const getIdentity = request => {
+    const encoded = (request.headers().authorization || '').split('.')[1] || '';
+    try {
+      const identifier = JSON.parse(Buffer.from(encoded, 'base64url')).sub;
+      return Object.values(users).find(user => user.id === identifier);
+    } catch { return undefined; }
+  };
+  const makeSession = label => ({access_token: fakeToken(label), token_type: 'bearer', expires_in: 3600,
+    refresh_token: 'fixture-refresh-' + label, user: {id: ids[label], email: users[label].email, app_metadata: {}, user_metadata: {}, aud: 'authenticated'}});
+
+  async function intercept(route) {
+    const request = route.request(), url = new URL(request.url()), method = request.method();
+    const cors = {'access-control-allow-origin': '*', 'access-control-allow-methods': 'GET,POST,PUT,DELETE,OPTIONS',
+      'access-control-allow-headers': '*'};
+    const reply = (json, status = 200) => route.fulfill({status, json, headers: cors});
+    const forbidden = () => reply({code: '42501', message: 'RefPro: Zugriff verweigert.'}, 403);
+    if (method === 'OPTIONS') return route.fulfill({status: 204, headers: cors});
+    if (url.pathname === '/auth/v1/settings') return reply({passkeys_enabled: false});
+    if (url.pathname === '/auth/v1/signup') { registered++; return reply({user: {id: ids.pending, email: 'neu@example.invalid'}}); }
+    if (url.pathname === '/auth/v1/recover') { recovered++; return reply({}); }
+    if (url.pathname === '/auth/v1/verify') return reply(makeSession('a'));
+    if (url.pathname === '/auth/v1/token') {
+      const body = request.postDataJSON();
+      const label = body.email?.split('@')[0] || body.refresh_token?.replace('fixture-refresh-', '');
+      return users[label] ? reply(makeSession(label)) : reply({error_code: 'invalid_credentials', message: 'Invalid credentials'}, 400);
+    }
+    const identity = getIdentity(request);
+    if (url.pathname === '/auth/v1/user') {
+      if (!identity) return forbidden();
+      if (method === 'PUT') { passwordChanged = true; return reply(makeSession(identity.label).user); }
+      return reply(makeSession(identity.label).user);
+    }
+    if (url.pathname === '/auth/v1/logout') return route.fulfill({status: 204, headers: cors});
+    if (url.pathname.startsWith('/rest/v1/rpc/')) {
+      const rpc = url.pathname.split('/').at(-1);
+      const body = request.postDataJSON() || {};
+      if (!identity) return forbidden();
+      if (rpc === 'rp17_profile') return reply({id: identity.id, status: identity.status, role: identity.role});
+      if (identity.status !== 'active') return forbidden();
+      if (rpc === 'rp17_get_content') return reply(activeContent);
+      const previous = snapshots.get(identity.id) ?? {revision: 0, snapshot: null};
+      if (rpc === 'rp17_pull') return reply(previous);
+      if (rpc === 'rp17_push') {
+        if (failures > 0) { failures--; return reply({code: 'TEST', message: 'Temporary fixture error'}, 503); }
+        if (body.p_revision !== previous.revision) return reply({conflict: true, revision: null});
+        const revision = previous.revision + 1;
+        snapshots.set(identity.id, {revision, snapshot: body.p_snapshot});
+        return reply({conflict: false, revision});
+      }
+      if (identity.role !== 'admin') return forbidden();
+      if (rpc === 'rp17_admin_users') return reply(Object.values(users));
+      if (rpc === 'rp17_admin_status') return reply({users: 4, documents: blobs.size, bytes: 42});
+      if (rpc === 'rp17_admin_set_status') {
+        const target = Object.values(users).find(user => user.id === body.p_user && user.role === 'referee');
+        if (target) target.status = body.p_status;
+        return reply(!!target);
+      }
+      if (rpc === 'rp17_publish') {
+        if (body.p_revision !== activeContent.revision) return reply({conflict: true, revision: null});
+        activeContent = {revision: activeContent.revision + 1, value: body.p_value};
+        return reply({conflict: false, revision: activeContent.revision});
+      }
+    }
+    if (url.pathname.startsWith('/storage/v1/object/')) {
+      const pieces = url.pathname.split('/'), index = pieces.indexOf('rp-documents');
+      const object = pieces.slice(index + 1).join('/');
+      if (!identity || identity.status !== 'active' || !object.startsWith(identity.id + '/')) return forbidden();
+      if (method === 'POST') {
+        if (blobs.has(object)) return reply({statusCode: '409', error: 'Duplicate', message: 'Duplicate'}, 409);
+        const headers = request.headers();
+        const raw = request.postDataBuffer();
+        let data = raw;
+        if (headers['content-type']?.startsWith('multipart/form-data')) {
+          const form = await new Request('http://127.0.0.1/', {method: 'POST', headers: {'Content-Type': headers['content-type']}, body: raw}).formData();
+          data = Buffer.from(await form.getAll('').find(value => typeof value === 'object').arrayBuffer());
+        }
+        blobs.set(object, data);
+        return reply({Key: 'rp-documents/' + object});
+      }
+      if (blobs.has(object)) return route.fulfill({status: 200, body: blobs.get(object), headers: {...cors, 'content-type': 'application/octet-stream'}});
+      return reply({message: 'Fixture object missing'}, 404);
+    }
+    return reply({message: 'Unhandled fixture route ' + url.pathname}, 404);
+  }
+
+  return {intercept, snapshots, blobs, get registered() { return registered; }, get recovered() { return recovered; },
+    get passwordChanged() { return passwordChanged; }, failNext: () => { failures++; }};
+}
+
+const visible = async locator => locator.waitFor({state: 'visible', timeout: 15_000});
+const nav = (page, name) => page.locator('#nav').getByRole('button', {name:new RegExp(name,'i')}).click();
+const clickConfirm = page => page.on('dialog', dialog => dialog.accept());
+const skipAssistant = new WeakSet();
+async function login(page, url, label, firstLogin = false) {
+  if (!firstLogin && !skipAssistant.has(page)) {
+    skipAssistant.add(page);
+    await page.addLocatorHandler(page.locator('#modal').getByRole('button',{name:'Später fortsetzen'}),
+      button => button.click());
+  }
+  if (page.url() !== url + '/') await page.goto(url);
+  await visible(page.locator('#rp17-auth-form, .rp17-login-call').first());
+  const local = page.getByRole('button', {name: 'Anmelden', exact: true});
+  if (!(await page.locator('#rp17-auth-form').count())) {
+    await local.waitFor({state: 'visible', timeout: 10_000});
+    await local.click();
+  }
+  assert.equal(await page.getByLabel('E-Mail-Adresse', {exact: true}).getAttribute('autocomplete'), 'username');
+  assert.equal(await page.getByLabel('Passwort', {exact: true}).getAttribute('autocomplete'), 'current-password');
+  await page.getByLabel('E-Mail-Adresse', {exact: true}).fill(label + '@example.invalid');
+  await page.getByLabel('Passwort', {exact: true}).fill('Testpasswort-123');
+  await page.locator('#rp17-auth-form').getByRole('button', {name: 'Anmelden', exact: true}).click();
+}
+async function waitSynced(page) {
+  try {
+    await page.waitForFunction(() => /Abgeglichen/.test(document.querySelector('#rp17-sync-status')?.textContent || ''), null, {timeout: 15_000});
+  } catch (error) {
+    const status = await page.locator('#rp17-sync-status').textContent();
+    throw new Error('Synchronisierung im Browsertest · ' + status, {cause: error});
+  }
+}
+
+test('mobile and desktop app migrate, synchronize, resolve conflicts and export real files', {timeout: 120_000}, async () => {
+  const {instance, url} = await server();
+  const executablePath = process.env.REFPRO_CHROMIUM || (existsSync('/usr/bin/chromium') ? '/usr/bin/chromium' : undefined);
+  const browser = await chromium.launch({executablePath, headless: true, args: ['--no-sandbox']});
+  const fixture = mocks(), errors = [];
+  let debReads = 0, retiredRequests = 0, logosAvailable = false, deliveredLogos = 0, healthHtml = false;
+  const originalImage = 'data:image/png;base64,' + (await fs.readFile(path.join(root, 'icon.png'))).toString('base64');
+  const contexts = [];
+  async function device(viewport) {
+    const context = await browser.newContext({...viewport, acceptDownloads: true});
+    contexts.push(context);
+    await context.route('https://ricpnsfulcepzcseylnm.supabase.co/**', fixture.intercept);
+    await context.route('**/api/refpro/**', route => {
+      const endpoint = new URL(route.request().url()).pathname;
+      if (endpoint.endsWith('/address') || endpoint.endsWith('/route')) {
+        retiredRequests++;
+        return route.abort();
+      }
+      if (endpoint === '/admin/api/refpro/health' || endpoint === '/api/refpro/health' && healthHtml) {
+        return route.fulfill({status:200, contentType:'text/html', body:'<!doctype html><title>RefPro</title>'});
+      }
+      if (endpoint === '/api/refpro/health') return route.fulfill({json: {healthSchema:1, workerVersion:'fixture-worker-version', deb: true, quotas: {
+        calendar: {used: 1, limit: 250}, deb: {used: 1, limit: 30}
+      },
+        schedule:{accessEnabled:true,browserWorkerConfigured:true,browserScheduleSources:1,legacyEndpoints:['schedule','results'],
+          settings:{dailyLimit:50,queueLimit:40,intervalMinutes:5},
+          progress:{upstream:{reachability:'reachable',authentication:'confirmed'},loadedGames:68,scheduleAt:Date.now(),
+            competitions:[{org:'DEB',league:'DNL',division:'Division 1',scheduleAt:Date.now(),resultIssue:{code:'DEB_FORMAT',message:'Ergebnisantwort nicht lesbar.'}}]}},
+        browserRun: {state: 'exhausted', usedSeconds: 612, limitSeconds: 600, activeSessions: 0, maximumSessions: 3}
+      }});
+      if (endpoint === '/api/refpro/deb/settings') {
+        assert.equal(route.request().method(),'PUT');
+        assert.deepEqual(route.request().postDataJSON(),{dailyLimit:50,queueLimit:35,intervalMinutes:5});
+        return route.fulfill({json:route.request().postDataJSON()});
+      }
+      if (endpoint.endsWith('/logos')) {
+        const ids = route.request().postDataJSON().clubs;
+        const logos = logosAvailable && ids.includes('bad-toelz') ? [{id:'bad-toelz', asset:RefProDebLogos['bad-toelz'].asset,
+          data:originalImage, refresh:Date.now() + 3600000, until:Date.now() + 86400000}] : [];
+        deliveredLogos += logos.length;
+        return route.fulfill({json:{logos}});
+      }
+      if (endpoint.endsWith('/deb/feed')) { debReads++; return route.fulfill({json: {coverage:{from:'2026-09-01', to:'2027-02-01', complete:true}, games: [{
+        id: 'fixture-official', date: '2026-09-10', time: '19:30', league: 'DEB U17', home: 'Testheim', away: 'Testgast',
+        status: 'Beendet', hs: 4, as: 3, finish: 'SO', periods: [[1, 0], [1, 2], [1, 1]],
+        source: 'https://deb-online.live/spielbericht/?gameId=fixture'
+      }, {
+        id:'future-oberliga', date:'2027-01-08', time:'19:35', league:'DEB Oberliga Süd', org:'DEB', phase:'Hauptrunde',
+        home:'Kalender Heim', away:'Kalender Gast', venue:'Eisstadion Bad Tölz', city:'Bad Tölz',
+        source:'https://deb-online.live/spielbericht/?gameId=future-oberliga'
+      }, {
+        id:'future-dnl', date:'2027-01-09', time:'19:30', league:'DEB DNL', division:'Division 2', age:'U20',
+        home:'EC Bad Tölz', away:'EV Füssen', venue:'Eisstadion Bad Tölz', city:'Bad Tölz',
+        source:'https://deb-online.live/spielbericht/?gameId=future-dnl'
+      }, {
+        id:'same-arena-u17', date:'2027-01-09', time:'19:30', league:'DEB U17', age:'U17',
+        home:'EC Bad Tölz', away:'EV Füssen', venue:'Eisstadion Bad Tölz', city:'Bad Tölz',
+        source:'https://deb-online.live/spielbericht/?gameId=same-arena-u17'
+      }, {
+        id:'same-arena-reserve', date:'2027-01-09', time:'19:33', league:'BEV U20', age:'U20', division:'Bayernliga',
+        home:'EC Bad Tölz II', away:'EV Füssen II', venue:'Eisstadion Bad Tölz', city:'Bad Tölz',
+        source:'https://deb-online.live/spielbericht/?gameId=same-arena-reserve'
+      }]}}); }
+      if (endpoint.endsWith('/calendar')) return route.fulfill({json: {ics: [
+        'BEGIN:VCALENDAR', 'VERSION:2.0', 'BEGIN:VEVENT', 'UID:fixture-ics@example.invalid',
+        'DTSTART:20270108T193000', 'SUMMARY:Kalender Heim – Kalender Gast',
+        'X-EASYREF-ROLE:HSR', 'X-EASYREF-SYSTEM:4',
+        'LOCATION:Eisstadion Bad Tölz', 'END:VEVENT', 'BEGIN:VEVENT', 'UID:club-fixture@example.invalid',
+        'DTSTART:20270109T193000', 'SUMMARY:Tölzer Löwen U20 – EV Füssen', 'END:VEVENT', 'END:VCALENDAR'
+      ].join('\r\n')}});
+      return route.fulfill({json: {success: true, games: [], competitions: [], divisions: []}});
+    });
+    const page = await context.newPage();
+    page.on('pageerror', error => errors.push(error.message));
+    clickConfirm(page);
+    return {context, page};
+  }
+
+  try {
+    const mobile = await device({...devices['iPhone 13'], defaultBrowserType: 'chromium'});
+    const {page} = mobile;
+    await mobile.context.addInitScript(() => {
+      if (localStorage.getItem('fixture-installed')) return;
+      localStorage.setItem('fixture-installed', '1');
+      localStorage.setItem('referee-pro-v1', JSON.stringify({
+        profile: {name: 'Fiktive Testperson', street: 'Teststraße 1', city: '12345 Musterstadt', season: '2026/27',
+          routeKey: 'fiktiver-alter-schluessel', cost: 0.30},
+        rates: {}, coaches: [], rules: [], games: [{id: 'legacy-game', season: '2026/27', date: '2026-09-10', time: '19:30', fee: 100,
+          status: 'Absolviert', venue: 'Eisstadion Bad Tölz', feeConfirmed: true, home: 'Testheim', away: 'Testgast', league: 'DEB U17', km: 50, hours: 2}],
+        receipts: [{id: 'old-receipt', number: 'ALT-01', net: 111, g: {id: 'legacy-game', home: 'Testheim', away: 'Testgast', date: '2026-09-10', fee: 100}, p: {name: 'Fiktiv'}}]
+      }));
+    });
+    await login(page, url, 'a');
+    await visible(page.locator('#nav button').first());
+    assert.ok(await page.evaluate(() => document.documentElement.scrollWidth <= window.innerWidth));
+    await nav(page, 'Profil');
+    await page.getByRole('button', {name: 'Lokale Daten übernehmen'}).click();
+    await page.waitForFunction(() => db.games.some(game => game.id === 'legacy-game'));
+    await page.getByRole('button', {name: 'Jetzt abgleichen'}).click();
+    await waitSynced(page);
+    assert.ok(!JSON.stringify(fixture.snapshots.get(ids.a)).includes('fiktiver-alter-schluessel'));
+    assert.equal(fixture.snapshots.get(ids.a).snapshot.db.receipts[0].net, 111);
+    const defaults = page.locator('#rp17-assignment-defaults');
+    const debClasses = defaults.locator('optgroup[label="DEB"]');
+    assert.deepEqual(await debClasses.locator('option').allTextContents(), [
+      'Oberliga','DNL Division 1','DNL Division 2','DNL Division 3','U17 Division 1','U17 Division 2','U15','DFEL'
+    ]);
+    assert.deepEqual((await defaults.locator('optgroup[label="BEV"] option').allTextContents()).slice(0,3),
+      ['Bayernliga Senioren','Landesliga Senioren','Bezirksliga Senioren']);
+    await defaults.getByLabel('Spielklasse').selectOption('DEB U17 Division 2');
+    assert.deepEqual(await defaults.getByLabel('Standardsystem').locator('option').allTextContents(),
+      ['System wählen','2-Mann-System','3-Mann-System']);
+    await defaults.getByLabel('Standardsystem').selectOption('2');
+    assert.deepEqual(await defaults.getByLabel('Standardfunktion').locator('option').allTextContents(),
+      ['Funktion wählen','Schiedsrichter']);
+    await defaults.getByLabel('Standardfunktion').selectOption('Schiedsrichter');
+    await defaults.getByRole('button', {name:'Standardeinsatz speichern'}).click();
+    await visible(defaults.getByText('DEB U17 Division 2 · 2-Mann-System · Schiedsrichter', {exact:false}));
+    await defaults.getByLabel('Spielklasse').selectOption('DEB DNL Division 2');
+    await defaults.getByLabel('Standardsystem').selectOption('3');
+    await defaults.getByLabel('Standardfunktion').selectOption('Linienrichter');
+    await defaults.getByRole('button', {name:'Standardeinsatz speichern'}).click();
+    await visible(defaults.getByText('DEB DNL Division 2 · 3-Mann-System · Linienrichter', {exact:false}));
+
+    await nav(page, 'Spiele');
+    await page.getByRole('button', {name: 'Vergangene Spiele'}).click();
+    await page.getByRole('button', {name: 'Mit DEB LIVE abgleichen'}).click();
+    await visible(page.getByText('Drittel · 1:0 · 1:2 · 1:1'));
+    await visible(page.getByText('Penaltyschießen', {exact: false}));
+    const finishedCard = page.locator('#glist [data-game-card]').filter({hasText:'Testheim'});
+    await finishedCard.locator('.rp17-score-team').first().click();
+    const details = page.locator('#modal');
+    await visible(details.getByRole('heading', {name:'Spieldetails'}));
+    assert.equal(new URL(await details.getByRole('link', {name:'Offizieller Spielbericht'}).getAttribute('href')).searchParams.get('gameId'), 'fixture');
+    assert.doesNotMatch(await details.innerText(), /https:\/\/|Offizielle Spiel-ID/);
+    await details.getByText('Weitere Aktionen', {exact:true}).click();
+    await details.getByRole('button', {name:'Ergebnis bearbeiten'}).click();
+    assert.equal(await details.getByLabel('Offizielle Spiel-ID').count(), 0);
+    await details.getByRole('button', {name:'Schließen', exact:true}).click();
+    const before = debReads;
+    await page.getByRole('button', {name: 'Mit DEB LIVE abgleichen'}).click();
+    await visible(page.getByText('Keine offenen Ergebnisse zum Abgleich.'));
+    assert.equal(debReads, before);
+    await page.getByRole('button', {name: 'EasyRef importieren'}).click();
+    await page.getByLabel('Kalenderadresse', {exact: true}).fill('Test-Autofill-Passwort-123!');
+    await page.getByRole('button', {name: 'Jetzt abrufen'}).click();
+    await visible(page.getByText('Bitte füge einen gültigen EasyRef-Kalenderlink', {exact: false}));
+    await page.getByLabel('Kalenderadresse', {exact: true}).fill('https://easyref.gamepitch.net/fixture.ics');
+    await page.getByRole('button', {name: 'Jetzt abrufen'}).click();
+    await visible(page.getByRole('heading', {name: 'EasyRef-Einteilungen prüfen'}));
+    await visible(page.getByText('2 neu · 0 vorhanden · 0 geändert'));
+    const secondAssignment = page.getByRole('checkbox', {name: 'Tölzer Löwen U20 – EV Füssen übernehmen'});
+    const firstAssignment = page.getByRole('checkbox', {name: 'Kalender Heim – Kalender Gast übernehmen'});
+    await visible(page.getByText('DEB Oberliga Süd', {exact:false}).first());
+    await secondAssignment.uncheck();
+    await visible(page.getByRole('button', {name: 'Auswahl übernehmen'}));
+    await firstAssignment.uncheck();
+    assert.ok(await page.locator('[data-easyref-submit]').isDisabled());
+    await firstAssignment.check();
+    await secondAssignment.check();
+    await page.getByLabel('Offizielles Spiel auswählen').selectOption('deb-online.live:future-dnl');
+    await page.getByRole('button', {name: 'Alle übernehmen'}).click();
+    await page.waitForFunction(() => db.games.some(game => game.calendarUid === 'fixture-ics@example.invalid' &&
+      game.address17?.postalCode === '83646' && game.address17?.houseNumber === '2' && game.fee === 315 &&
+      game.officialId15 === 'future-oberliga'));
+    const distancePrompt = page.locator('#modal');
+    await visible(distancePrompt.getByRole('heading',{name:'Neuer Spielort erkannt – bitte Entfernung hinterlegen.'}));
+    const promptMap = new URL(await distancePrompt.getByRole('link',{name:'Route berechnen · Google Maps'}).first().getAttribute('href'));
+    assert.match(promptMap.searchParams.get('origin'),/Musterstadt/);
+    assert.match(promptMap.searchParams.get('destination'),/83646 Bad Tölz/);
+    await distancePrompt.getByLabel('Kilometer',{exact:true}).first().fill('24');
+    await visible(distancePrompt.getByText('48 km gesamt',{exact:false}));
+    await distancePrompt.getByRole('button',{name:'Später erledigen'}).click();
+    await visible(page.getByRole('heading',{name:'Offene Aufgaben'}));
+    await page.addLocatorHandler(page.locator('#modal').getByRole('button',{name:'Später erledigen'}),button=>button.click());
+    await page.getByRole('button', {name: 'Einteilung', exact: true}).click();
+    const knownClubs = page.locator('#glist .card').filter({hasText: 'Tölzer Löwen U20'});
+    await visible(knownClubs);
+    assert.equal(await knownClubs.locator('.rp17-club-placeholder').count(), 2);
+    assert.equal(await knownClubs.locator('img').count(), 0);
+    await knownClubs.getByRole('button', {name: 'Bearbeiten'}).click();
+    const appleDirections = page.getByRole('link', {name: 'Route mit Apple Karten'});
+    await visible(appleDirections);
+    const pairing = page.locator('#rp17-game-form');
+    assert.equal(await pairing.getByLabel('Honorar €', {exact:true}).inputValue(), '135');
+    assert.equal(await pairing.getByLabel('Schiedsrichtersystem').inputValue(), '3');
+    assert.equal(await pairing.getByLabel('Funktion', {exact:true}).inputValue(), 'Linienrichter');
+    await pairing.getByLabel('Funktion', {exact:true}).selectOption('Hauptschiedsrichter');
+    assert.equal(await pairing.getByLabel('Honorar €', {exact:true}).inputValue(), '240');
+    await pairing.getByLabel('Schiedsrichtersystem').selectOption('4');
+    assert.equal(await pairing.getByLabel('Honorar €', {exact:true}).inputValue(), '160');
+    await pairing.getByLabel('Schiedsrichtersystem').selectOption('2');
+    assert.equal(await pairing.getByLabel('Funktion', {exact:true}).inputValue(), '');
+    await pairing.getByLabel('Funktion', {exact:true}).selectOption('Schiedsrichter');
+    assert.equal(await pairing.getByLabel('Honorar €', {exact:true}).inputValue(), '250');
+    assert.ok(new URL(await appleDirections.getAttribute('href')).searchParams.get('daddr').includes('83646 Bad Tölz'));
+    assert.equal(await appleDirections.getAttribute('class'), 'btn');
+    await page.evaluate(() => closeModal());
+    assert.deepEqual(await page.evaluate(() => {
+      const row = db.games.find(g => g.calendarUid === 'club-fixture@example.invalid');
+      return [row.homeClub17, row.awayClub17, row.address17.postalCode, row.result15 ?? null, row.officialId15];
+    }), ['bad-toelz', 'fuessen', '83646', null, 'future-dnl']);
+    await page.locator('#glist .card').filter({hasText: 'Kalender Heim'}).getByRole('button', {name: 'Bearbeiten'}).click();
+    assert.equal(await page.getByLabel('Hin- und Rückfahrt km', {exact: true}).inputValue(), '50');
+    assert.equal(await page.getByLabel('Hinfahrt (km)', {exact: true}).inputValue(), '');
+    await visible(page.getByText('Vorschlag übernommen · 50 km · aus einem früheren Spiel.'));
+    await page.getByRole('button', {name: 'Abbrechen', exact: true}).click();
+
+    await nav(page, 'Profil');
+    const profile = page.locator('#rp17-profile-form');
+    const saveProfile = profile.getByRole('button', {name: 'Speichern', exact: true});
+    const taxField = profile.getByLabel('Steuer-Nr. / USt-ID (optional)');
+    const calendarField = profile.getByLabel('Persönlicher EasyRef-Link (optional)');
+    const editTax = profile.getByRole('button', {name: 'Steuerangabe bearbeiten'});
+    const editCalendar = profile.getByRole('button', {name: 'EasyRef-Link bearbeiten'});
+    const unexpectedEmail = 'autofill@example.invalid', unexpectedPassword = 'Test-Autofill-Passwort-123!';
+    assert.equal(await profile.getAttribute('autocomplete'), 'off');
+    assert.equal(await profile.locator('input[type="password"]').count(), 0);
+    assert.equal(await calendarField.inputValue(), 'Link gespeichert');
+    await taxField.evaluate((input, value) => { input.value = value; }, unexpectedEmail);
+    await calendarField.evaluate((input, value) => { input.value = value; }, unexpectedPassword);
+    await saveProfile.click();
+    await visible(profile.getByText('Profil gespeichert.'));
+    assert.equal(await calendarField.inputValue(), 'Link gespeichert');
+    await page.getByRole('button', {name: 'Jetzt abgleichen'}).click();
+    await waitSynced(page);
+    const snapshot = () => fixture.snapshots.get(ids.a).snapshot.db;
+    assert.equal(snapshot().calendar17, 'https://easyref.gamepitch.net/fixture.ics');
+    assert.ok(!JSON.stringify(snapshot()).includes(unexpectedPassword));
+    assert.ok(!JSON.stringify(snapshot()).includes(unexpectedEmail));
+    await editTax.click();
+    await taxField.fill(unexpectedEmail);
+    await editCalendar.click();
+    await calendarField.fill(unexpectedPassword);
+    await saveProfile.click();
+    await visible(profile.getByText('Bitte gib eine gültige Steuer-Nr.', {exact: false}));
+    await visible(profile.getByText('Bitte füge einen gültigen EasyRef-Kalenderlink', {exact: false}));
+    await taxField.fill('DE123456789');
+    await calendarField.fill('webcal://easyref.gamepitch.net/profile.ics');
+    await profile.getByLabel('Kontakt-E-Mail (optional)').fill('contact@example.invalid');
+    await saveProfile.click();
+    await visible(profile.getByText('Profil gespeichert.'));
+    await page.getByRole('button', {name: 'Jetzt abgleichen'}).click();
+    await waitSynced(page);
+    assert.equal(snapshot().calendar17, 'https://easyref.gamepitch.net/profile.ics');
+    assert.equal(snapshot().profile.taxId, 'DE123456789');
+    assert.ok(!JSON.stringify(snapshot()).includes(unexpectedPassword));
+    assert.ok(!JSON.stringify(snapshot()).includes(unexpectedEmail));
+    await editTax.click();
+    await taxField.fill('   ');
+    await editCalendar.click();
+    await calendarField.fill('');
+    await profile.getByLabel('Kontakt-E-Mail (optional)').fill('');
+    await saveProfile.click();
+    await visible(profile.getByText('Profil gespeichert.'));
+    await page.getByRole('button', {name: 'Jetzt abgleichen'}).click();
+    await waitSynced(page);
+    assert.equal(snapshot().calendar17, undefined);
+    assert.equal(snapshot().profile.taxId, '');
+    assert.equal(snapshot().profile.email, '');
+
+    await nav(page, 'Finanzen');
+    await page.getByRole('button', {name: 'Ausgabe erfassen'}).click();
+    await page.getByLabel('Bezeichnung', {exact: true}).fill('Fiktiver Lehrgang');
+    await page.getByLabel('Datum (optional)', {exact: true}).fill('2026-09-12');
+    await page.getByLabel('Betrag €', {exact: true}).fill('20');
+    await page.getByLabel('Beleg als Datei auswählen').setInputFiles({
+      name: 'fiktiver-beleg.pdf', mimeType: 'application/pdf', buffer: Buffer.from('%PDF-1.4\n% Fiktiver Beleg\n%%EOF')
+    });
+    fixture.failNext();
+    await page.getByRole('dialog').getByRole('button', {name: 'Speichern', exact: true}).click();
+    await nav(page, 'Profil');
+    await visible(page.getByText('Der Abgleich wird wiederholt.', {exact: false}));
+    await page.getByRole('button', {name: 'Jetzt abgleichen'}).click();
+    await waitSynced(page);
+    assert.equal(fixture.blobs.size, 1);
+
+    const pc = await device({viewport: {width: 1366, height: 900}});
+    const pcPrompt = pc.page.locator('#modal').getByRole('button',{name:'Später erledigen'});
+    await pc.page.addLocatorHandler(pcPrompt,button=>button.click());
+    await login(pc.page, url, 'a');
+    await visible(pc.page.locator('#nav button').first());
+    await nav(pc.page, 'Profil');
+    await waitSynced(pc.page);
+    await visible(pc.page.locator('#rp17-assignment-defaults').getByText('DEB DNL Division 2 · 3-Mann-System · Linienrichter', {exact:false}));
+    await pc.page.waitForFunction(() => db.games.some(game => game.id === 'legacy-game') && db.expenses?.length === 1);
+    await nav(pc.page, 'Finanzen');
+    await pc.page.locator('#rp17-tax-year').selectOption('2026');
+    const pdf = pc.page.waitForEvent('download');
+    await pc.page.getByRole('button', {name: 'PDF speichern'}).click();
+    const pdfFile = await pdf;
+    assert.equal(pdfFile.suggestedFilename(), 'RefPro-Steuerbericht-2026.pdf');
+    assert.match((await fs.readFile(await pdfFile.path())).subarray(0, 7).toString(), /%PDF-1/);
+    const xlsx = pc.page.waitForEvent('download');
+    await pc.page.getByRole('button', {name: 'Excel exportieren'}).click();
+    const xlsxFile = await xlsx;
+    assert.equal(xlsxFile.suggestedFilename(), 'RefPro-Steuerbericht-2026.xlsx');
+    if (process.env.REFPRO_TEST_ARTIFACTS) {
+      await fs.mkdir(process.env.REFPRO_TEST_ARTIFACTS, {recursive: true});
+      await pdfFile.saveAs(path.join(process.env.REFPRO_TEST_ARTIFACTS, pdfFile.suggestedFilename()));
+      await xlsxFile.saveAs(path.join(process.env.REFPRO_TEST_ARTIFACTS, xlsxFile.suggestedFilename()));
+      await page.screenshot({path: path.join(process.env.REFPRO_TEST_ARTIFACTS, 'mobile.png')});
+      await pc.page.screenshot({path: path.join(process.env.REFPRO_TEST_ARTIFACTS, 'desktop.png')});
+    }
+    const xlsxBytes = await fs.readFile(await xlsxFile.path());
+    assert.equal(xlsxBytes.subarray(0, 2).toString(), 'PK');
+    const workbook = await pc.page.evaluate(data => {
+      const archive = fflate.unzipSync(Uint8Array.from(data));
+      return Object.fromEntries(Object.entries(archive).map(([key, buffer]) => [key, fflate.strFromU8(buffer)]));
+    }, [...xlsxBytes]);
+    assert.match(workbook['xl/workbook.xml'], /Fahrtennachweis/);
+    assert.match(workbook['xl/worksheets/sheet2.xml'], /Testheim/);
+    assert.match(workbook['xl/worksheets/sheet5.xml'], /Fiktiver Lehrgang/);
+    assert.match(workbook['xl/worksheets/sheet6.xml'], /fiktiver-beleg.pdf/);
+    const receiptButton = pc.page.locator('.rp13-exp-row').filter({hasText: 'Fiktiver Lehrgang'}).getByRole('button');
+    await receiptButton.click();
+    const receipt = pc.page.waitForEvent('download');
+    await pc.page.getByRole('button', {name: 'Beleg öffnen'}).click();
+    assert.match((await fs.readFile(await (await receipt).path())).toString(), /Fiktiver Beleg/);
+    await pc.page.getByRole('button', {name: 'Abbrechen', exact: true}).click();
+
+    // Two synchronized devices edit the same field independently.
+    await page.evaluate(() => navigator.serviceWorker.ready);
+    await mobile.context.setOffline(true);
+    await page.reload();
+    await visible(page.locator('#nav button').first());
+    await page.evaluate(() => { db.games.find(game => game.id === 'legacy-game').fee = 140; save(); });
+    await pc.page.evaluate(() => { db.games.find(game => game.id === 'legacy-game').fee = 160; save(); });
+    await nav(pc.page, 'Profil');
+    await pc.page.getByRole('button', {name: 'Jetzt abgleichen'}).click();
+    await pc.page.waitForFunction(() => /Abgeglichen/.test(document.querySelector('#rp17-sync-status')?.textContent || ''));
+    await mobile.context.setOffline(false);
+    await nav(page, 'Profil');
+    await page.getByRole('button', {name: 'Jetzt abgleichen'}).click();
+    await page.getByRole('button', {name: 'Konflikte prüfen'}).click();
+    await page.getByText('Dieses Gerät · 140', {exact: false}).click();
+    await page.getByRole('button', {name: 'Auswahl übernehmen'}).click();
+    await waitSynced(page);
+    assert.equal(fixture.snapshots.get(ids.a).snapshot.db.games[0].fee, 140);
+    assert.equal(fixture.snapshots.get(ids.a).snapshot.db.receipts[0].net, 111);
+
+    await nav(page, 'Spiele');
+    await page.getByRole('button', {name: '+ Neu'}).click();
+    const tripModal = page.getByRole('dialog');
+    await tripModal.getByLabel('Heimmannschaft').fill('Route Heim');
+    await tripModal.getByLabel('Gastmannschaft').fill('Route Gast');
+    await tripModal.getByLabel('Eishalle', {exact: true}).fill('Test-Eishalle');
+    await tripModal.getByLabel('Straße', {exact: true}).fill('Hallengasse');
+    await tripModal.getByLabel('Hausnummer', {exact: true}).fill('12');
+    await tripModal.getByLabel('PLZ', {exact: true}).fill('14532');
+    await page.getByRole('button', {name: 'Kleinmachnow', exact: true}).click();
+    assert.equal(await tripModal.getByLabel('Ort', {exact: true}).inputValue(), 'Kleinmachnow');
+    await tripModal.getByLabel('Hinfahrt (km)', {exact: true}).fill('42.5');
+    await tripModal.getByLabel('Rückfahrt (km)', {exact: true}).fill('45.5');
+    await tripModal.getByLabel('Fahrzeit hin (Min.)', {exact: true}).fill('40');
+    await tripModal.getByLabel('Fahrzeit zurück (Min.)', {exact: true}).fill('42');
+    assert.equal(await tripModal.getByLabel('Hin- und Rückfahrt km', {exact: true}).inputValue(), '88');
+    assert.equal(await tripModal.getByLabel('Geplante Fahrzeit (optional)', {exact: true}).inputValue(), '82 Minuten');
+    assert.ok(await tripModal.getByLabel('Als persönliche Standardstrecke speichern').isChecked());
+    await tripModal.getByRole('button', {name: 'Speichern', exact: true}).click();
+    assert.equal(await page.evaluate(() => db.games.find(game => game.home === 'Route Heim').route17.inboundKm), 45.5);
+
+    await nav(page, 'Profil');
+    await page.getByRole('button', {name: 'Jetzt abgleichen'}).click();
+    await waitSynced(page);
+    const trips = () => fixture.snapshots.get(ids.a).snapshot.db.personalRoutes17;
+    assert.equal(trips()[0].totalKm, 88);
+    assert.equal(trips()[0].minutes, 82);
+    assert.equal(await page.evaluate(() => RefProData.gameFinance(db.games.find(g => g.home === 'Route Heim')).travel), 26.4);
+    await nav(pc.page, 'Profil');
+    await pc.page.getByRole('button', {name: 'Jetzt abgleichen'}).click();
+    await waitSynced(pc.page);
+    await visible(pc.page.locator('#rp17-personal-routes').getByRole('heading', {name: 'Test-Eishalle'}));
+
+    await nav(pc.page, 'Spiele');
+    await pc.page.getByRole('button', {name: '+ Neu'}).click();
+    const pcTrip = pc.page.getByRole('dialog');
+    await pcTrip.getByLabel('Heimmannschaft').fill('Abweichung Heim');
+    await pcTrip.getByLabel('Eishalle', {exact: true}).fill('Test-Eishalle');
+    await pcTrip.getByLabel('Straße', {exact: true}).fill('Hallengasse');
+    await pcTrip.getByLabel('Hausnummer', {exact: true}).fill('12');
+    await pcTrip.getByLabel('PLZ', {exact: true}).fill('14532');
+    await pcTrip.getByLabel('Ort', {exact: true}).fill('Kleinmachnow');
+    assert.equal(await pcTrip.getByLabel('Rückfahrt (km)', {exact: true}).inputValue(), '45.5');
+    await pc.page.evaluate(() => { window.open = url => { window.openedMap = url; }; });
+    await pcTrip.getByRole('button', {name: 'Route in Google Maps öffnen'}).click();
+    const map = new URL(await pc.page.evaluate(() => window.openedMap));
+    assert.equal(map.origin, 'https://www.google.com');
+    assert.match(map.searchParams.get('destination'), /Hallengasse 12/);
+    assert.equal(await pcTrip.getByLabel('Als persönliche Standardstrecke speichern').isChecked(), false);
+    await pcTrip.getByLabel('Hin- und Rückfahrt km', {exact: true}).fill('99');
+    await pcTrip.getByRole('button', {name: 'Speichern', exact: true}).click();
+    assert.equal(await pc.page.evaluate(() => db.games.find(g => g.home === 'Abweichung Heim').km), 99);
+    assert.equal(await pc.page.evaluate(() => db.personalRoutes17[0].totalKm), 88);
+
+    await pc.page.getByRole('button', {name: '+ Neu'}).click();
+    await pcTrip.getByLabel('Heimmannschaft').fill('Ohne Strecke Heim');
+    await pcTrip.getByLabel('Eishalle', {exact: true}).fill('SAP Garden');
+    await pcTrip.getByRole('button', {name: /SAP Garden.*80809 München/}).click();
+    assert.equal(await pcTrip.getByLabel('Hausnummer', {exact: true}).inputValue(), '4');
+    await pcTrip.getByRole('button', {name: 'Speichern', exact: true}).click();
+
+    await nav(pc.page, 'Profil');
+    const profileEditor = pc.page.locator('#rp17-profile-form');
+    await profileEditor.getByLabel('Hausnummer', {exact: true}).fill('47');
+    await profileEditor.getByRole('button', {name: 'Speichern', exact: true}).click();
+    const savedRoute = pc.page.locator('#rp17-personal-routes article').filter({hasText: 'Test-Eishalle'});
+    await visible(savedRoute.getByText('Überprüfen · Heimatadresse geändert'));
+    await pc.page.getByRole('button', {name: 'Jetzt abgleichen'}).click();
+    await waitSynced(pc.page);
+    await page.getByRole('button', {name: 'Jetzt abgleichen'}).click();
+    await waitSynced(page);
+    await visible(page.locator('#rp17-personal-routes article').filter({hasText: 'Test-Eishalle'}).getByText('Überprüfen · Heimatadresse geändert'));
+    assert.equal(await page.evaluate(() => db.games.find(g => g.home === 'Route Heim').km), 88);
+    assert.equal(await page.evaluate(() => db.games.find(g => g.id === 'legacy-game').km), 50);
+    await nav(page, 'Spiele');
+    await page.getByRole('button', {name: '+ Neu'}).click();
+    await tripModal.getByLabel('Eishalle', {exact: true}).fill('Test-Eishalle');
+    await tripModal.getByLabel('Straße', {exact: true}).fill('Hallengasse');
+    await tripModal.getByLabel('Hausnummer', {exact: true}).fill('12');
+    await tripModal.getByLabel('PLZ', {exact: true}).fill('14532');
+    await tripModal.getByLabel('Ort', {exact: true}).fill('Kleinmachnow');
+    await visible(tripModal.getByText('Die gespeicherte Strecke gehört zu einer früheren Heimatadresse.', {exact: false}));
+    assert.equal(await tripModal.getByLabel('Hin- und Rückfahrt km', {exact: true}).inputValue(), '');
+    await tripModal.getByRole('button', {name: 'Abbrechen', exact: true}).click();
+    await nav(page, 'Profil');
+
+    await savedRoute.getByRole('button', {name: 'Strecke überprüfen'}).click();
+    await pcTrip.getByLabel('Rückfahrt (km)', {exact: true}).fill('46.5');
+    await pcTrip.getByRole('button', {name: 'Strecke speichern'}).click();
+    await visible(savedRoute.getByText('89 km · 82 Minuten'));
+    assert.equal(await savedRoute.getByText('Überprüfen · Heimatadresse geändert').count(), 0);
+    await savedRoute.getByRole('button', {name: 'Strecke entfernen'}).click();
+    assert.equal(await savedRoute.count(), 0);
+    assert.equal(await pc.page.evaluate(() => db.games.find(g => g.home === 'Route Heim').km), 88);
+    await pc.page.getByRole('button', {name: 'Jetzt abgleichen'}).click();
+    await waitSynced(pc.page);
+    assert.equal(retiredRequests, 0);
+
+    // Real download and local import, including a calendar duplicate and a corrected date.
+    await nav(page, 'Statistik');
+    const templateReady = page.waitForEvent('download');
+    await page.getByRole('button', {name: 'Excel-Mustervorlage herunterladen'}).click();
+    const template = await templateReady;
+    assert.equal(template.suggestedFilename(), 'RefPro-Importvorlage.xlsx');
+    const originalTemplate = await fs.readFile(await template.path());
+    const workbookParser = require('../assets/vendor/xlsx.js');
+    const parsedTemplate = workbookParser.read(originalTemplate, {type: 'buffer'});
+    assert.deepEqual(parsedTemplate.SheetNames, ['Spiele', 'Anleitung']);
+    assert.equal(parsedTemplate.Sheets.Spiele.AB1.v, 'Notizen');
+    await page.getByRole('button', {name: 'Bisherige Spiele importieren'}).click();
+    await tripModal.getByLabel('Tabellendatei').setInputFiles({name: 'Muster.xlsx', mimeType: 'application/vnd.openxmlformats-officedocument.spreadsheetml.sheet', buffer: originalTemplate});
+    await visible(tripModal.getByRole('heading', {name: 'Tabellenimport prüfen'}));
+    assert.equal(await tripModal.locator('[data-import-advanced]').evaluate(el => el.open), false);
+    assert.equal(await tripModal.getByRole('combobox').count(), 0);
+    await tripModal.getByText('Erweiterte Einstellungen', {exact: true}).click();
+    await visible(tripModal.getByText('Anleitung · Ausgeschlossen'));
+    await tripModal.getByRole('button', {name: 'Abbrechen', exact: true}).click();
+
+    await page.getByRole('button', {name: 'Bisherige Spiele importieren'}).click();
+    await tripModal.getByLabel('Tabellendatei').setInputFiles({name: 'Historie.csv', mimeType: 'text/csv', buffer: Buffer.from([
+      'Datum;Heim;Gast;Honorar;Kilometer;Fahrtkosten;Weitere Ausgaben;Drittelergebnisse;Ergebnis',
+      '15.11.2025;Tölzer Löwen U20;EV Füssen;100,25;52,50;24,50;6,00;1:0 · 1:1 · 1:1;3:2',
+      '08.01.2027;Kalender Heim;Kalender Gast;777;;;;;',
+      '31.02.2025;Import Prüfung;Gast Kontrolle;35;;;;;',
+      'Summe;;;912,25;;;;;'
+    ].join('\n'))});
+    await visible(tripModal.getByRole('heading', {name: 'Tabellenimport prüfen'}));
+    await tripModal.getByText('Zuordnungen oder Einträge prüfen', {exact: false}).click();
+    const duplicate = tripModal.locator('article').filter({hasText: 'Kalender Heim'});
+    assert.equal(await duplicate.getByRole('combobox').inputValue(), 'skip');
+    const invalid = tripModal.locator('article').filter({hasText: 'Import Prüfung'});
+    await visible(invalid.getByText('Spieldatum prüfen'));
+    await invalid.getByRole('button', {name: 'Angaben korrigieren'}).click();
+    assert.equal(await tripModal.locator('form input').count(), 1);
+    await tripModal.getByLabel('Spieldatum', {exact: true}).fill('28.02.2025');
+    await tripModal.getByRole('button', {name: 'Angaben übernehmen'}).click();
+    await visible(tripModal.getByText('135,25', {exact: false}).first());
+    const originalFee = await page.evaluate(() => db.games.find(g => g.calendarUid === 'fixture-ics@example.invalid').fee ?? null);
+    await tripModal.getByRole('button', {name: 'Import bestätigen'}).click();
+    assert.deepEqual(await page.evaluate(() => {
+      const game = db.games.find(g => g.historyImport17 && g.home === 'Tölzer Löwen U20');
+      return [game.fee, game.feeLocked, game.homeClub17, game.awayClub17, game.result15.periods, game.address17.postalCode,
+        RefProData.gameFinance(game).travel, RP17Reports.report(2025).sections[1].rows.some(row => row[3] === 100.25)];
+    }), [100.25, true, 'bad-toelz', 'fuessen', '1:0 · 1:1 · 1:1', '83646', 24.5, true]);
+    assert.equal(await page.evaluate(() => db.games.find(g => g.calendarUid === 'fixture-ics@example.invalid').fee ?? null), originalFee);
+
+    await page.getByRole('button', {name: 'Bisherige Spiele importieren'}).click();
+    await tripModal.getByLabel('Tabellendatei').setInputFiles({name: 'Bestätigte Korrektur.csv', mimeType: 'text/csv',
+      buffer: Buffer.from('Datum;Heim;Gast;Honorar\n08.01.2027;Kalender Heim;Kalender Gast;777')});
+    await visible(tripModal.getByRole('heading', {name: 'Tabellenimport prüfen'}));
+    const existingId = await page.evaluate(() => db.games.find(g => g.calendarUid === 'fixture-ics@example.invalid').id);
+    await tripModal.getByText('Zuordnungen oder Einträge prüfen', {exact: false}).click();
+    await tripModal.locator('article').filter({hasText: 'Kalender Heim'}).getByRole('combobox').selectOption('use:' + existingId);
+    await tripModal.getByRole('button', {name: 'Import bestätigen'}).click();
+    assert.equal(await page.evaluate(() => db.games.find(g => g.calendarUid === 'fixture-ics@example.invalid').fee), 777);
+    await page.getByText('Importverlauf', {exact: true}).click();
+    const correctedBatch = page.getByText('Bestätigte Korrektur.csv', {exact: false}).locator('..');
+    await correctedBatch.getByRole('button', {name: 'Import rückgängig machen'}).click();
+    assert.equal(await page.evaluate(() => db.games.find(g => g.calendarUid === 'fixture-ics@example.invalid').fee ?? null), originalFee);
+    await nav(page, 'Profil');
+    await page.getByRole('button', {name: 'Jetzt abgleichen'}).click();
+    await waitSynced(page);
+    await pc.page.getByRole('button', {name: 'Jetzt abgleichen'}).click();
+    await pc.page.waitForFunction(() => db.games.some(g => g.home === 'Import Prüfung' && g.date === '2025-02-28'));
+    await nav(pc.page, 'Statistik');
+    await pc.page.getByText('Importverlauf', {exact: true}).click();
+    await pc.page.getByRole('button', {name: 'Import rückgängig machen'}).click();
+    assert.equal(await pc.page.evaluate(() => db.games.filter(g => g.historyImport17).length), 0);
+    await nav(pc.page, 'Profil');
+    await pc.page.getByRole('button', {name: 'Jetzt abgleichen'}).click();
+    await waitSynced(pc.page);
+    await page.getByRole('button', {name: 'Jetzt abgleichen'}).click();
+    await page.waitForFunction(() => db.historyImports17?.some(batch => batch.name === 'Historie.csv' && batch.undone));
+
+
+    // A second device imports and undoes entries from a mixed workbook.
+    await nav(pc.page, 'Statistik');
+    const mixed = workbookParser.utils.book_new();
+    for (const [sheet, rows] of [
+      ['Spielübersicht', [['Spieldatum', 'Spielpaarung', 'Spiel-Nr.', 'Spielort'],
+        ['05.10.2025', 'Tölzer Löwen – EV Füssen', 'RW15', 'Bad Tölz']]],
+      ['Einnahmen', [['Datum', 'Spiel-Nr.', 'Betrag'], ['05.10.2025', 'RW15', 120], ['05.10.2025', 'RW15', 120]]],
+      ['Fahrtenbuch', [['Datum', 'Spiel-Nr.', 'Kilometer'], ['05.10.2025', 'RW15', 80]]],
+      ['Ausgaben', [['Datum', 'Art', 'Kosten'], ['08.10.2025', 'Test-Fortbildung', 45], ['Gesamtsumme', '', 45]]],
+      ['Statistik', [['Monat', 'Einnahmen', 'Ausgaben'], ['Oktober', 120, 45]]]
+    ]) workbookParser.utils.book_append_sheet(mixed, workbookParser.utils.aoa_to_sheet(rows), sheet);
+    await pc.page.getByRole('button', {name: 'Bisherige Spiele importieren'}).click();
+    await pcTrip.getByLabel('Tabellendatei').setInputFiles({name: 'Fiktive Arbeitsmappe.xlsx',
+      mimeType: 'application/vnd.openxmlformats-officedocument.spreadsheetml.sheet', buffer: Buffer.from(workbookParser.write(mixed, {type: 'buffer', bookType: 'xlsx'}))});
+    await visible(pcTrip.getByRole('heading', {name: 'Tabellenimport prüfen'}));
+    assert.equal(await pcTrip.getByRole('combobox').count(), 0);
+    assert.equal(await pcTrip.locator('dt').allTextContents().then(names => names.join('|')),
+      'Neue Spiele|Einnahmen|Kilometer|Fahrtkosten|Weitere Ausgaben|Überschuss');
+    assert.match(await pcTrip.locator('dt', {hasText: 'Überschuss'}).locator('..').innerText(), /51,00/);
+    await pcTrip.getByRole('button', {name: 'Import bestätigen'}).click();
+    assert.deepEqual(await pc.page.evaluate(() => {
+      const match = db.games.find(g => g.number === 'RW15');
+      return [match.fee, match.km, match.homeClub17, db.expenses.filter(e => e.title === 'Test-Fortbildung').length,
+        db.games.some(g => g.date === '2025-10-08')];
+    }), [120, 80, 'bad-toelz', 1, false]);
+    await nav(pc.page, 'Profil');
+    await pc.page.getByRole('button', {name: 'Jetzt abgleichen'}).click();
+    await waitSynced(pc.page);
+    await page.getByRole('button', {name: 'Jetzt abgleichen'}).click();
+    await page.waitForFunction(() => db.expenses.some(e => e.title === 'Test-Fortbildung'));
+    await nav(page, 'Statistik');
+    await page.getByText('Importverlauf', {exact: true}).click();
+    await page.getByText('Fiktive Arbeitsmappe.xlsx', {exact: false}).locator('..')
+      .getByRole('button', {name: 'Import rückgängig machen'}).click();
+    assert.equal(await page.evaluate(() => db.expenses.some(e => e.title === 'Test-Fortbildung') ||
+      db.games.some(g => g.number === 'RW15')), false);
+    await nav(page, 'Profil');
+    await page.getByRole('button', {name: 'Jetzt abgleichen'}).click();
+    await waitSynced(page);
+
+    await page.getByRole('button', {name: 'Abmelden', exact: true}).click();
+    await page.waitForFunction(() => !localStorage.getItem('refpro-auth-v17') && !!document.querySelector('.rp17-login-call'));
+    await login(page, url, 'b');
+    await visible(page.locator('#nav button').first());
+    await nav(page, 'Profil');
+    await waitSynced(page);
+    assert.equal(await page.evaluate(() => db.games.length), 0);
+    assert.equal(await page.evaluate(() => db.personalRoutes17?.length ?? 0), 0);
+    assert.equal(await page.evaluate(async () => (await allFiles15()).length), 0);
+    await page.goto(url + '/admin/');
+    await visible(page.getByText('Für diesen Bereich brauchst du ein aktives Administratorkonto.'));
+    assert.equal(await page.getByRole('heading', {name: 'Benutzer'}).count(), 0);
+
+    const pending = await device({viewport: {width: 900, height: 700}});
+    await login(pending.page, url, 'pending');
+    await visible(pending.page.getByRole('heading', {name: 'Freischaltung ausstehend'}));
+    assert.equal(await pending.page.locator('#nav button').count(), 0);
+
+    const admin = await device({viewport: {width: 1280, height: 800}});
+    await login(admin.page, url, 'admin');
+    await visible(admin.page.locator('#nav button').first());
+    await admin.page.goto(url + '/admin/');
+    await visible(admin.page.getByRole('heading', {name: 'Administration'}));
+    const pendingRow = admin.page.locator('.user').filter({hasText: 'pending@example.invalid'});
+    await pendingRow.getByRole('button', {name: 'Freischalten'}).click();
+    await visible(pendingRow.getByText('Freigeschaltet', {exact: false}));
+    await pending.page.getByRole('button', {name: 'Status prüfen'}).click();
+    await visible(pending.page.locator('#nav button').first());
+    const bRow = admin.page.locator('.user').filter({hasText: 'b@example.invalid'});
+    await bRow.getByRole('button', {name: 'Sperren'}).click();
+    await page.goto(url);
+    await visible(page.getByRole('heading', {name: 'Konto gesperrt'}));
+
+    await admin.page.getByRole('button', {name: 'Zentrale Inhalte'}).click();
+    await visible(admin.page.getByText('DEB Oberliga Hauptrunde · 2026/27 · 4er-System', {exact: true}).first());
+    await admin.page.getByLabel('Bereich', {exact: true}).selectOption('messages');
+    await admin.page.getByRole('button', {name: 'Eintrag hinzufügen'}).click();
+    await admin.page.getByLabel('Titel', {exact: true}).fill('Fiktive Testmitteilung');
+    await admin.page.getByLabel('Nachricht', {exact: true}).fill('Eine Mitteilung zum Test.');
+    await admin.page.getByRole('button', {name: 'Veröffentlichen', exact: true}).click();
+    await visible(admin.page.getByText('Inhalte veröffentlicht.', {exact: false}));
+    await admin.page.getByLabel('Bereich', {exact: true}).selectOption('clubs');
+    await admin.page.getByLabel('In diesem Bereich suchen').fill('EV Füssen');
+    const club = admin.page.locator('details.content-row').filter({has: admin.page.locator('summary', {hasText: /^EV Füssen ·/})});
+    await club.locator('summary').first().click();
+    await club.getByLabel('Logo hochladen', {exact: false}).setInputFiles(path.join(root, 'icon.png'));
+    await visible(club.getByText('Originaldatei unverändert hinterlegt. Bitte Nutzungsrecht dokumentieren und bestätigen.'));
+    await club.getByLabel('Offizielle Logoquelle').fill('https://deb-online.live/liga/herren/oberliga-sued/');
+    await club.getByLabel('Geltungsbereich der Logofreigabe').selectOption('deb-platform');
+    await club.getByLabel('Nachweis der Nutzungsberechtigung').fill('Schriftliche Testfreigabe');
+    await club.getByLabel('Nutzung dieses Logos ist geklärt').check();
+    await admin.page.getByLabel('Einzeln freigegebene Vereinslogos anzeigen').check();
+    await admin.page.getByRole('button', {name: 'Veröffentlichen', exact: true}).click();
+    await visible(admin.page.getByText('Inhalte veröffentlicht. Revision 2.'));
+    await admin.page.getByLabel('Bereich', {exact:true}).selectOption('results');
+    await admin.page.getByLabel('Nachweis der Nutzungsberechtigung für den Spielplan').fill('Fiktiver Nachweis für lokale Tests');
+    await admin.page.getByLabel('Spielplandatei zum Entwurf hinzufügen').setInputFiles({name:'spielplan.csv', mimeType:'text/csv',
+      buffer:Buffer.from('Spiel-ID;Datum;Spielbeginn;Heimmannschaft;Gastmannschaft;Liga;Verband;Wettbewerbsphase;Spielplanquelle\n' +
+        'central-liga;16.01.2027;19:45;Zentraltest Heim;Zentraltest Gast;DNL Division 2;DEB;Hauptrunde;https://deb-online.live/liga/herren/u20-dnl/\n')});
+    await visible(admin.page.getByText('1 offizielle Spielzeilen geladen.', {exact:false}));
+    await admin.page.getByRole('button', {name:'Veröffentlichen', exact:true}).click();
+    await visible(admin.page.getByText('Inhalte veröffentlicht. Revision 3.'));
+    await pc.page.reload();
+    await visible(pc.page.locator('#nav button').first());
+    await nav(pc.page, 'Spiele');
+    await pc.page.getByRole('button', {name: 'Einteilung', exact: true}).click();
+    const vettedLogo = pc.page.locator('#glist .card').filter({hasText: 'Tölzer Löwen U20'}).locator('.rp17-club-badge img');
+    await visible(vettedLogo);
+    assert.equal(await vettedLogo.getAttribute('src'), originalImage);
+    await pc.page.evaluate(() => {
+      db.games.push({id:'vorhandener-import', calendarUid:'fixture-central-import', season:'2026/27', date:'2027-01-16', time:'19:45',
+        home:'Zentraltest Heim', away:'Zentraltest Gast', status:'Eingeteilt', league:'Unbekannt', km:24, notes:'Bestehender Testvermerk'});
+      save();
+      go('Spiele');
+    });
+    await pc.page.getByRole('button', {name:'Liga und Honorar neu prüfen'}).click();
+    const centralMatch = pc.page.locator('#glist .card').filter({hasText:'Zentraltest Heim'});
+    await centralMatch.getByRole('button', {name:'Bearbeiten'}).click();
+    const scheduleReview = pcTrip.locator('section').filter({has:pc.page.getByRole('heading', {name:'Offizielle Spielzuordnung'})});
+    const scheduleMatches = scheduleReview.getByRole('button', {name:/DNL Division 2.*Hauptrunde.*19:45/i});
+    assert.equal(await scheduleMatches.count(), 1, await scheduleReview.innerText());
+    await scheduleMatches.click();
+    await pc.page.waitForFunction(() => db.games.some(game => game.id === 'vorhandener-import' && game.officialId15 === 'central-liga' &&
+      game.fee === 135 && game.notes === 'Bestehender Testvermerk' && game.km === 24));
+    await pcTrip.getByRole('button', {name:'Abbrechen', exact:true}).click();
+    await pc.page.locator('#glist .card').filter({hasText: 'Tölzer Löwen U20'}).getByRole('button', {name: 'Bearbeiten'}).click();
+    assert.equal(await pcTrip.locator('.rp17-club-badge img').count(), 1);
+    await pcTrip.getByRole('button', {name: 'Abbrechen', exact: true}).click();
+    await nav(pc.page, 'Statistik');
+    await pc.page.getByRole('button', {name: 'Gesamt mit aktueller Einteilung'}).click();
+    const standings = pc.page.locator('section.card').filter({has: pc.page.getByRole('heading', {name: 'Vereinsstatistik'})});
+    await visible(standings.locator('li').filter({hasText: 'EV Füssen'}).locator('img'));
+    logosAvailable = true;
+    await pending.page.evaluate(() => {
+      db.games = [{id:'logo-test-game', date:'2027-01-08', season, home:'Tölzer Löwen', away:'Fiktive Gäste', status:'Eingeteilt'}];
+      go('Home');
+    });
+    const remoteLogo = pending.page.locator('#main [data-logo-club=bad-toelz] img');
+    await visible(remoteLogo);
+    assert.equal(await remoteLogo.getAttribute('src'), originalImage);
+    assert.equal(deliveredLogos, 1);
+    await nav(pending.page, 'Spiele');
+    await visible(remoteLogo);
+    assert.equal(deliveredLogos, 1);
+
+    const rosenheimLocation = 'St?dtisches Eisstadion - 83022,Rosenheim,Jahnstraße 1,';
+    const ics = ['BEGIN:VCALENDAR','VERSION:2.0','BEGIN:VEVENT','UID:address-fixture@example.invalid','DTSTART:20270118T193000',
+      'SUMMARY:Adressimport Heim - Adressimport Gast','LOCATION:' + rosenheimLocation.replaceAll(',', '\\,'),
+      'END:VEVENT','END:VCALENDAR'].join('\r\n');
+    await nav(pc.page, 'Spiele');
+    await pc.page.getByRole('button', {name:'EasyRef importieren'}).click();
+    await pc.page.locator('input[accept=".ics,text/calendar"]').setInputFiles({name:'easyref.ics', mimeType:'text/calendar', buffer:Buffer.from(ics)});
+    await pc.page.getByRole('button', {name:'Alle übernehmen'}).click();
+    await pc.page.waitForFunction(() => db.games.some(game => game.calendarUid === 'address-fixture@example.invalid' &&
+      game.venue === 'Städtisches Eisstadion' && game.address17?.postalCode === '83022' && game.address17?.city === 'Rosenheim'));
+    await pc.page.evaluate(location => {
+      const base = {date:'2027-01-19', time:'19:30', season:'2026/27', status:'Eingeteilt', league:'Unbekannt', away:'Testgast',
+        venue:location, calendarLocation:location, km:42, fee:123, feeConfirmed:true, notes:'Bestehender Vermerk',
+        city:'Rosenheim, Jahnstraße 1', address:'St?dtisches Eisstadion - 83022, Rosenheim, Jahnstraße 1, Deutschland',
+        address17:{street:'St?dtisches Eisstadion -', houseNumber:'83022', postalCode:'', city:'Rosenheim, Jahnstraße 1', country:'Deutschland'}};
+      db.games.push({...base, id:'legacy-address-a', calendarUid:'legacy-a', home:'Adresskorrektur Einzelspiel'},
+        {...base, id:'legacy-address-b', calendarUid:'legacy-b', home:'Adresskorrektur Sammlung'},
+        {...base, id:'custom-address', calendarUid:'custom-address', home:'Manuelle Korrektur', address:'Testweg 10, 83022 Rosenheim, Deutschland',
+          address17:{street:'Testweg', houseNumber:'10', postalCode:'83022', city:'Rosenheim', country:'Deutschland'}});
+      save();
+      go('Spiele');
+    }, rosenheimLocation);
+    await pc.page.getByRole('button', {name:'Einteilung', exact:true}).click();
+    await pc.page.locator('#glist .card').filter({hasText:'Adresskorrektur Einzelspiel'}).getByRole('button', {name:'Bearbeiten'}).click();
+    const correctedFields = pcTrip.locator('[data-address=game]');
+    for (const [label, expected] of [['Straße','Jahnstraße'], ['Hausnummer','1'], ['PLZ','83022'], ['Ort','Rosenheim']]) {
+      assert.equal(await correctedFields.getByLabel(label, {exact:true}).inputValue(), expected);
+    }
+    assert.equal(await pcTrip.getByLabel('Eishalle', {exact:true}).inputValue(), 'Städtisches Eisstadion');
+    await pcTrip.getByRole('button', {name:'Speichern', exact:true}).click();
+    await pc.page.waitForFunction(() => db.games.find(game => game.id === 'legacy-address-a').address17.postalCode === '83022');
+    await pc.page.getByRole('button', {name:'EasyRef-Stadionadressen korrigieren'}).click();
+    await visible(pc.page.getByText('Eine Stadionadresse wurde korrigiert.'));
+    assert.deepEqual(await pc.page.evaluate(() => db.games.filter(game => ['legacy-address-a','legacy-address-b','custom-address'].includes(game.id))
+      .map(game => [game.address17.street,game.address17.houseNumber,Number(game.km),game.fee,game.notes])),
+      [['Jahnstraße','1',42,123,'Bestehender Vermerk'], ['Jahnstraße','1',42,123,'Bestehender Vermerk'], ['Testweg','10',42,123,'Bestehender Vermerk']]);
+
+    await pc.page.locator('#glist .card').filter({hasText:'Adressimport Heim'}).getByRole('button', {name:'Bearbeiten'}).click();
+    const manualAssignment = pc.page.locator('#rp17-game-form');
+    await manualAssignment.getByLabel('Spielklasse manuell auswählen').selectOption('DEB DNL Division 2');
+    assert.equal(await manualAssignment.getByLabel('Altersklasse (optional)').inputValue(), 'U20');
+    assert.equal(await manualAssignment.getByLabel('Division / Spielgruppe (optional)').inputValue(), 'Division 2');
+    assert.equal(await manualAssignment.getByLabel('Schiedsrichtersystem').inputValue(), '3');
+    assert.equal(await manualAssignment.getByLabel('Funktion', {exact:true}).inputValue(), 'Linienrichter');
+    assert.equal(await manualAssignment.getByLabel('Honorar €', {exact:true}).inputValue(), '135');
+    await manualAssignment.getByRole('button', {name:'Speichern', exact:true}).click();
+    await pc.page.waitForFunction(() => db.games.some(game => game.calendarUid === 'address-fixture@example.invalid' &&
+      game.competitionEdited17 && game.competitionAge17 === 'U20' && !game.officialId15 && game.fee === 135 && game.assignmentDefault17.role === 'Linienrichter'));
+
+    await admin.page.getByRole('button', {name: 'Systemstatus'}).click();
+    await visible(admin.page.getByText('Privater Speicher', {exact: true}));
+    await visible(admin.page.getByText('Erreichbar · Worker-Version fixture-worker-version', {exact:true}));
+    await visible(admin.page.getByText('Kalenderabrufe (RefPro, pro UTC-Tag)', {exact: true}));
+    await visible(admin.page.getByText('Geladene Spiele im gemeinsamen Cache', {exact:true}));
+    await visible(admin.page.getByText('1 geladen · 0 offen', {exact:true}));
+    await admin.page.getByText('Abrufstatus je Wettbewerb', {exact:true}).click();
+    await visible(admin.page.getByText(/Ergebnisantwort nicht lesbar/));
+    assert.equal(await admin.page.getByText(/Routingabrufe|HeiGIT|Adressvorschläge/).count(), 0);
+    await visible(admin.page.getByText('Browser Run · Heute (UTC)', {exact: true}));
+    await visible(admin.page.getByText('10:12 Min. / 10:00 Min.', {exact: true}));
+    await admin.page.getByLabel('Davon für die gemeinsame Warteschlange').fill('35');
+    await admin.page.getByRole('button',{name:'Abrufkontingente speichern'}).click();
+    await visible(admin.page.getByText('Abrufkontingente gespeichert.',{exact:true}));
+    await admin.page.locator('#refresh-status').waitFor({state:'visible'});
+    await admin.page.waitForFunction(() => !document.querySelector('#refresh-status').disabled);
+    healthHtml = true;
+    await admin.page.getByRole('button', {name:'Aktualisieren', exact:true}).click();
+    await visible(admin.page.getByText(/Cloudflare Pages liefert an der API-Adresse eine Webseite.*PAGES_HTML_FALLBACK/));
+
+    await nav(pc.page,'Spiele');
+    await pc.page.removeLocatorHandler(pcPrompt);
+    await pc.page.evaluate(() => {
+      const base = {season:'2026/27',venue:'Testarena Nord',status:'Eingeteilt',
+        address17:{street:'Nordweg',houseNumber:'4',postalCode:'14532',city:'Kleinmachnow',country:'Deutschland'},home:'Spielort Test',away:'Gast'};
+      db.games.push({...base,id:'venue-group-1',calendarUid:'venue-group-1',date:'2027-01-28'},
+        {...base,id:'venue-group-2',calendarUid:'venue-group-2',date:'2027-01-29'});
+      save();
+      RP17Trips.showPending();
+    });
+    const newDestination = pc.page.locator('#modal article').filter({hasText:'Testarena Nord'});
+    assert.equal(await newDestination.count(),1);
+    await newDestination.getByLabel('Kilometer',{exact:true}).fill('30');
+    await visible(newDestination.getByText(/60 km gesamt/));
+    await newDestination.getByRole('button',{name:'Speichern und für weitere Spiele übernehmen'}).click();
+    await pc.page.waitForFunction(() => db.games.filter(game=>game.id.startsWith('venue-group-') && game.km === 60).length === 2);
+    await pc.page.evaluate(() => closeModal());
+
+    await nav(pc.page,'Statistik');
+    await visible(pc.page.getByRole('heading',{name:'Spielorte',exact:true}));
+    await pc.page.locator('.rp17-venue-stats').getByText('Filter',{exact:true}).click();
+    await visible(pc.page.locator('.rp17-venue-stats').getByLabel('Kalenderjahr'));
+
+    const auth = await device({viewport: {width: 760, height: 720}});
+    await auth.page.goto(url);
+    await auth.page.getByRole('button', {name: 'Registrieren'}).click();
+    await auth.page.getByLabel('E-Mail-Adresse').fill('neu@example.invalid');
+    await auth.page.getByLabel('Passwort', {exact: true}).fill('Testpasswort-123');
+    await auth.page.getByRole('button', {name: 'Konto erstellen'}).click();
+    await visible(auth.page.getByText('Prüfe dein Postfach', {exact: false}));
+    assert.equal(fixture.registered, 1);
+    await auth.page.getByRole('button', {name: 'Zur Anmeldung'}).click();
+    await auth.page.getByRole('button', {name: 'Passwort vergessen'}).click();
+    await auth.page.getByLabel('E-Mail-Adresse').fill('a@example.invalid');
+    await auth.page.getByRole('button', {name: 'Link senden'}).click();
+    await visible(auth.page.getByText('erhältst du einen Link', {exact: false}));
+    assert.equal(fixture.recovered, 1);
+    await auth.page.goto(url + '/?token_hash=fiktiver-link&type=recovery');
+    await auth.page.getByRole('button', {name: 'Link bestätigen'}).click();
+    await auth.page.getByLabel('Neues Passwort', {exact: true}).fill('NeuesTestpasswort-123');
+    await auth.page.getByRole('button', {name: 'Passwort speichern'}).click();
+    await visible(auth.page.locator('#nav button').first());
+    assert.equal(fixture.passwordChanged, true);
+    assert.deepEqual(errors, []);
+  } finally {
+    await Promise.all(contexts.map(context => context.close()));
+    await browser.close();
+    instance.close();
+  }
+});
+
+test('imports a real legacy worker pairing through the shared cache and assigns the DNL fee', {timeout: 45_000}, async () => {
+  const {default:worker, Budget} = await import('../worker/index.mjs');
+  const {onRequest} = await import('../functions/api/refpro/[[path]].js');
+  const budgetFixture = require('./worker-fixture.cjs');
+  const original = global.fetch, originalNow = Date.now;
+  let now = Date.UTC(2026, 11, 10, 10);
+  Date.now = () => now;
+  const raw = require('./fixtures/deb-live-22653-schedule.json');
+  const results = require('./fixtures/deb-live-22653-results.json');
+  const historical = results.games.find(row => row.finishCode === 'SO');
+  const env = {SUPABASE_URL:'https://supabase.example.invalid', SUPABASE_PUBLISHABLE_KEY:'fixture', DEB_ACCESS_ENABLED:'true',
+    DEB_UPSTREAM:'https://referee-pro-deb.reindlflorian2.workers.dev', DEB_UPSTREAM_TOKEN:'fixture-token',
+    DEB_SCHEDULE_SOURCES:JSON.stringify({sources:[{url:raw.sourceUrl, org:'DEB', league:'DNL', age:'U20', division:'Division 1'}]}),
+    BROWSER:{async fetch(endpoint) {
+      assert.equal(new URL(endpoint).pathname, '/v1/limits');
+      return Response.json({usedBrowserTimeSeconds:0, activeSessions:[], maxConcurrentSessions:2, allowedBrowserAcquisitions:1});
+    }}};
+  env.BUDGET = budgetFixture(Budget, env);
+  const upstreamRequests = [];
+  global.fetch = async (input, options) => {
+    const target = new URL(input);
+    if (target.hostname === 'supabase.example.invalid') return Response.json({status:'active', role:'referee', id:ids.a});
+    assert.ok(['/schedule','/results'].includes(target.pathname));
+    assert.equal(target.searchParams.get('url'), raw.sourceUrl);
+    assert.equal(options.headers.Authorization,'Bearer fixture-token');
+    upstreamRequests.push(target.pathname);
+    return Response.json(target.pathname === '/results' ? results : raw);
+  };
+  const {instance, url} = await server();
+  const executablePath = process.env.REFPRO_CHROMIUM || (existsSync('/usr/bin/chromium') ? '/usr/bin/chromium' : undefined);
+  const browser = await chromium.launch({executablePath, headless:true, args:['--no-sandbox']});
+  try {
+    const context = await browser.newContext({...devices['iPhone 13'], defaultBrowserType:'chromium'});
+    const fixture = mocks();
+    await context.route('https://ricpnsfulcepzcseylnm.supabase.co/**',fixture.intercept);
+    await context.route('**/api/refpro/**',async route => {
+      const target = new URL(route.request().url());
+      if (!target.pathname.endsWith('/deb/feed')) return route.fulfill({json:{logos:[]}});
+      const request = new Request(target,{headers:route.request().headers()});
+      const result = await onRequest({request, env:{REFPRO_API:{fetch:forwarded => worker.fetch(forwarded,env,{})}}});
+      return route.fulfill({status:result.status,headers:Object.fromEntries(result.headers),body:await result.text()});
+    });
+    const page = await context.newPage();
+    await page.clock.setFixedTime(new Date('2026-12-10T10:00:00Z'));
+    await login(page,url,'a');
+    await visible(page.locator('#nav button').first());
+    await nav(page,'Profil');
+    const profile = page.locator('#rp17-assignment-defaults');
+    await profile.getByLabel('Spielklasse',{exact:true}).selectOption('DEB DNL Division 1');
+    await profile.getByLabel('Standardsystem').selectOption('4');
+    await profile.getByLabel('Standardfunktion').selectOption('Linienrichter');
+    await profile.getByRole('button',{name:'Standardeinsatz speichern'}).click();
+    await nav(page,'Spiele');
+    await page.getByRole('button',{name:'EasyRef importieren'}).click();
+    const ics = ['BEGIN:VCALENDAR','VERSION:2.0','BEGIN:VEVENT','UID:worker-format-regression@example.invalid','DTSTART:20261212T160000',
+      'SUMMARY:EJB – KEC','END:VEVENT','END:VCALENDAR'].join('\r\n');
+    await page.locator('input[accept=".ics,text/calendar"]').setInputFiles({name:'easyref-test.ics', mimeType:'text/calendar', buffer:Buffer.from(ics)});
+    await page.locator('[data-easyref-submit]').click();
+    await page.waitForFunction(() => db.games.some(game => game.fee === 155 && game.deb16?.division === 'Division 1'));
+    const postpone = page.locator('#modal').getByRole('button',{name:'Später erledigen'});
+    await visible(postpone);
+    await postpone.click();
+    await page.getByRole('button',{name:'Einteilung',exact:true}).click();
+    const card = page.locator('#glist [data-game-card]').filter({hasText:'EJB'});
+    await visible(card.getByText('DNL', {exact:false}).first());
+    await visible(card.getByText('155,00', {exact:false}).first());
+    assert.equal(await page.evaluate(()=>db.games[0].deb16.venue),'Berlin - Wellblechpalast');
+    assert.doesNotMatch(await card.innerText(), /bfcf47cf|https:\/\//);
+    assert.deepEqual(upstreamRequests,['/schedule']);
+    now = env.BUDGET.alarmAt('official-schedule-browser-v1');
+    await env.BUDGET.fire('official-schedule-browser-v1');
+    await page.clock.setFixedTime(new Date(now+1000));
+    await page.evaluate(row => {
+      db.games.push({id:'worker-format-past', officialId15:row.id, calendarUid:'legacy-worker-past@example.invalid', date:row.date,
+        time:'13:00', home:row.home, away:row.away, league:'Unbekannt', season:'2026/27', fee:222, feeConfirmed:true});
+      save();
+    }, historical);
+    await page.getByRole('button',{name:'Vergangene Spiele'}).click();
+    await page.evaluate(() => document.dispatchEvent(new Event('visibilitychange')));
+    const finished = page.locator('#glist [data-game-card]').filter({hasText:historical.home});
+    await visible(finished.getByText('4 : 5',{exact:true}));
+    await visible(finished.getByText('Penaltyschießen · 0:1',{exact:true}));
+    await visible(finished.getByText('Verlängerung · 0:0',{exact:true}));
+    assert.equal(await finished.getByRole('link',{name:'Offizieller Spielbericht'}).getAttribute('href'),historical.source);
+    assert.equal(await page.evaluate(()=>db.games.find(game=>game.id==='worker-format-past').fee),222);
+    assert.deepEqual(upstreamRequests,['/schedule','/results']);
+  } finally { global.fetch = original; Date.now = originalNow; await browser.close(); instance.close(); }
+});
+
+test('resumes first-login setup and resolves new work with compact, dismissible game actions', {timeout: 65_000}, async () => {
+  const {instance, url} = await server();
+  const executablePath = process.env.REFPRO_CHROMIUM || (existsSync('/usr/bin/chromium') ? '/usr/bin/chromium' : undefined);
+  const browser = await chromium.launch({executablePath, headless:true, args:['--no-sandbox']});
+  const fixture = mocks();
+  const prepare = async options => {
+    const context = await browser.newContext(options);
+    await context.route('https://ricpnsfulcepzcseylnm.supabase.co/**',fixture.intercept);
+    await context.route('**/api/refpro/**',route => route.fulfill({json:{games:[],venues:[],logos:[]}}));
+    const page = await context.newPage();
+    await page.clock.setFixedTime(new Date('2026-12-10T10:00:00Z'));
+    return page;
+  };
+  try {
+    const mobile = await prepare({...devices['iPhone 13'], defaultBrowserType:'chromium'});
+    await login(mobile,url,'a',true);
+    const wizard = mobile.locator('#modal');
+    await visible(wizard.getByRole('heading',{name:'RefPro einrichten'}));
+    assert.equal(await wizard.getByRole('progressbar').getAttribute('value'),'1');
+    await wizard.getByLabel('Vorname',{exact:true}).fill('Mara');
+    await wizard.getByLabel('Nachname',{exact:true}).fill('Beispiel');
+    const address = wizard.locator('[data-address=profile]');
+    for (const [label,value] of [['Straße','Musterweg'],['Hausnummer','12'],['PLZ','12345'],['Ort','Musterstadt']])
+      await address.getByLabel(label,{exact:true}).fill(value);
+    await wizard.getByRole('checkbox',{name:'Abweichende Startadresse für Fahrten'}).check();
+    const start = wizard.locator('[data-start-address]');
+    for (const [label,value] of [['Straße','Testweg'],['Hausnummer','9'],['PLZ','82467'],['Ort','Teststadt']])
+      await start.getByLabel(label + ' der Startadresse',{exact:true}).fill(value);
+    await wizard.getByRole('button',{name:'Speichern und weiter'}).click();
+    await visible(wizard.getByText('Schritt 2 von 3'));
+    await wizard.getByRole('button',{name:'Später fortsetzen'}).click();
+    await fixtureWait(mobile,fixture,profile => profile.setup17?.step === 1);
+    await mobile.reload();
+    await visible(wizard.getByText('Schritt 2 von 3'));
+    assert.equal(await wizard.getByLabel('IBAN (freiwillig)').inputValue(),'');
+    await wizard.getByRole('checkbox',{name:'DEB',exact:true}).check();
+    await wizard.getByRole('button',{name:'Speichern und weiter'}).click();
+    await visible(wizard.getByText('Schritt 3 von 3'));
+    const setupDefaults = wizard.locator('#rp17-assignment-defaults');
+    await setupDefaults.getByLabel('Spielklasse').selectOption('DEB U17 Division 2');
+    await setupDefaults.getByLabel('Standardsystem').selectOption('2');
+    await setupDefaults.getByLabel('Standardfunktion').selectOption('Schiedsrichter');
+    await setupDefaults.getByRole('button',{name:'Standardeinsatz speichern'}).click();
+    await wizard.getByRole('button',{name:'Einrichtung abschließen'}).click();
+    await fixtureWait(mobile,fixture,profile => profile.setup17?.done);
+    const profile = fixture.snapshots.get(ids.a).snapshot.db.profile;
+    assert.equal(profile.name,'Mara Beispiel');
+    assert.equal(profile.iban,'');
+    assert.equal(profile.association,'DEB');
+    assert.equal(profile.startAddress17.street,'Testweg');
+    assert.equal(profile.assignmentDefaults17['DEB U17 Division 2'].system,'2');
+    assert.equal(fixture.snapshots.get(ids.a).snapshot.db.calendar17,undefined);
+
+    const pc = await prepare({viewport:{width:1250,height:850}});
+    await login(pc,url,'a',true);
+    await nav(pc,'Profil');
+    await waitSynced(pc);
+    assert.equal(await pc.locator('#rp17-profile-form').getByLabel('Name',{exact:true}).inputValue(),'Mara Beispiel');
+    assert.equal(await pc.locator('#modal[open]').count(),0);
+    await pc.evaluate(() => {
+      db.games = [{id:'dfel-test',officialId15:'fixture-dfel',officialLeague17:'DFEL',calendarUid:'test@example.invalid',
+        date:'2026-12-17',time:'19:30',season:'2026/27',status:'Eingeteilt',home:'Test Heim',away:'Test Gast',
+        venue:'Testhalle',address17:{street:'Arenaweg',houseNumber:'4',postalCode:'10115',city:'Berlin',country:'Deutschland'},
+        deb16:{org:'DEB',age:'Frauen',phase:'Hauptrunde',source:'https://deb-online.live/spielbericht/?gameId=fixture-dfel'}}];
+      save();
+      go('Spiele');
+    });
+    const modal = pc.locator('#modal');
+    await visible(modal.getByRole('heading',{name:'Offene Aufgaben'}));
+    await modal.locator('li').filter({hasText:'Standardeinsatz festlegen'}).getByRole('button').click();
+    await visible(modal.getByRole('heading',{name:'Neue Spielklasse erkannt'}));
+    const offer = modal.getByLabel('System und Funktion');
+    assert.ok(!(await offer.locator('option').allTextContents()).includes('2-Mann-System · Linienrichter'));
+    await offer.selectOption('4|Linienrichter');
+    await modal.getByLabel('Übernehmen für').selectOption('class');
+    await modal.getByRole('button',{name:'Speichern',exact:true}).click();
+    assert.equal(await pc.evaluate(() => db.games[0].fee),120);
+    const card = pc.locator('[data-game-card=dfel-test]');
+    assert.deepEqual(await card.locator('footer').locator('button,a').allTextContents(),
+      ['Abrechnung erstellen','Route','Offizieller Spielbericht','Bearbeiten']);
+    assert.equal(await card.getByRole('link',{name:'Offizieller Spielbericht'}).getAttribute('href'),
+      'https://deb-online.live/spielbericht/?gameId=fixture-dfel');
+    await card.getByRole('button',{name:'Route',exact:true}).click();
+    for (const [name,query] of [['Google Maps','origin'],['Apple Karten','saddr']]) {
+      const maps = new URL(await modal.getByRole('link',{name:'Route mit '+name}).getAttribute('href'));
+      assert.match(maps.searchParams.get(query),/Testweg 9/);
+    }
+    await modal.getByRole('heading',{name:'Route zum Eisstadion'}).click();
+    assert.equal(await modal.getAttribute('open'),'');
+    let bounds = await modal.boundingBox();
+    await pc.mouse.click(bounds.x - 4,bounds.y + 4);
+    await modal.waitFor({state:'hidden'});
+    await card.getByText('Weitere Aktionen',{exact:true}).click();
+    await pc.keyboard.press('Escape');
+    assert.equal(await card.locator('details[open]').count(),0);
+    await card.getByText('Weitere Aktionen',{exact:true}).click();
+    await card.getByRole('button',{name:'Notizen',exact:true}).click();
+    await modal.getByLabel('Persönliche Notizen').fill('Entwurf');
+    const declined = pc.waitForEvent('dialog').then(dialog => dialog.dismiss());
+    await pc.keyboard.press('Escape');
+    await declined;
+    assert.equal(await modal.getByLabel('Persönliche Notizen').inputValue(),'Entwurf');
+    const accepted = pc.waitForEvent('dialog').then(dialog => dialog.accept());
+    await pc.keyboard.press('Escape');
+    await accepted;
+    await modal.waitFor({state:'hidden'});
+    assert.equal(await pc.evaluate(()=>db.games[0].notes),undefined);
+    await pc.locator('#rp17-open-tasks').getByRole('button',{name:/Aufgaben öffnen/}).click();
+    await modal.locator('li').filter({hasText:'Persönliche Kilometer hinterlegen'}).getByRole('button').click();
+    await visible(modal.getByRole('link',{name:'Route berechnen · Apple Karten'}));
+    await modal.getByLabel('Kilometer',{exact:true}).fill('12');
+    await modal.getByRole('button',{name:'Speichern und für weitere Spiele übernehmen'}).click();
+    assert.equal(await pc.evaluate(()=>db.games.find(game=>game.id==='dfel-test').km),24);
+    assert.equal(await pc.evaluate(()=>db.personalRoutes17[0].totalKm),24);
+
+    await pc.evaluate(() => { db.games.push({...db.games[0],id:'past-without-result',date:'2026-12-05'}); save(); });
+    await pc.getByRole('button',{name:'Vergangene Spiele'}).click();
+    await visible(pc.locator('[data-game-card=past-without-result]').getByRole('link',{name:'Offizieller Spielbericht'}));
+    await fixtureWait(pc,fixture,row => row.assignmentDefaults17?.['DEB DFEL']?.role === 'Linienrichter');
+    await nav(mobile,'Spiele');
+    await mobile.evaluate(() => RP17.syncNow());
+    await mobile.addLocatorHandler(mobile.locator('#modal').getByRole('button',{name:'Später erledigen'}),
+      button => button.click());
+    await mobile.getByRole('button',{name:'Einteilung',exact:true}).click();
+    await visible(mobile.locator('[data-game-card=dfel-test]').getByText('120,00',{exact:false}));
+    await mobile.locator('[data-game-card=dfel-test]').getByRole('button',{name:'Route',exact:true}).tap();
+    const mobileModal = mobile.locator('#modal');
+    const mobileBounds = await mobileModal.boundingBox();
+    await mobile.touchscreen.tap(mobileBounds.x - 3,mobileBounds.y + 3);
+    await mobileModal.waitFor({state:'hidden'});
+    assert.ok(await mobile.evaluate(() => document.documentElement.scrollWidth <= window.innerWidth));
+  } finally { await browser.close(); instance.close(); }
+
+  async function fixtureWait(page, fixture, condition) {
+    await page.evaluate(() => RP17.syncNow());
+    const end = Date.now()+6000;
+    while (!condition(fixture.snapshots.get(ids.a)?.snapshot?.db.profile ?? {}) && Date.now()<end) {
+      await new Promise(resolve => setTimeout(resolve,80));
+    }
+    assert.ok(condition(fixture.snapshots.get(ids.a)?.snapshot?.db.profile ?? {}));
+  }
+});

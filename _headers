@@ -1,0 +1,12 @@
+/*
+  Referrer-Policy: no-referrer
+  X-Content-Type-Options: nosniff
+  X-Frame-Options: DENY
+  Content-Security-Policy: frame-ancestors 'none'; base-uri 'self'; form-action 'self'
+  Permissions-Policy: geolocation=(), microphone=(), payment=()
+
+/sw.js
+  Cache-Control: no-cache
+
+/api/refpro/*
+  Cache-Control: no-store
