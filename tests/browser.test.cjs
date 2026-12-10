@@ -17,9 +17,6 @@ const ids = {
 };
 const fakeToken = label => ['eyJhbGciOiJIUzI1NiIsInR5cCI6IkpXVCJ9',
   Buffer.from(JSON.stringify({sub: ids[label], exp: Math.floor(Date.now() / 1000) + 3600})).toString('base64url'), 'Zml4dHVyZQ'].join('.');
-const users = Object.fromEntries(Object.entries(ids).map(([label, id]) => [label, {id, label, email: label + '@example.invalid',
-  status: label === 'pending' ? 'pending' : 'active', role: label === 'admin' ? 'admin' : 'referee'}]));
-
 async function server(override, pagesRedirects = false) {
   const instance = http.createServer(async (req, res) => {
     const url = new URL(req.url, 'http://localhost');
@@ -42,6 +39,8 @@ async function server(override, pagesRedirects = false) {
   return {instance, url: 'http://127.0.0.1:' + instance.address().port};
 }
 function mocks() {
+  const users = Object.fromEntries(Object.entries(ids).map(([label, id]) => [label, {id, label, email: label + '@example.invalid',
+    status: label === 'pending' ? 'pending' : 'active', role: label === 'admin' ? 'admin' : 'referee'}]));
   const snapshots = new Map(), blobs = new Map();
   const verifications = [];
   let activeContent = {revision: 0, value: null};
@@ -1772,16 +1771,10 @@ test('keeps the RefPro home header, private profile photo and statistics usable 
     await login(desktopPage,url,'a',true);
     await visible(desktopPage.getByRole('button',{name:'Mein Profil',exact:true}).locator('img[src^="data:image/jpeg"]'));
     // A separate context has no profile content or session belonging to the first user.
-    const otherContext = await browser.newContext({serviceWorkers:'block'});
+    const otherContext = await browser.newContext();
     await otherContext.route('https://ltvfbktnretrccmqotbv.supabase.co/**',fixture.intercept);
     const otherPage = await otherContext.newPage();
-    await otherPage.goto(url);
-    await visible(otherPage.locator('#rp17-auth-form'));
-    await otherPage.evaluate(async () => {
-      const {error} = await RefProAuth.client.auth.signInWithPassword({email:'b@example.invalid',password:'Testpasswort-123'});
-      if (error) throw Error(error.message);
-    });
-    await otherPage.reload();
+    await login(otherPage,url,'b',true);
     await visible(otherPage.getByText('Schiedsrichter Anderer',{exact:true}));
     assert.equal(await otherPage.locator('.rp18-header img[src^="data:"]').count(),0);
     await desktopPage.getByRole('button',{name:'Mein Profil',exact:true}).click();
