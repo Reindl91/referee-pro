@@ -1772,10 +1772,16 @@ test('keeps the RefPro home header, private profile photo and statistics usable 
     await login(desktopPage,url,'a',true);
     await visible(desktopPage.getByRole('button',{name:'Mein Profil',exact:true}).locator('img[src^="data:image/jpeg"]'));
     // A separate context has no profile content or session belonging to the first user.
-    const otherContext = await browser.newContext();
+    const otherContext = await browser.newContext({serviceWorkers:'block'});
     await otherContext.route('https://ltvfbktnretrccmqotbv.supabase.co/**',fixture.intercept);
     const otherPage = await otherContext.newPage();
-    await login(otherPage,url,'b',true);
+    await otherPage.goto(url);
+    await visible(otherPage.locator('#rp17-auth-form'));
+    await otherPage.evaluate(async () => {
+      const {error} = await RefProAuth.client.auth.signInWithPassword({email:'b@example.invalid',password:'Testpasswort-123'});
+      if (error) throw Error(error.message);
+    });
+    await otherPage.reload();
     await visible(otherPage.getByText('Schiedsrichter Anderer',{exact:true}));
     assert.equal(await otherPage.locator('.rp18-header img[src^="data:"]').count(),0);
     await desktopPage.getByRole('button',{name:'Mein Profil',exact:true}).click();
