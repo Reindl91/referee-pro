@@ -339,6 +339,7 @@
       !query || RefProClubs.norm(typeof row === 'string' ? row : [row.name, row.id, row.title, row.city, row.address,
         row.label, row.season, row.home, row.away, ...(Array.isArray(row.aliases) ? row.aliases : []), ...(row.leagues ?? []),
         ...(row.officialTeams ?? []).flatMap(team => [team.name, team.alias])].join(' ')).includes(query));
+    if (kind === 'fees' || kind === 'leagues') rows.sort((a,b) => RefProFees.compareClasses(a.row.label ?? a.row,b.row.label ?? b.row));
     $('rows').replaceChildren(...(rows.length ? rows.map(({row, index}) => rowFor(kind, row, index, expand)) : [el('p', 'Keine passenden Einträge.')]));
   }
 

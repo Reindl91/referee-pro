@@ -9,6 +9,8 @@
 
 RefPro ordnet die Saison dem Zeitraum 1. Juli 2026 bis 30. Juni 2027 zu. Die Gebührenverzeichnisse geben die Saison 2026/27 an. Die App schlägt bei eindeutiger Einteilung die normale Pauschale für die jeweilige Phase vor. Unklare Angaben wie fehlende Besetzung oder eine unbekannte DNL-Division bleiben offen. Frühbeginn, Ausfall, Alleinleitung und sonstige Sonderfälle lassen sich manuell erfassen. Persönliche Fahrtkosten werden in den persönlichen Auswertungen erfasst. [DEB-Downloadportal](https://www.deb-online.de/downloadportal/) · [BEV](https://www.bev-eissport.de/) · [Katalog der Gebührensätze](assets/fees17-data.js)
 
+Für DEB U17 werden Division 1 und 2 als getrennte Spielklassen geführt. Abschnitt 4.1 weist für alle Gruppen und Runden im 2-Mann-System dieselbe reguläre Pauschale von 125 € aus. Die Meisterrunde ab Halbfinale hat eigene Sätze für das 3- und 4-Mann-System. Beim BEV beträgt die U17-Pauschale 2026/27 im 2-Mann-System 95 €. Die 115 € stehen in der BEV-Vorankündigung für 2027/28. [DEB-Downloadportal](https://www.deb-online.de/downloadportal/) · [BEV](https://www.bev-eissport.de/)
+
 ## Mannschaften 2026/27
 
 | Bestätigter Bereich | Öffentlich eingesehene Wettbewerbe |

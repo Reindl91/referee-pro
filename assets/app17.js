@@ -32,7 +32,10 @@ const RP17 = (() => {
     const oldSeason = db.profile.season;
     db = clean;
     if (season === oldSeason || !openedApp || !season) season = clean.ui17?.viewSeason || clean.profile.season;
-    if (viewReady() && openedApp) render();
+    if (viewReady() && openedApp) {
+      if (central15) refreshFees15();
+      render();
+    }
   }
 
   function saveLocal() {
@@ -630,19 +633,26 @@ const RP17 = (() => {
     if (!validateContent15(data) || !RefProClubs.validate(data)) throw Error('Ungültige zentrale Inhalte.');
     data = RefProClubs.withDefaults(RefProFees.withDefaults(data));
     if (venueRows.length) data = {...data,venues:RefProArenas.merge(data.venues,venueRows)};
-    if (RefProData.equal(data, central15)) return;
+    if (RefProData.equal(data, central15)) {
+      if (active() && feeReviewAccount !== uid) {
+        feeReviewAccount = uid;
+        if (refreshFees15() && viewReady()) render();
+      }
+      return;
+    }
     for (const name of Object.keys(tariffs)) delete tariffs[name];
     for (const name of contentFiles) if (!Array.isArray(data[name])) throw Error('Ungültige zentrale Inhalte.');
     installContent15(data);
     localStorage.setItem('rp-public-content-17', JSON.stringify(data));
     if (unlocked) {
+      feeReviewAccount = uid;
       refreshFees15();
       applyResults15();
       if (viewReady()) render();
     }
   }
 
-  let baseCentral, venueRows = [], nextVenueRead = 0;
+  let baseCentral, venueRows = [], nextVenueRead = 0, feeReviewAccount;
 
   async function refreshContent(manual = false) {
     if (!unlocked) return;

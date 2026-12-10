@@ -10,6 +10,7 @@ require('../assets/clubs17.js');
 require('../assets/import-core17.js');
 require('../assets/navigation17.js');
 require('../assets/easyref17.js');
+require('../assets/assignments17.js');
 
 const content = RefProClubs.withDefaults(RefProFees.withDefaults(require('../data/content.json')));
 const game = {date: '2027-01-08', season: '2026/27', league: 'DEB Oberliga Süd', role: 'Hauptschiedsrichter', system: '4'};
@@ -19,8 +20,12 @@ test('matches official 2026/27 rates in both associations by role, system and co
   assert.equal(quote({}), 315);
   assert.equal(quote({league: 'Oberliga Nord Pre-Playoffs', role: 'LSR'}), 250);
   assert.equal(quote({league: 'Oberliga Süd Playoffs'}), 340);
+  assert.equal(quote({league: 'Oberliga Süd Hauptrunde', competitionPhase17:'Playoffs'}), 340);
+  assert.equal(quote({league: 'Oberliga Süd Hauptrunde', competitionPhase17:'Playoffs',tariff:'DEB Oberliga Hauptrunde'}), null);
   assert.equal(quote({league: 'DNL Division III Süd', system: '2', role: 'SR'}), 170);
   assert.equal(quote({league: 'DEB DNL Division 2', system: '3', role: 'LSR'}), 135);
+  assert.equal(quote({league: 'DEB DNL Division 3', competitionPhase17:'Aufstiegsrunde zur DNL Division 2', system: '3', role: 'LSR'}), 135);
+  assert.equal(quote({league: 'DEB DNL Division 3', competitionPhase17:'Aufstiegsrunde', system: '3', role: 'LSR'}), null);
   assert.equal(quote({league: 'DEB DFEL', system: '3', role: 'LSR'}), 120);
   assert.equal(quote({league: 'DEB U17', competitionPhase17: 'Meisterrunde Halbfinale', system: '3'}), 160);
   assert.equal(quote({league: 'DEB U17', system: '3'}), 110);
@@ -53,6 +58,59 @@ test('leaves undocumented or ambiguous fees open and keeps exceptional amounts m
   assert.deepEqual(RefProFees.assignment({league: 'Oberliga Süd', assignmentRole17: 'HSR', assignmentSystem17: '4',
     calendarDescription17: 'LSR unterstützt im 3-Mann-System'}), {tariff: '', role: 'Hauptschiedsrichter', system: '4'});
   assert.ok(content.fees.every(row => row.verified && row.from && row.to && row.sourceNote && row.version));
+});
+
+test('keeps U17 divisions separate and resolves the official rate after applying the personal crew default', () => {
+  const second = {...game,league:'Unbekannt',officialLeague17:'U17',officialId15:'fixture-22668',role:'',system:'',
+    deb16:{org:'DEB',age:'U17',division:'Division 2 Süd',phase:'Qualifikation'}};
+  const first = {...second,deb16:{...second.deb16,division:'DIV1 Nord',phase:'Hauptrunde'}};
+  const defaults = {'DEB U17':{system:'2',role:'Schiedsrichter'}};
+  assert.equal(RefProFees.context(first).competition,'DEB U17 Division 1');
+  assert.equal(RefProFees.context(second).competition,'DEB U17 Division 2');
+  assert.equal(RefProFees.proposal(first,content.fees,[],defaults).fee,125);
+  assert.equal(RefProFees.proposal(second,content.fees,[],defaults).fee,125);
+  // A verified, centrally configured division-specific tariff takes precedence over a shared rule.
+  const fallback = content.fees.find(row => row.label === 'DEB U17 regulär' && row.system === 2);
+  const amended = [...content.fees,{...fallback,label:'DEB U17 Division 2',h:115}];
+  const current = RefProFees.proposal(second,amended,[],defaults);
+  assert.equal(current.fee,115);
+  assert.equal(RefProFees.proposal(first,amended,[],defaults).fee,125);
+  assert.equal(RefProFees.quote({...second,tariff:'DEB U17 Division 1',system:'2',role:'SR'},amended),null);
+  assert.equal(RefProFees.quote({...first,league:'BEV U17',officialLeague17:'BEV U17',system:'2',role:'SR'},amended),null);
+  assert.equal(RefProFees.protectedFee({...second,feeSource:'Manuelle Abweichung',fee:110}),true);
+  assert.equal(RefProFees.protectedFee({...second,feeConfirmed:true}),true);
+  assert.equal(RefProFees.protectedFee(second,'',[{g:{id:'saved'}}]),false);
+  assert.equal(RefProFees.protectedFee({...second,id:'saved'},'',[{g:{id:'saved'}}]),true);
+});
+
+test('uses the same sport order for official classes and distinguishes BEV youth leagues with shared rates', () => {
+  const keys = RefProFees.classes(content.fees).map(group=>group.key);
+  assert.deepEqual(keys.slice(0,8),['DEB Oberliga','DEB DNL Division 1','DEB DNL Division 2','DEB DNL Division 3',
+    'DEB U17 Division 1','DEB U17 Division 2','DEB U15','DEB DFEL']);
+  assert.ok(keys.indexOf('BEV U15 Bayernliga') < keys.indexOf('BEV U15 Landesliga'));
+  assert.equal(quote({league:'BEV U15 Bezirksliga',system:'2',role:'SR'}),80);
+  assert.equal(quote({league:'BEV U20 Bayernliga Meisterrunde',system:'2',role:'SR'}),100);
+});
+
+test('repairs previously automatic fees in place while preserving private and settled values', () => {
+  const imported = {...game, date:'2026-12-12', id:'automatic', officialId15:'fixture',
+    officialLeague17:'U17', deb16:{org:'DEB',age:'U17',division:'Division 2 Süd',phase:'Qualifikation'},
+    fee:110, feeSource:'Verband · alte Fassung', role:'Schiedsrichter', system:'2', km:42, notes:'Fiktive Notiz'};
+  const games = [imported, {...imported,id:'confirmed',feeConfirmed:true}, {...imported,id:'settled'},
+    {...imported,id:'manual',feeManual17:true}, {...imported,id:'historical',status:'Absolviert'},
+    {...imported,id:'import',historyImport17:'excel-batch'}];
+  const state = {games, profile:{assignmentDefaults17:{'DEB U17 Division 2':{system:'3',role:'Linienrichter'}}},
+    receipts:[{g:{id:'settled'}}]};
+  Object.assign(globalThis,{db:state, central15:content, today:()=> '2026-12-13', save:()=>true});
+  try {
+    assert.equal(RefProAssignments.reprice(),1);
+    assert.deepEqual(state.games.map(item => item.fee),[125,110,110,110,110,110]);
+    assert.deepEqual([state.games[0].system,state.games[0].role,state.games[0].km,state.games[0].notes],
+      ['2','Schiedsrichter',42,'Fiktive Notiz']);
+    assert.equal(RefProAssignments.reprice(),0);
+  } finally {
+    for (const key of ['db','central15','today','save']) delete globalThis[key];
+  }
 });
 
 test('links current official names and older aliases without guessing an ambiguous rink or club', () => {

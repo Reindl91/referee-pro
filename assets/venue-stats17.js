@@ -4,12 +4,13 @@ globalThis.RefProVenueStats = (() => {
   const ageOf = game => game.competitionAge17 || game.deb16?.age || '';
   const orgOf = game => game.association || game.deb16?.org || '';
   const roleOf = game => RefProFees.roleFrom(game.role) || game.role || '';
+  const classOf = game => RefProFees.context(game)?.competition || game.league || '';
 
   function calculate(games, venues, rate, filters = {}) {
     const groups = new Map(), seasons = new Map();
     const dated = games.filter(game => game.date && (!filters.season || filters.season === game.season) &&
       (!filters.year || game.date.startsWith(filters.year + '-')) && (!filters.from || game.date >= filters.from) && (!filters.to || game.date <= filters.to) &&
-      (!filters.org || orgOf(game) === filters.org) && (!filters.league || game.league === filters.league) &&
+      (!filters.org || orgOf(game) === filters.org) && (!filters.league || classOf(game) === filters.league) &&
       (!filters.age || ageOf(game) === filters.age) && (!filters.role || roleOf(game) === filters.role)).sort(compareDate);
     let km = 0, known = 0, nearest, farthest, missingVenue = 0;
     for (const game of dated) {
@@ -47,7 +48,7 @@ globalThis.RefProVenueStats = (() => {
     const games = db.games.filter(game => state12(game) === 'done' && active14(game));
     const metrics = calculate(games,central15?.venues ?? [],db.profile.cost,filters);
     const filter = (key,label,values) => '<label>' + label + '<select oninput="RefProVenueStats.set(\'' + key + '\',this.value)">' +
-      '<option value="">Alle</option>' + [...new Set(values.filter(Boolean))].sort().map(value =>
+      '<option value="">Alle</option>' + [...new Set(values.filter(Boolean))].sort(key === 'league' ? RefProFees.compareClasses : undefined).map(value =>
         '<option value="' + esc(value) + '"' + (value === filters[key] ? ' selected' : '') + '>' + esc(value) + '</option>').join('') + '</select></label>';
     const length = item => item ? number(item.km) + ' km · ' + item.name : '—';
     return '<section class="card rp17-venue-stats"><h2>Spielorte</h2><details' + (Object.values(filters).some(Boolean) ? ' open' : '') +
@@ -55,7 +56,7 @@ globalThis.RefProVenueStats = (() => {
       filter('season','Saison',games.map(game=>game.season)) + filter('year','Kalenderjahr',games.map(game=>game.date?.slice(0,4))) +
       ['from','to'].map((key,i) => field(i ? 'Bis' : 'Von','venue_' + key,filters[key],'date',
         'onchange="RefProVenueStats.set(\'' + key + '\',this.value)"')).join('') +
-      filter('org','Verband',games.map(orgOf)) + filter('league','Spielklasse',games.map(game=>game.league)) +
+      filter('org','Verband',games.map(orgOf)) + filter('league','Spielklasse',games.map(classOf)) +
       filter('age','Altersklasse',games.map(ageOf)) + filter('role','Funktion',games.map(roleOf)) + '</div></details><div class="grid rp17-kpis">' +
       metric('Besuchte Eishallen',metrics.groups.length) + metric('Ø Kilometer je erfasstem Einsatz',metrics.average == null ? '—' : number(metrics.average) + ' km') +
       metric('Weitester Einsatz',esc(length(metrics.farthest))) + metric('Kürzester Einsatz',esc(length(metrics.nearest))) + '</div>' +

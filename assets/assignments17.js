@@ -10,6 +10,9 @@ globalThis.RefProAssignments = (() => {
   const optionGroups = () => RefProFees.classes(fees());
   const placeOption = (label, name, options, value) => '<label>' + label + '<select name="' + name + '" aria-label="' + esc(label) + '">' +
     options.map(([key, title]) => markup(key, title, value)).join('') + '</select></label>';
+  const competitionPicker = (label, name, definitions) => '<label>' + label + '<select name="' + name + '" aria-label="' + esc(label) + '">' +
+    markup('','Spielklasse wählen','') + ['DEB','BEV'].map(org => '<optgroup label="' + org + '">' + definitions
+      .filter(group => group.key.startsWith(org + ' ')).map(group => markup(group.key,group.key.slice(4),'')).join('') + '</optgroup>').join('') + '</select></label>';
 
   function profilePanel() {
     const definitions = optionGroups();
@@ -17,14 +20,18 @@ globalThis.RefProAssignments = (() => {
     return '<section class="card" id="rp17-assignment-defaults"><h2>Meine Standardeinsätze</h2>' +
       '<p class="muted">Für jede Spielklasse kannst du ein System und eine Funktion hinterlegen. RefPro verwendet sie für offene zukünftige Spiele, wenn die Kombination in der jeweiligen Phase vorgesehen ist.</p>' +
       '<form onsubmit="RefProAssignments.saveDefault(event)" onchange="RefProAssignments.profileChoices(this,event.target.name)">' +
-      '<div class="rp17-fields">' + placeOption('Spielklasse', 'assignmentClass', [['','Spielklasse wählen'], ...definitions.map(group => [group.key, group.key])], '') +
+      '<div class="rp17-fields">' + competitionPicker('Spielklasse', 'assignmentClass', definitions) +
       placeOption('Standardsystem', 'assignmentSystem', [['','System wählen']], '') +
       placeOption('Standardfunktion', 'assignmentRole', [['','Funktion wählen']], '') +
       '</div><button type="submit" disabled>Standardeinsatz speichern</button></form><div class="rp17-assignment-list">' +
       saved.map(({key}) => '<div class="row spread"><span><strong>' + esc(key) + '</strong> · ' + esc(labelSystem(config()[key].system)) +
         ' · ' + esc(config()[key].role) + '</span><div class="row"><button type="button" class="secondary" onclick="RefProAssignments.editDefault(' +
         esc(JSON.stringify(key)) + ')">Ändern</button><button type="button" class="secondary" onclick="RefProAssignments.removeDefault(' +
-        esc(JSON.stringify(key)) + ')">Entfernen</button></div></div>').join('') + '</div></section>';
+        esc(JSON.stringify(key)) + ')">Entfernen</button></div></div>').join('') +
+      Object.entries(config()).filter(([key]) => !definitions.some(group => group.key === key)).map(([key, entry]) =>
+        '<div class="row spread"><span>' + esc(key) + ' · ' + esc(labelSystem(entry.system)) + ' · ' + esc(entry.role) +
+        ' · Bisherige Einstellung. Einzelne Spielklassen können sie im Formular ersetzen.</span><button type="button" class="secondary" onclick="RefProAssignments.removeDefault(' +
+        esc(JSON.stringify(key)) + ')">Entfernen</button></div>').join('') + '</div></section>';
   }
 
   function profileChoices(form, changed) {
@@ -50,8 +57,15 @@ globalThis.RefProAssignments = (() => {
   }
 
   function updateGame(game) {
-    if (locked(game) || !game.date || !RefProFees.context(game) || ['Abgesagt','Abgelehnt'].includes(game.status) ||
+    if (RefProFees.protectedFee(game, '', db.receipts) || !game.date || !RefProFees.context(game) || ['Abgesagt','Abgelehnt'].includes(game.status) ||
         (game.calendarUid || game.officialPending17) && !game.officialId15 && !game.competitionEdited17) return game;
+    if (game.date < today()) {
+      if (!game.officialId15 || !/^Verband · /.test(game.feeSource || '')) return game;
+      const current = RefProFees.quote({...game,tariff:''}, fees());
+      if (!current) return game;
+      const update = {...game, fee:current.amount, tariff:current.row.label, feeSource:'Verband · ' + current.row.version};
+      return RefProData.equal(update, game) ? game : update;
+    }
     const proposed = quote(game);
     const update = {...game, ...proposed};
     return RefProData.equal(update, game) ? game : update;
@@ -92,8 +106,7 @@ globalThis.RefProAssignments = (() => {
   function gameFields(game) {
     const meta = RefProFees.competitionFields(game);
     const unresolved = (game.calendarUid || game.officialPending17) && !game.officialId15 && !RefProFees.context(game);
-    return (unresolved ? placeOption('Spielklasse manuell auswählen', 'competitionChoice', [['','Spielklasse wählen'],
-      ...optionGroups().map(group => [group.key, group.key])], '') : '') +
+    return (unresolved ? competitionPicker('Spielklasse manuell auswählen', 'competitionChoice', optionGroups()) : '') +
       '<div class="rp17-fields">' + field('Liga / Verband', 'league', meta.league, 'text', 'list="leagues"') +
       field('Verband (optional)', 'association', meta.org) + field('Altersklasse (optional)', 'competitionAge17', meta.age) +
       field('Division / Spielgruppe (optional)', 'competitionDivision17', meta.division) + field('Wettbewerbsphase', 'competitionPhase17', meta.phase,

@@ -1,4 +1,4 @@
-const CACHE = 'referee-pro-v170-easyref-venue-address';
+const CACHE = 'referee-pro-v170-fee-classes';
 const assets = [
   'index.html', 'manifest.json', 'icon.png', 'version.json', 'data/content.json', 'data/postcodes17.json',
   'admin/index.html', 'backup.html', 'assets/refpro17.css', 'assets/admin17.css',

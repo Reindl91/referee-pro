@@ -260,6 +260,21 @@ test('mobile and desktop app migrate, synchronize, resolve conflicts and export 
     assert.ok(!JSON.stringify(fixture.snapshots.get(ids.a)).includes('fiktiver-alter-schluessel'));
     assert.equal(fixture.snapshots.get(ids.a).snapshot.db.receipts[0].net, 111);
     const defaults = page.locator('#rp17-assignment-defaults');
+    const debClasses = defaults.locator('optgroup[label="DEB"]');
+    assert.deepEqual(await debClasses.locator('option').allTextContents(), [
+      'Oberliga','DNL Division 1','DNL Division 2','DNL Division 3','U17 Division 1','U17 Division 2','U15','DFEL'
+    ]);
+    assert.deepEqual((await defaults.locator('optgroup[label="BEV"] option').allTextContents()).slice(0,3),
+      ['Bayernliga Senioren','Landesliga Senioren','Bezirksliga Senioren']);
+    await defaults.getByLabel('Spielklasse').selectOption('DEB U17 Division 2');
+    assert.deepEqual(await defaults.getByLabel('Standardsystem').locator('option').allTextContents(),
+      ['System wählen','2-Mann-System','3-Mann-System']);
+    await defaults.getByLabel('Standardsystem').selectOption('2');
+    assert.deepEqual(await defaults.getByLabel('Standardfunktion').locator('option').allTextContents(),
+      ['Funktion wählen','Schiedsrichter']);
+    await defaults.getByLabel('Standardfunktion').selectOption('Schiedsrichter');
+    await defaults.getByRole('button', {name:'Standardeinsatz speichern'}).click();
+    await visible(defaults.getByText('DEB U17 Division 2 · 2-Mann-System · Schiedsrichter', {exact:false}));
     await defaults.getByLabel('Spielklasse').selectOption('DEB DNL Division 2');
     await defaults.getByLabel('Standardsystem').selectOption('3');
     await defaults.getByLabel('Standardfunktion').selectOption('Linienrichter');
