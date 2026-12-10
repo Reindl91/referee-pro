@@ -14,6 +14,8 @@ const limits = {
 const ttlSeconds = {competitions: 86400, divisions: 86400, schedule: 3600, results: 2700, feed: 3600};
 const debHost = 'deb-online.live';
 const legacyHost = 'referee-pro-deb.reindlflorian2.workers.dev';
+const legacyTestHost = 'referee-pro-deb-test.reindlflorian2.workers.dev';
+const legacyUpstreamHost = env => env.SUPABASE_URL === 'https://ltvfbktnretrccmqotbv.supabase.co' ? legacyTestHost : legacyHost;
 const pendingDeb = new Map();
 const healthSchema = 1;
 
@@ -286,7 +288,7 @@ function verifiedRows(rows) {
   });
 }
 async function legacyDeb(mode, target, env, user, settings) {
-  const base = asHttps(env.DEB_UPSTREAM, legacyHost);
+  const base = asHttps(env.DEB_UPSTREAM, legacyUpstreamHost(env));
   requireValue(base && env.DEB_UPSTREAM_TOKEN, 503, 'Der Zugang zum bestehenden DEB-Worker ist noch nicht eingerichtet.');
   const decision = await budget(env, 'browser-start');
   if (!decision.ok) throw browserPause(decision);
@@ -380,7 +382,7 @@ function competitionScope(value) {
 }
 
 function scheduleConfiguration(env) {
-  const browserWorkerUrlConfigured = Boolean(asHttps(env.DEB_UPSTREAM, legacyHost));
+  const browserWorkerUrlConfigured = Boolean(asHttps(env.DEB_UPSTREAM, legacyUpstreamHost(env)));
   const browserWorkerTokenPresent = Boolean(env.DEB_UPSTREAM_TOKEN?.trim());
   return {
     accessEnabled: env.DEB_ACCESS_ENABLED === 'true',

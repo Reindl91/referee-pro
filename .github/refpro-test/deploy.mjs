@@ -4,6 +4,7 @@ import {tmpdir} from 'node:os';
 import {join} from 'node:path';
 import {fileURLToPath} from 'node:url';
 import {isDeepStrictEqual} from 'node:util';
+import {provisionIsolatedDeb} from './deb-test.mjs';
 
 const branch = 'test/refpro-0.17-isolated';
 const account = '592509232ed4ce691b426ea1194d67bf';
@@ -73,6 +74,7 @@ async function deploy() {
     const updatedServices = {...services, [binding]: {service: worker, environment: 'production'}};
     await projectRequest('PATCH', {deployment_configs: {preview: {services: updatedServices}}});
   }
+  await provisionIsolatedDeb({account, token});
   const after = await projectRequest('GET');
   checkProject(after);
   const actualServices = after.deployment_configs.preview.services ?? {};
