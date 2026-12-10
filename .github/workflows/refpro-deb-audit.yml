@@ -47,12 +47,12 @@ jobs:
             let files = [];
             if (type.includes('multipart/form-data')) {
               for (const [name, value] of await res.formData()) {
-                if (typeof value !== 'string' && /\\.(m?js|ts)$/.test(name)) files.push(await value.text());
-                else if (typeof value === 'string' && /\\.(m?js|ts)$/.test(name)) files.push(value);
+                if (typeof value !== 'string' && /\.(m?js|ts)$/.test(name)) files.push(await value.text());
+                else if (typeof value === 'string' && /\.(m?js|ts)$/.test(name)) files.push(value);
               }
-            } else if (/javascript|text\\/plain|octet-stream/.test(type)) files = [await res.text()];
-            const src=files.join('\\n');
-            const envNames = [...new Set([...src.matchAll(/\\benv\\.([A-Za-z_][A-Za-z0-9_]*)/g)].map(m=>m[1]))].filter(n=>/TOKEN|KEY|AUTH|SECRET|BROWSER/i.test(n));
-            console.log('Code audit (no code or credential values): ' + JSON.stringify({modules:files.length,authHeader:/authorization/i.test(src),bearer:/bearer/i.test(src),envNames,has401:/\\b401\\b/.test(src),hasFetchHandler:/\\bfetch\\s*\\(/.test(src)}));
+            } else if (/javascript|text\/plain|octet-stream/.test(type)) files = [await res.text()];
+            const src=files.join('\n');
+            const envNames = [...new Set([...src.matchAll(/\benv\.([A-Za-z_][A-Za-z0-9_]*)/g)].map(m=>m[1]))].filter(n=>/TOKEN|KEY|AUTH|SECRET|BROWSER/i.test(n));
+            console.log('Code audit (no code or credential values): ' + JSON.stringify({modules:files.length,authHeader:/authorization/i.test(src),bearer:/bearer/i.test(src),envNames,has401:/\b401\b/.test(src),hasFetchHandler:/\bfetch\s*\(/.test(src)}));
           } catch(e) { console.error('Audit failed: ' + (e.message.startsWith('Read-only audit request failed HTTP ') ? e.message : 'unrecognized response or network error')); process.exitCode=1; }
           JS
