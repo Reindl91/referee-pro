@@ -5,6 +5,7 @@ const RP17 = (() => {
   let uid = '', login = null, account = null, engine = null, unlocked = false;
   let message = 'Noch nicht abgeglichen', syncState = '', lastSaved = null, legacy = false;
   let dirty = false, passkeys = false, authMode = 'login', authMessage = '', contentTask;
+  let inviteCode = '';
   let recovery = false, authLink = null, openedApp = false, loggingOut = false;
   const legacyRender = render;
   const legacySave = save;
@@ -298,8 +299,9 @@ const RP17 = (() => {
       '</h1><form id="rp17-auth-form" method="post" onsubmit="RP17.authSubmit(event)">' +
       field('E-Mail-Adresse', 'email', '', 'email', 'required autocomplete="username" autocapitalize="off"') + password +
       (isLogin ? '<label class="rp17-check"><input name="remember" type="checkbox" checked> Angemeldet bleiben</label>' : '') +
-      (isSignUp && registration === 'invite' ? field('Einladungscode','invite','','text','required maxlength="64" autocomplete="off"') : '') +
-      (isSignUp ? '<p>Bestätige deine E-Mail-Adresse.' + (registration==='manual' ? ' Anschließend schaltet die Administration dein Konto frei.' : '') + '</p>' : '') +
+      (isSignUp && registration === 'invite' ? (inviteCode ? '<p>Persönliche Einladung erkannt. Verwende die E-Mail-Adresse, an die sie gerichtet ist.</p>' :
+        field('Einladungscode','invite','','text','required maxlength="64" autocomplete="off"')) : '') +
+      (isSignUp ? '<p>Bestätige deine E-Mail-Adresse.' + (['manual','invite'].includes(registration) ? ' Anschließend schaltet die Administration dein Konto frei.' : '') + '</p>' : '') +
       '<div class="row"><button>' + action + '</button>' +
       (isLogin && passkeys ? '<button class="secondary" type="button" onclick="RP17.passkeyLogin()">Mit Passkey anmelden</button>' : '') + '</div></form>' +
       '<p id="rp17-auth-message" role="status">' + esc(authMessage) + '</p><div class="row">' +
@@ -366,6 +368,15 @@ const RP17 = (() => {
     render();
   }
 
+  function registrationLoaded() {
+    if (uid || !$('#rp17-auth-form') || $('#rp17-auth-form input:focus')) return;
+    if (inviteCode && authMode === 'login') {
+      if (RP17Beta.registration() === 'invite') authMode = 'signup';
+      else authMessage = 'Die Registrierung mit Einladung ist derzeit geschlossen.';
+    }
+    render();
+  }
+
   function useLocal() {
     if (uid) return;
     unlocked = true;
@@ -394,8 +405,9 @@ const RP17 = (() => {
       } else if (authMode === 'signup') {
         RefProAuth.remember(true);
         if (RP17Beta.registration()==='closed') throw {code:'signup_disabled'};
-        const data = RP17Beta.registration()==='invite' ? {refpro_invite:String(values.get('invite') || '').trim()} : {};
+        const data = RP17Beta.registration()==='invite' ? {refpro_invite:inviteCode || String(values.get('invite') || '').trim()} : {};
         RefProAuth.result(await auth.signUp({email,password,options:{emailRedirectTo:RefProAuth.redirect(),data}}));
+        inviteCode = '';
         setAuthMessage('Prüfe dein Postfach und bestätige deine E-Mail-Adresse.');
       } else {
         RefProAuth.remember(values.has('remember'));
@@ -411,6 +423,14 @@ const RP17 = (() => {
 
   function parseLink() {
     const url = new URL(location.href);
+    const fragment = new URLSearchParams(url.hash.slice(1));
+    if (fragment.has('invite')) {
+      const code = fragment.get('invite');
+      if (/^[0-9a-f]{64}$/.test(code)) inviteCode = code;
+      else authMessage = 'Dieser Einladungslink ist ungültig.';
+      url.hash = '';
+      history.replaceState(null, '', url.href);
+    }
     const token = url.searchParams.get('token_hash');
     const code = url.searchParams.get('code');
     const type = url.searchParams.get('type') || 'email';
@@ -794,7 +814,7 @@ const RP17 = (() => {
       }
       render();
       engine.run();
-    } else if (!authLink && !recovery && legacy) {
+    } else if (!authLink && !recovery && !inviteCode && legacy) {
       unlocked = true;
       render();
     }
@@ -857,7 +877,7 @@ const RP17 = (() => {
   sync15 = refreshContent;
 
   return {
-    active, boot, authSubmit, openAuth, useLocal, verifyLink, cancelLink, changePassword, checkAccount, signOut,
+    active, boot, authSubmit, openAuth, registrationLoaded, useLocal, verifyLink, cancelLink, changePassword, checkAccount, signOut,
     passkeyLogin, registerPasskey, calendarLink, saveCalendar, sensitiveField, editSensitive, readSensitive, saveProfile, storeProfile, viewReady, fileStatus, refreshFileStatuses, importLocal, review, resolve, backupReview, useBackupItem, exportFile,
     queueSync: () => engine?.schedule(), syncNow: () => engine?.run(undefined, true), showSync, get nowActive() { return unlocked; }, get uid() { return uid; }
   };

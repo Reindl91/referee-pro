@@ -1,4 +1,4 @@
-const BUILD = '0.17-beta.2';
+const BUILD = '0.17-beta.3';
 
 // Replace the previous worker even when another tab still uses it. Let the browser
 // handle navigation and redirects directly until an offline strategy is verified.

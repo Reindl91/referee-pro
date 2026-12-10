@@ -87,6 +87,8 @@ begin
 end;
 $$;
 
+drop function if exists public.rp17_beta_invites(),public.rp17_beta_revoke_invite(uuid),
+ public.rp17_beta_pilot_settings(text,jsonb,integer,integer);
 drop function public.rp17_beta_public(),public.rp17_beta_settings(text,jsonb,integer),public.rp17_beta_limits(jsonb),
  public.rp17_beta_invite(text),public.rp17_beta_user(uuid,text,text,jsonb,integer,integer),
  public.rp17_beta_storage_cap(uuid,integer),public.rp17_beta_overview(),public.rp17_beta_activity(text,text),

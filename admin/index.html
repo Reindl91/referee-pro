@@ -77,18 +77,30 @@
         <h2>Beta-Verwaltung</h2>
         <details open><summary>Registrierung und Veröffentlichung</summary>
           <p id="beta-registration-ready"></p>
-          <form onsubmit="RP17BetaAdmin.registration(event)">
+          <form id="beta-registration-form" hidden onsubmit="RP17BetaAdmin.registration(event)">
             <div class="fields"><label>Registrierung<select id="beta-mode"></select></label>
-            <label>Neue Konten pro UTC-Tag<input type="number" id="beta-max-signups" min="1" max="50" required></label></div>
+            <label>Neue Konten pro UTC-Tag<input type="number" id="beta-max-signups" min="1" max="50" required></label>
+            <label>Plätze für eingeladene Testkonten<input type="number" id="beta-invite-limit" min="0" max="50" required></label></div>
             <div class="fields"><label>Impressum<textarea id="beta-legal-imprint"></textarea></label>
             <label>Datenschutzerklärung<textarea id="beta-legal-privacy"></textarea></label>
             <label>Beta-Nutzungshinweise<textarea id="beta-legal-beta"></textarea></label>
             <label>Kontakt<textarea id="beta-legal-contact"></textarea></label></div>
             <button>Einstellungen speichern</button><p id="beta-message" role="status"></p>
           </form>
-          <form onsubmit="RP17BetaAdmin.invite(event)"><label>E-Mail für Einladung<input type="email" name="email" required></label>
-            <button>Einladung erstellen</button><p id="beta-invite-message" role="status"></p><output id="beta-invitation" hidden></output>
-          </form>
+          <section id="beta-invitations" hidden>
+            <h3>Einladungen</h3>
+            <p id="beta-invite-capacity"></p>
+            <form id="beta-invite-form" onsubmit="RP17BetaAdmin.invite(event)"><label>E-Mail für Einladung<input type="email" name="email" required></label>
+              <button>Einladung erstellen</button>
+            </form>
+            <p id="beta-invite-message" role="status"></p>
+            <div class="row" id="beta-invitation" hidden>
+              <label>Persönlicher Einladungslink<input id="beta-invite-link" type="url" readonly autocomplete="off"></label>
+              <button type="button" class="secondary" onclick="RP17BetaAdmin.copyInvite()">Link kopieren</button>
+            </div>
+            <h4>Offene Einladungen</h4>
+            <ul id="beta-invite-list"></ul>
+          </section>
         </details>
         <details><summary>Manuelle Abrufregeln nach Rolle</summary>
           <p>Gemeinsame Sicherheitsgrenzen und vorhandene Spielpläne gelten für alle Rollen.</p>
@@ -145,7 +157,7 @@
   <script src="../assets/data17.js"></script>
   <script src="../assets/fees17-data.js"></script>
   <script src="../assets/fees17.js"></script>
-  <script src="../assets/auth17.js?v=0.17-beta.2"></script>
+  <script src="../assets/auth17.js?v=0.17-beta.3"></script>
   <script src="../assets/clubs17-data.js"></script>
   <script src="../assets/catalog17-data.js"></script>
   <script src="../assets/logo-data17.js"></script>
@@ -157,7 +169,7 @@
   <script src="../assets/schedule-data17.js"></script>
   <script src="../assets/schedule17.js"></script>
   <script src="../assets/schedule-import17.js"></script>
-  <script src="../assets/beta-admin17.js"></script>
-  <script src="../assets/admin17.js?v=0.17-beta.2"></script>
+  <script src="../assets/beta-admin17.js?v=0.17-beta.3"></script>
+  <script src="../assets/admin17.js?v=0.17-beta.3"></script>
 </body>
 </html>

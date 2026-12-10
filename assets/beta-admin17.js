@@ -141,10 +141,17 @@ globalThis.RP17BetaAdmin = (() => {
         $('beta-interval-'+role).value = policy.interval;
       }
       $('beta-audit').innerHTML = result.audit.length ? '<ul>' + result.audit.map(row=>'<li>' + esc(date(row.created_at)) + ' · ' +
-        esc({account_changed:'Konto geändert',registration:'Registrierung geändert',invite:'Einladung erstellt',feedback_changed:'Rückmeldung bearbeitet',
+        esc({account_changed:'Konto geändert',registration:'Registrierung geändert',invite:'Einladung erstellt',invite_revoked:'Einladung widerrufen',feedback_changed:'Rückmeldung bearbeitet',
           deletion_requested:'Löschantrag',manual_policy:'Abrufregeln geändert'}[row.action] || row.action) + '</li>').join('') + '</ul>' :
         '<p>Keine protokollierten Änderungen.</p>';
       RefProAuth.service('health').then(data=>{accountUsage=data.manualUsage;deletionReady=data.betaDeletionReady===true;}).catch(()=>{});
+      try {
+        await refreshInvites(result.operatorReady && result.registration.registration === 'invite');
+        $('beta-registration-form').hidden = false;
+      } catch {
+        $('beta-registration-form').hidden = $('beta-invitations').hidden = true;
+        $('beta-registration-ready').textContent += ' Die Einladungsverwaltung ist derzeit nicht verfügbar.';
+      }
     } catch (error) {
       $('beta-summary').replaceChildren();
       if (error?.code!=='PGRST202' && error?.code!=='42883') $('message').textContent=errorText(error);
@@ -155,7 +162,8 @@ globalThis.RP17BetaAdmin = (() => {
     event.preventDefault();
     const status = $('beta-message');
     try {
-      await request('rp17_beta_settings',{p_registration:$('beta-mode').value,p_daily_signups:Number($('beta-max-signups').value),
+      await request('rp17_beta_pilot_settings',{p_registration:$('beta-mode').value,p_daily_signups:Number($('beta-max-signups').value),
+        p_invite_limit:Number($('beta-invite-limit').value),
         p_legal:Object.fromEntries(['imprint','privacy','contact','beta'].map(key=>[key,$('beta-legal-'+key).value.trim()]))});
       status.textContent = 'Registrierungseinstellungen gespeichert.';
       await load();
@@ -173,12 +181,72 @@ globalThis.RP17BetaAdmin = (() => {
 
   async function invite(event) {
     event.preventDefault();
+    const form = event.target;
+    const button = form.querySelector('button');
+    button.disabled = true;
     try {
-      const token = await request('rp17_beta_invite',{p_email:event.target.elements.email.value});
-      $('beta-invitation').textContent = token;
+      const token = await request('rp17_beta_invite',{p_email:form.elements.email.value});
+      const link = new URL('../',document.baseURI);
+      link.hash = new URLSearchParams({invite:token});
+      $('beta-invite-link').value = link.href;
       $('beta-invitation').hidden = false;
-      $('beta-invite-message').textContent='Einmaligen Code privat an die angegebene Adresse weitergeben. Der Code gilt sieben Tage.';
+      $('beta-invite-message').textContent='Teile den Link privat. Er gilt sieben Tage und kann einmal verwendet werden.';
+      form.reset();
+      await refreshInvites(true);
     } catch (error) { $('beta-invite-message').textContent=errorText(error); }
+    finally { button.disabled = false; }
+  }
+
+  async function copyInvite() {
+    const field = $('beta-invite-link');
+    try {
+      await navigator.clipboard.writeText(field.value);
+      $('beta-invite-message').textContent = 'Einladungslink kopiert.';
+    } catch {
+      field.select();
+      $('beta-invite-message').textContent = 'Der Link ist markiert und kann kopiert werden.';
+    }
+  }
+
+  async function refreshInvites(canCreate) {
+    const {pending,limit,admitted} = await request('rp17_beta_invites');
+    $('beta-invitation').hidden ||= !canCreate;
+    if (!canCreate) $('beta-invite-link').value = '';
+    $('beta-invitations').hidden = false;
+    $('beta-invite-form').hidden = !canCreate;
+    $('beta-invite-limit').value = limit;
+    $('beta-invite-capacity').textContent = `${admitted} von ${limit} Plätzen belegt, ${pending.length} reserviert.`;
+    const list = $('beta-invite-list');
+    list.replaceChildren();
+    if (!pending.length) {
+      const item = document.createElement('li');
+      item.textContent = 'Keine offenen Einladungen.';
+      list.append(item);
+    }
+    for (const entry of pending) {
+      const row = document.createElement('li');
+      const revoke = document.createElement('button');
+      revoke.className = 'secondary';
+      revoke.type = 'button';
+      revoke.textContent = 'Widerrufen';
+      revoke.setAttribute('aria-label',`Einladung für ${entry.email} widerrufen`);
+      revoke.addEventListener('click',async () => {
+        if (!confirm(`Einladung für ${entry.email} widerrufen?`)) return;
+        revoke.disabled = true;
+        try {
+          const revoked = await request('rp17_beta_revoke_invite',{p_invite:entry.id});
+          $('beta-invitation').hidden = true;
+          $('beta-invite-link').value = '';
+          $('beta-invite-message').textContent = revoked ? 'Einladung widerrufen.' : 'Diese Einladung ist inzwischen abgelaufen oder verwendet worden.';
+          await refreshInvites(canCreate);
+        } catch (error) {
+          $('beta-invite-message').textContent = errorText(error);
+          revoke.disabled = false;
+        }
+      });
+      row.append(`${entry.email} · gültig bis ${date(entry.expires)} `,revoke);
+      list.append(row);
+    }
   }
 
   async function feedback() {
@@ -212,6 +280,6 @@ globalThis.RP17BetaAdmin = (() => {
     if (profile.betaSchema === 1) load();
   }
 
-  return {roles,statuses,account,close,setup,load,saveAccount,saveStorage,deletion,finalizeDeletion,registration,invite,saveLimits,feedback,triage,
+  return {roles,statuses,account,close,setup,load,saveAccount,saveStorage,deletion,finalizeDeletion,registration,invite,copyInvite,saveLimits,feedback,triage,
     available:()=>profile?.betaSchema===1,manualUse};
 })();

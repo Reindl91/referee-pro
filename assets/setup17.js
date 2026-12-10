@@ -56,7 +56,7 @@ globalThis.RP17Setup = (() => {
     const profile = db.profile;
     const html = [() => personFields(profile,true) + startFields(profile) +
       field('Eigene Kosten €/km','cost',profile.cost,'number','min="0" step="0.01"'),
-    () => bankFields(profile) + '<h3>EasyRef-Kalender (optional)</h3><p class="muted">Ohne Kalenderlink kannst du Spiele manuell erfassen.</p>' +
+    () => bankFields(profile) + '<h3>EasyRef-Kalender (optional)</h3><p>Öffne in EasyRef den Kalender deiner Einteilungen und kopiere den persönlichen Link zum Kalenderabo (ICS). Wähle hier „EasyRef-Link bearbeiten“ und füge ihn ein. Halte den Link privat. RefPro kann darüber deine Einteilungen übernehmen.</p>' +
       RP17.sensitiveField('calendar') + associationFields(profile), () => ''];
     show('<h2>RefPro einrichten</h2><p class="muted">Schritt ' + (step + 1) + ' von ' + steps.length + '</p>' +
       '<progress max="' + steps.length + '" value="' + (step + 1) + '" aria-label="Einrichtungsfortschritt"></progress>' +

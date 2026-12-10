@@ -13,6 +13,7 @@ const migration = fs.readFileSync(require.resolve('../supabase/migrations/202612
 const backup = fs.readFileSync(require.resolve('../supabase/backup_before_017.sql'), 'utf8');
 const verify = fs.readFileSync(require.resolve('../supabase/verify_017.sql'), 'utf8');
 const rollback = fs.readFileSync(require.resolve('../supabase/rollback_017.sql'), 'utf8');
+const pilotInvitations = fs.readFileSync(require.resolve('../supabase/migrations/202612100003_refpro_beta_invitations.sql'), 'utf8');
 const oldMimeTypes = ['application/pdf', 'image/jpeg', 'image/png', 'image/webp'];
 const mimeTypes = [...oldMimeTypes, 'application/json', 'application/octet-stream',
   'image/gif', 'image/heic', 'image/heif', 'image/avif', 'image/bmp', 'image/tiff'];
@@ -271,14 +272,92 @@ test('beta keeps admission closed by default, enforces invitations and consent, 
   } finally { await db.close(); }
 });
 
+test('reserves two pilot seats across days and requires both verification and admin approval', async () => {
+  const db=new PGlite();
+  const legal={imprint:'Fiktives Impressum',privacy:'Fiktiver Datenschutzhinweis',contact:'Fiktiver Kontakt',beta:'Fiktive Beta-Hinweise'};
+  const first='00000000-0000-4000-8000-000000000057';
+  const second='00000000-0000-4000-8000-000000000058';
+  const rejected='00000000-0000-4000-8000-000000000059';
+  const a='pilot1@example.invalid', b='pilot2@example.invalid', c='pilot3@example.invalid';
+  const act=async id=>{
+    await db.exec(id ? 'reset role; set role authenticated' : 'reset role');
+    await db.query("select set_config('request.jwt.claim.sub',$1,false)",[id || '']);
+  };
+  const rpc=(sql,args=[])=>db.query(`select ${sql} as value`,args).then(result=>result.rows[0].value);
+  const signup=(id,email,token)=>db.query('insert into auth.users(id,email,raw_user_meta_data) values($1,$2,$3)',[id,email,{refpro_invite:token}]);
+  const invite=email=>rpc('rp17_beta_invite($1)',[email]);
+  const invites=()=>rpc('rp17_beta_invites()');
+  try {
+    await setup(db);
+    await db.exec(migration);
+    const backup=await db.query(fs.readFileSync(require.resolve('../supabase/backup_beta_baseline.sql'),'utf8'));
+    assert.equal(JSON.parse(backup.rows[0].refpro_beta_baseline).counts.users,4);
+    await db.exec(fs.readFileSync(require.resolve('../supabase/migrations/202612100002_refpro_beta.sql'),'utf8'));
+    await db.exec(pilotInvitations);
+    await act(ids.admin);
+    assert.deepEqual(await invites(),{limit:2,admitted:0,pending:[]});
+    await assert.rejects(invite(a),/zuerst die Registrierung/);
+    await assert.rejects(rpc("rp17_beta_pilot_settings('invite',$1,20,2)",[legal]),{code:'22023'});
+    await act();
+    await db.exec('update rp17_private.beta_settings set operator_ready=true');
+    await act(ids.admin);
+    await rpc("rp17_beta_pilot_settings('invite',$1,20,2)",[legal]);
+    const token1=await invite(a);
+    const revoked=await invite(b);
+    await assert.rejects(invite(a.toUpperCase()),/bereits eine Einladung/);
+    await assert.rejects(invite(c),/belegt oder reserviert/);
+    const pending=(await invites()).pending;
+    assert.ok(pending.every(row=>!('token' in row) && !('token_hash' in row)));
+    await act(ids.a);
+    await assert.rejects(invites(),{code:'42501'});
+    await assert.rejects(rpc('rp17_beta_revoke_invite($1)',[pending[0].id]),{code:'42501'});
+    await act(ids.admin);
+    assert.equal(await rpc('rp17_beta_revoke_invite($1)',[pending.find(row=>row.email===b).id]),true);
+    const expired=await invite(c);
+    await act();
+    await db.exec("update rp17_private.beta_invites set expires=now()-interval '1 second' where email='pilot3@example.invalid'");
+    await assert.rejects(signup(rejected,b,revoked),/ungültig/);
+    await assert.rejects(signup(rejected,c,expired),/ungültig/);
+    await assert.rejects(signup(rejected,b,token1),/ungültig/);
+    await signup(first,a.toUpperCase(),token1);
+    await assert.rejects(signup(rejected,a,token1),/ungültig/);
+    await db.exec("update rp17_private.beta_admissions set registered_at=now()-interval '1 day'");
+    await act(ids.admin);
+    assert.equal((await invites()).admitted,1);
+    await assert.rejects(rpc("rp17_beta_user($1,'beta','active','{}',null,null)",[first]),{code:'22023'});
+    const token2=await invite(b);
+    await assert.rejects(invite(c),/belegt oder reserviert/);
+    await act();
+    await signup(second,b,token2);
+    await db.query('update auth.users set email_confirmed_at=now() where id=$1',[first]);
+    await act(first);
+    const pendingProfile=await rpc('rp17_profile()');
+    assert.equal(pendingProfile.role,'beta');
+    assert.equal(pendingProfile.status,'pending');
+    assert.equal(pendingProfile.manualLimit,6);
+    assert.equal(pendingProfile.manualInterval,90);
+    await assert.rejects(rpc('rp17_pull()'),{code:'42501'});
+    await act(ids.admin);
+    await rpc("rp17_beta_user($1,'beta','active','{}',null,null)",[first]);
+    await assert.rejects(invite(c),/belegt oder reserviert/);
+    await rpc("rp17_beta_pilot_settings('invite',$1,20,3)",[legal]);
+    assert.equal((await invite(c)).length,64);
+    await act(first);
+    assert.equal((await rpc('rp17_profile()')).status,'active');
+    await assert.rejects(rpc('rp17_beta_overview()'),{code:'42501'});
+  } finally { await db.close(); }
+});
+
 test('rolls back an unused beta layer without changing the existing users or permissions', async () => {
   const db=new PGlite();
   try {
     await setup(db);
     await db.exec(migration);
     await db.exec(fs.readFileSync(require.resolve('../supabase/migrations/202612100002_refpro_beta.sql'),'utf8'));
+    await db.exec(pilotInvitations);
     const checks=await db.query(fs.readFileSync(require.resolve('../supabase/verify_beta.sql'),'utf8'));
     assert.equal(checks.rows.find(row=>row.check_name==='Beta-Konfiguration').detail.registration,'closed');
+    assert.equal(checks.rows.find(row=>row.check_name==='Beta-Konfiguration').detail.invite_limit,2);
     await db.exec(fs.readFileSync(require.resolve('../supabase/rollback_beta_unused.sql'),'utf8'));
     assert.equal((await db.query('select count(*)::int as n from public.rp_users')).rows[0].n,4);
     assert.equal((await db.query("select to_regclass('rp17_private.beta_settings') as relation")).rows[0].relation,null);

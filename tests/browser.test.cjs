@@ -1439,6 +1439,74 @@ const browserForSafariRegression = () => process.env.REFPRO_WEBKIT ? webkit.laun
   headless:true, args:['--no-sandbox']
 });
 
+test('creates a personal invitation, opens signup on the iPhone layout and revokes an open invitation', {timeout: 30_000}, async () => {
+  const {instance,url}=await server();
+  const browser=await browserForSafariRegression();
+  const fixture=mocks();
+  const token='a'.repeat(64), email='testeinladung@example.invalid';
+  const target={id:'00000000-0000-4000-8000-000000000075',email,expires:'2026-12-17T17:00:00Z'};
+  fixture.snapshots.set(ids.admin,{revision:1,snapshot:{db:{games:[],profile:{setup17:{done:true}}},files:{}}});
+  let pending=[],signup;
+  async function intercept(route) {
+    const request=route.request();
+    if (request.method()==='OPTIONS') return fixture.intercept(route);
+    const endpoint=new URL(request.url()).pathname.split('/').at(-1);
+    const reply=json=>route.fulfill({json,headers:{'access-control-allow-origin':'*'}});
+    if (endpoint==='rp17_beta_public') return reply({registration:'invite',legal:{}});
+    if (endpoint==='rp17_profile') return reply({id:ids.admin,role:'admin',status:'active',betaSchema:1,permissions:{}});
+    if (endpoint==='rp17_beta_overview') return reply({accounts:{total:1},operatorReady:true,registration:{registration:'invite',legal:{}},dailySignups:20,audit:[]});
+    if (endpoint==='rp17_beta_activity') return reply(null);
+    if (endpoint==='rp17_beta_invites') return reply({pending,limit:2,admitted:0});
+    if (endpoint==='rp17_beta_invite') {
+      assert.equal(request.postDataJSON().p_email,email);
+      pending=[target];
+      return reply(token);
+    }
+    if (endpoint==='rp17_beta_revoke_invite') {
+      assert.equal(request.postDataJSON().p_invite,target.id);
+      pending=[];
+      return reply(true);
+    }
+    if (endpoint==='signup') signup=request.postDataJSON();
+    return fixture.intercept(route);
+  }
+  try {
+    const desktop=await browser.newContext();
+    await desktop.route('https://ricpnsfulcepzcseylnm.supabase.co/**',intercept);
+    const admin=await desktop.newPage();
+    admin.setDefaultTimeout(7500);
+    await login(admin,url,'admin');
+    await visible(admin.locator('#nav button').first());
+    await admin.goto(url+'/admin/');
+    await admin.getByRole('button',{name:'Beta-Verwaltung'}).click();
+    await admin.getByLabel('E-Mail für Einladung').fill(email);
+    await admin.getByRole('button',{name:'Einladung erstellen'}).click();
+    await visible(admin.getByRole('button',{name:'Link kopieren'}));
+    const link=await admin.getByLabel('Persönlicher Einladungslink').inputValue();
+    assert.equal(link,url+'/#invite='+token);
+    await visible(admin.getByText('0 von 2 Plätzen belegt, 1 reserviert.'));
+
+    const mobile=await browser.newContext({...devices['iPhone 13']});
+    await mobile.route('https://ricpnsfulcepzcseylnm.supabase.co/**',intercept);
+    const referee=await mobile.newPage();
+    referee.setDefaultTimeout(7500);
+    await referee.goto(link);
+    await visible(referee.getByRole('heading',{name:'RefPro-Konto erstellen'}));
+    assert.equal(referee.url(),url+'/');
+    await referee.getByLabel('E-Mail-Adresse').fill(email);
+    await referee.getByLabel('Passwort',{exact:true}).fill('Testpasswort-123');
+    await referee.getByRole('button',{name:'Konto erstellen'}).click();
+    await visible(referee.getByText('Prüfe dein Postfach',{exact:false}));
+    assert.equal(signup.email,email);
+    assert.equal(signup.data.refpro_invite,token);
+
+    clickConfirm(admin);
+    await admin.getByRole('button',{name:`Einladung für ${email} widerrufen`}).click();
+    await visible(admin.getByText('Keine offenen Einladungen.'));
+    assert.equal(await admin.getByRole('button',{name:'Link kopieren'}).count(),0);
+  } finally { await browser.close(); instance.close(); }
+});
+
 test('handles Pages redirects and the auth lifecycle after the first service worker installation', {timeout: 35_000}, async () => {
   const {instance,url} = await server(undefined, true);
   const browser = await browserForSafariRegression();
@@ -1454,7 +1522,7 @@ test('handles Pages redirects and the auth lifecycle after the first service wor
     });
     await page.goto(url + '/index.html');
     assert.equal(page.url(), url + '/');
-    await visible(page.getByText('EISHOCKEY · 0.17-beta.2', {exact:true}));
+    await visible(page.getByText('EISHOCKEY · 0.17-beta.3', {exact:true}));
     await page.waitForFunction(() => !!navigator.serviceWorker.controller);
     await login(page,url,'a');
     await nav(page,'Profil');

@@ -1,5 +1,5 @@
 globalThis.RP17Beta = (() => {
-  const build = '0.17-beta.2';
+  const build = '0.17-beta.3';
   const categories = {error:'Fehler melden',idea:'Verbesserung vorschlagen',club:'Fehlender Verein',venue:'Fehlende Eishalle',
     result:'Falsches Spielergebnis',game:'Falsche Spieldaten',sync:'Synchronisationsproblem',other:'Sonstiges'};
   const states = {new:'Neu',review:'In Prüfung',working:'In Bearbeitung',fixed:'Behoben',closed:'Geschlossen'};
@@ -15,7 +15,7 @@ globalThis.RP17Beta = (() => {
   async function loadPublic() {
     try { publicInfo = await RefProAuth.request('rp17_beta_public') || publicInfo; }
     catch { /* The existing deployment can still sign in while the beta migration is pending. */ }
-    if (!RP17.uid && document.querySelector('#rp17-auth-form') && !document.querySelector('#rp17-auth-form input:focus')) render();
+    RP17.registrationLoaded();
   }
 
   function legal() {
