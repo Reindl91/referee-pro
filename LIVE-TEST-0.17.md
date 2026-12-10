@@ -1,5 +1,9 @@
 # RefPro 0.17-beta.3 im geschlossenen Live-Test
 
+## Registrierung während der Vorbereitung schließen
+
+Im produktiven Supabase-Projekt **Authentication → Sign In / Providers → Allow new users to sign up** deaktivieren, solange der geprüfte Einladungszwang fehlt. Bestehende Konten können sich weiterhin anmelden. Der öffentliche Supabase-Status vom 10.12.2026 meldete `disable_signup: false`. Die Beta-Schnittstelle lieferte `PGRST202`. Der Browserstatus allein bestätigt somit keinen serverseitigen Einladungszwang.
+
 ## Voraussetzungen und Sicherung
 
 1. In der bisherigen App auf dem iPhone und PC den Abgleich abschließen. Auf jedem Gerät mit nur lokal vorhandenen Dateien unter **Profil → Vollständige Sicherung exportieren** eine eigene Sicherung erstellen. Die JSON-Datei enthält personenbezogene Daten und private Dateien. Geschützt und außerhalb des Repositories behalten. Prüfe, dass sie sich öffnen lässt und dass erwartete Belege enthalten sind. Diesen Export auch an der bisherigen Vorschauadresse ausführen, sofern dort noch lokale Dateien liegen.
@@ -32,15 +36,15 @@ Die Defaults für manuelle externe Abrufe sind Administration **12/Tag, 30 Sekun
    returning registration, operator_ready, invite_limit;
    ```
 
-3. Nach dem eigenen iPhone-Praxistest in **Beta-Verwaltung** den Modus **Nur mit Einladung** wählen und **Plätze für eingeladene Testkonten** auf **2** belassen. Eine offene Einladung reserviert einen Platz. Bestätigte, wartende und gesperrte eingeladene Konten zählen bis zu ihrer Löschung auf das Limit. Das Tageslimit bleibt separat.
+3. In **Beta-Verwaltung** den Modus **Nur mit Einladung** wählen und **Plätze für eingeladene Testkonten** auf **2** belassen. Erst wenn die serverseitige Prüfung dieses Modus bestätigt ist, in der Supabase-Auth-Konfiguration **Allow new users to sign up** wieder einschalten. Supabase erlaubt damit den Registrierungsaufruf. Der Datenbank-Trigger nimmt weiterhin ausschließlich passende Einladungen an. Eine offene Einladung reserviert einen Platz. Bestätigte, wartende und gesperrte eingeladene Konten zählen bis zu ihrer Löschung auf das Limit. Das Tageslimit bleibt separat.
 4. In **Einladungen** die E-Mail-Adresse eingeben und **Einladung erstellen → Link kopieren** wählen. Den Link privat per WhatsApp oder E-Mail weitergeben. Er ist einmalig, sieben Tage gültig und an diese E-Mail-Adresse gebunden. Der Link wird nur direkt nach der Erstellung angezeigt. Falls er verloren geht, die offene Einladung widerrufen und erneut erstellen.
-5. Der Kollege öffnet den Link, registriert sich mit der eingeladenen Adresse und bestätigt die erhaltene E-Mail. In **Administration → Benutzer → Details** danach den neuen **Beta-Tester** freischalten. Beim ersten Zugriff startet der Einrichtungsassistent. Wer bereits wartet, kann **Status prüfen** wählen. Führe reale Abnahmetests mit fiktiven Adressen in der getrennten Umgebung durch, bevor die beiden Pilotplätze vergeben werden.
+5. Der Kollege öffnet den Link, registriert sich mit der eingeladenen Adresse und bestätigt die erhaltene E-Mail. In **Administration → Benutzer → Details** danach den neuen **Beta-Tester** freischalten. Beim ersten Zugriff startet der Einrichtungsassistent. Wer bereits wartet, kann **Status prüfen** wählen. Vor den zwei echten Einladungen auf `ref-pro.de` den vollständigen Ablauf mit entbehrlichen Testkonten und kontrollierten Testpostfächern prüfen. Die Testkonten nach bestätigter Sicherung und erfolgreichem Löschtest über die Beta-Verwaltung entfernen. Das gibt die beiden reservierten Pilotplätze wieder frei. Prüfe vor dem Weitergeben der Links Anmeldung und Belege auf dem echten iPhone.
 
 ## iPhone und Übernahme lokaler Vorschau-Daten
 
 1. `https://ref-pro.de/` in Safari öffnen. Im Teilen-Menü **Zum Home-Bildschirm** wählen und **Als Web-App öffnen** eingeschaltet lassen, sofern iOS diese Option anbietet. RefPro über das neue Symbol öffnen und bei Bedarf **Angemeldet bleiben** auswählen. Vor der Weitergabe der Einladungen ein Kamerafoto und eine PDF testweise hochladen, auf **Synchronisiert** warten und beide Belege am PC öffnen. Danach den Rückweg prüfen.
 2. Bei festhängender alter App-Version die Update-Seite **`https://ref-pro.de/sw-recovery`** einmal auf derselben Domain öffnen. Sie ersetzt den defekten Service Worker ohne Löschen der Website-Daten. Beta.3 benötigt beim neuen Öffnen Internet. Eine bereits geöffnete App speichert Änderungen lokal und gleicht sie später ab.
-3. Zuerst auf `ref-pro.de` mit demselben Konto anmelden und den Cloud-Abgleich abschließen. Bereits synchronisierte Spiele und Belege stehen nach dem Abgleich zur Verfügung. Nur für fehlende lokale Inhalte unter der alten Vorschau-Adresse eine vollständige Sicherung exportieren. Anschließend auf der Produktionsadresse im **Profil** die Sicherungsdatei auswählen und das Hinzufügen zu den vorhandenen Daten bestätigen. Bestehende Einträge mit derselben Identität werden zusammengeführt. Abweichungen werden zur Prüfung angeboten. Alte Sicherung behalten, bis Spiele und Dateien auf dem zweiten Gerät kontrolliert sind.
+3. Zuerst auf `ref-pro.de` mit demselben Konto anmelden und den Cloud-Abgleich abschließen. Bereits synchronisierte Spiele und Belege stehen nach dem Abgleich zur Verfügung. Nur für fehlende lokale Inhalte unter der alten Vorschau-Adresse eine vollständige Sicherung exportieren. Anschließend auf der Produktionsadresse im **Profil → Importieren** die Sicherungsdatei auswählen und das Hinzufügen zu den vorhandenen Daten bestätigen. Bestehende Einträge mit derselben Identität werden zusammengeführt. Abweichungen werden zur Prüfung angeboten. Alte Sicherung behalten, bis Spiele und Dateien auf dem zweiten Gerät kontrolliert sind.
 
 ## Rückrollweg
 
