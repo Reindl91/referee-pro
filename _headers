@@ -6,7 +6,19 @@
   Permissions-Policy: geolocation=(), microphone=(), payment=()
 
 /sw.js
+  Cache-Control: no-store
+
+/
   Cache-Control: no-cache
+
+/admin/
+  Cache-Control: no-cache
+
+/sw-recovery
+  Cache-Control: no-store
+
+/sw-recovery.html
+  Cache-Control: no-store
 
 /api/refpro/*
   Cache-Control: no-store

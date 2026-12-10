@@ -476,7 +476,7 @@
             add('Manuelle DEB-Abrufe · ' + label,number(usage.roles?.[role] ?? 0));
           }
         }
-        add('Geladene App-Version','0.17-beta.1');
+        add('Geladene App-Version','0.17-beta.2');
         add('DEB LIVE', deb ? 'Eingerichtet' : 'Nicht eingerichtet');
         if (schedule) {
           const form = $('deb-settings');

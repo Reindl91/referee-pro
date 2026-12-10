@@ -1,5 +1,5 @@
 globalThis.RP17Beta = (() => {
-  const build = '0.17-beta.1';
+  const build = '0.17-beta.2';
   const categories = {error:'Fehler melden',idea:'Verbesserung vorschlagen',club:'Fehlender Verein',venue:'Fehlende Eishalle',
     result:'Falsches Spielergebnis',game:'Falsche Spieldaten',sync:'Synchronisationsproblem',other:'Sonstiges'};
   const states = {new:'Neu',review:'In Prüfung',working:'In Bearbeitung',fixed:'Behoben',closed:'Geschlossen'};
@@ -126,7 +126,7 @@ globalThis.RP17Beta = (() => {
     loadPublic();
     if (!('serviceWorker' in navigator) || !window.isSecureContext) return;
     try {
-      const registration = await navigator.serviceWorker.register('./sw.js');
+      const registration = await navigator.serviceWorker.register('./sw.js', {updateViaCache:'none'});
       const inspect = () => {
         if (registration.waiting && navigator.serviceWorker.controller) {
           waitingUpdate = registration.waiting;
@@ -140,6 +140,9 @@ globalThis.RP17Beta = (() => {
       registration.addEventListener('updatefound',()=>registration.installing?.addEventListener('statechange',inspect));
       document.addEventListener('visibilitychange',()=>{
         if (!document.hidden) registration.update().catch(()=>{});
+      });
+      addEventListener('pageshow',event=>{
+        if (event.persisted) registration.update().catch(()=>{});
       });
       inspect();
     } catch { /* The app remains usable when service workers are disabled. */ }

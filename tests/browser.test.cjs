@@ -4,7 +4,7 @@ const fs = require('node:fs/promises');
 const {existsSync} = require('node:fs');
 const http = require('node:http');
 const path = require('node:path');
-const {chromium, devices} = require('playwright');
+const {chromium, webkit, devices} = require('playwright');
 require('../assets/deb-logo-sources17.js');
 
 const root = path.resolve(__dirname, '..');
@@ -20,11 +20,16 @@ const fakeToken = label => ['eyJhbGciOiJIUzI1NiIsInR5cCI6IkpXVCJ9',
 const users = Object.fromEntries(Object.entries(ids).map(([label, id]) => [label, {id, label, email: label + '@example.invalid',
   status: label === 'pending' ? 'pending' : 'active', role: label === 'admin' ? 'admin' : 'referee'}]));
 
-async function server(override) {
+async function server(override, pagesRedirects = false) {
   const instance = http.createServer(async (req, res) => {
     const url = new URL(req.url, 'http://localhost');
     if (override && await override(url,res)) return;
+    if (pagesRedirects && url.pathname.endsWith('.html')) {
+      const canonical = url.pathname.endsWith('/index.html') ? url.pathname.slice(0, -'index.html'.length) : url.pathname.slice(0, -5);
+      return res.writeHead(308, {Location: canonical + url.search}).end();
+    }
     let location = url.pathname.endsWith('/') ? url.pathname + 'index.html' : url.pathname;
+    if (pagesRedirects && location === '/sw-recovery') location += '.html';
     if (location === '/admin') { res.writeHead(308, {Location: '/admin/'}).end(); return; }
     location = path.resolve(root, '.' + location);
     if (!location.startsWith(root + path.sep)) return res.writeHead(403).end();
@@ -492,11 +497,9 @@ test('mobile and desktop app migrate, synchronize, resolve conflicts and export 
     assert.match((await fs.readFile(await (await receipt).path())).toString(), /Fiktiver Beleg/);
     await pc.page.getByRole('button', {name: 'Abbrechen', exact: true}).click();
 
-    // Two synchronized devices edit the same field independently.
-    await page.evaluate(() => navigator.serviceWorker.ready);
+    // An open app can still queue edits offline while new navigation uses the network.
     await mobile.context.setOffline(true);
-    await page.reload();
-    await visible(page.locator('#nav button').first());
+    await page.waitForFunction(() => !navigator.onLine);
     await page.evaluate(() => { db.games.find(game => game.id === 'legacy-game').fee = 140; save(); });
     await pc.page.evaluate(() => { db.games.find(game => game.id === 'legacy-game').fee = 160; save(); });
     await nav(pc.page, 'Profil');
@@ -1431,13 +1434,111 @@ test('opens the beta dashboard and reports feedback with explicit diagnostic con
   } finally { await browser.close(); instance.close(); }
 });
 
+const browserForSafariRegression = () => process.env.REFPRO_WEBKIT ? webkit.launch() : chromium.launch({
+  executablePath: process.env.REFPRO_CHROMIUM || (existsSync('/usr/bin/chromium') ? '/usr/bin/chromium' : undefined),
+  headless:true, args:['--no-sandbox']
+});
+
+test('handles Pages redirects and the auth lifecycle after the first service worker installation', {timeout: 35_000}, async () => {
+  const {instance,url} = await server(undefined, true);
+  const browser = await browserForSafariRegression();
+  const fixture = mocks(), unexpected = [];
+  try {
+    const context = await browser.newContext({...devices['iPhone 13']});
+    await context.route('https://ricpnsfulcepzcseylnm.supabase.co/**', fixture.intercept);
+    const page = await context.newPage();
+    page.setDefaultTimeout(7500);
+    clickConfirm(page);
+    page.on('response', response => {
+      if (response.fromServiceWorker()) unexpected.push(response.url());
+    });
+    await page.goto(url + '/index.html');
+    assert.equal(page.url(), url + '/');
+    await visible(page.getByText('EISHOCKEY · 0.17-beta.2', {exact:true}));
+    await page.waitForFunction(() => !!navigator.serviceWorker.controller);
+    await login(page,url,'a');
+    await nav(page,'Profil');
+    await waitSynced(page);
+    await page.getByRole('button',{name:'Abmelden',exact:true}).click();
+    await visible(page.locator('#rp17-auth-form'));
+    assert.equal(page.url(),url + '/');
+
+    await page.goto(url + '/index.html?token_hash=fiktiver-email-link&type=signup');
+    await visible(page.getByRole('heading',{name:'E-Mail-Adresse bestätigen'}));
+    assert.equal(page.url(),url + '/');
+    await page.getByRole('button',{name:'Link bestätigen'}).click();
+    await visible(page.locator('#nav button').first());
+    await page.goto(url + '/index.html?token_hash=fiktiver-recovery-link&type=recovery');
+    await visible(page.getByRole('heading',{name:'Passwort zurücksetzen'}));
+    await page.getByRole('button',{name:'Link bestätigen'}).click();
+    await page.getByLabel('Neues Passwort', {exact:true}).fill('NeuesTestpasswort-123');
+    await page.getByRole('button',{name:'Passwort speichern'}).click();
+    await visible(page.locator('#nav button').first());
+    assert.equal(fixture.passwordChanged,true);
+    assert.equal(page.url(),url + '/');
+
+    await page.goto(url + '/admin/index.html');
+    assert.equal(page.url(),url + '/admin/');
+    await page.getByRole('link',{name:'Zur App'}).click();
+    assert.equal(page.url(),url + '/');
+    assert.deepEqual(unexpected,[]);
+  } finally { await browser.close(); instance.close(); }
+});
+
+test('replaces a worker with cached redirected HTML and retains local data', {timeout: 30_000}, async () => {
+  const legacy = `
+    self.addEventListener('install', event => event.waitUntil((async () => {
+      const cache = await caches.open('referee-pro-v017-beta-1');
+      await cache.addAll(['/index.html', '/admin/index.html']);
+    })()));
+    self.addEventListener('activate', event => event.waitUntil(self.clients.claim()));
+    self.addEventListener('fetch', event => {
+      const pathname = new URL(event.request.url).pathname;
+      if (pathname === '/' || pathname === '/admin/')
+        event.respondWith(caches.match(pathname + 'index.html'));
+    });`;
+  let serveLegacy = true;
+  const {instance,url} = await server((target,response) => {
+    if (!serveLegacy || target.pathname !== '/sw.js') return false;
+    response.writeHead(200, {'Content-Type':'application/javascript','Cache-Control':'no-store'}).end(legacy);
+    return true;
+  }, true);
+  const browser = await browserForSafariRegression();
+  try {
+    const context = await browser.newContext({...devices['iPhone 13']});
+    await context.route('https://ricpnsfulcepzcseylnm.supabase.co/**', mocks().intercept);
+    const page = await context.newPage();
+    await page.goto(url);
+    await page.getByRole('button',{name:'Lokal verwenden'}).click();
+    await page.waitForFunction(() => !!navigator.serviceWorker.controller);
+    const redirected = await page.evaluate(async () => {
+      await pdfAction('readwrite','game15:legacy-preview',new Blob(['local document'],{type:'application/pdf'}));
+      localStorage.setItem('refpro-test-preference','kept');
+      const cache = await caches.open('referee-pro-v017-beta-1');
+      return Promise.all(['/index.html','/admin/index.html'].map(async path => (await cache.match(path)).redirected));
+    });
+    assert.deepEqual(redirected,[true,true]);
+
+    serveLegacy = false;
+    await page.goto(url + '/sw-recovery');
+    await page.waitForURL(url + '/');
+    await visible(page.locator('#nav button').first());
+    const retained = await page.evaluate(async () => ({
+      file:await (await pdfAction('readonly','game15:legacy-preview')).text(),
+      preference:localStorage.getItem('refpro-test-preference')
+    }));
+    assert.deepEqual(retained,{file:'local document',preference:'kept'});
+    assert.equal((await page.reload()).fromServiceWorker(),false);
+  } finally { await browser.close(); instance.close(); }
+});
+
 test('offers a service worker update, protects a draft and keeps local files after activation', {timeout: 30_000}, async () => {
   const original=await fs.readFile(path.join(root,'sw.js'),'utf8');
   let update=false;
   const {instance,url}=await server((target,response)=>{
     if (target.pathname!=='/sw.js') return false;
     response.writeHead(200,{'Content-Type':'application/javascript','Cache-Control':'no-cache'});
-    response.end(update ? original.replace(/const CACHE = '[^']+';/,"const CACHE = 'referee-pro-update-test';") : original);
+    response.end(update ? original.replace(/^self\.addEventListener\('install'.*\n/m, '') : original);
     return true;
   });
   const executablePath=process.env.REFPRO_CHROMIUM || (existsSync('/usr/bin/chromium') ? '/usr/bin/chromium' : undefined);

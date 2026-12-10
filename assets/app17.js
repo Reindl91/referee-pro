@@ -373,6 +373,10 @@ const RP17 = (() => {
     refreshContent();
   }
 
+  function restartApp() {
+    location.replace(RefProAuth.appURL());
+  }
+
   async function authSubmit(event) {
     event.preventDefault();
     const form = event.target;
@@ -396,7 +400,7 @@ const RP17 = (() => {
       } else {
         RefProAuth.remember(values.has('remember'));
         RefProAuth.result(await auth.signInWithPassword({email, password}));
-        location.reload();
+        restartApp();
       }
     } catch (error) {
       const inviteFailure = authMode==='signup' && RP17Beta.registration()==='invite' &&
@@ -435,7 +439,7 @@ const RP17 = (() => {
       else response = await auth.setSession({access_token: authLink.access, refresh_token: authLink.refresh});
       const data = RefProAuth.result(response);
       if (authLink.type === 'recovery' || data.redirectType?.includes('recovery')) sessionStorage.setItem(recoveryKey, '1');
-      location.reload();
+      restartApp();
     } catch (error) {
       setAuthMessage(RefProAuth.checked(error));
       button.disabled = false;
@@ -444,7 +448,7 @@ const RP17 = (() => {
 
   function cancelLink() {
     authLink = null;
-    location.reload();
+    restartApp();
   }
 
   async function changePassword(event) {
@@ -456,7 +460,7 @@ const RP17 = (() => {
       const password = new FormData(form).get('password');
       RefProAuth.result(await RefProAuth.client.auth.updateUser({password}));
       sessionStorage.removeItem(recoveryKey);
-      location.reload();
+      restartApp();
     } catch (error) { setAuthMessage(RefProAuth.checked(error)); }
     finally { button.disabled = false; }
   }
@@ -466,7 +470,7 @@ const RP17 = (() => {
     try {
       RefProAuth.remember(form.elements.remember.checked);
       RefProAuth.result(await RefProAuth.client.auth.signInWithPasskey());
-      location.reload();
+      restartApp();
     } catch { setAuthMessage('Die Passkey-Anmeldung ist fehlgeschlagen. Du kannst dich mit deinem Passwort anmelden.'); }
   }
 
@@ -505,7 +509,7 @@ const RP17 = (() => {
     loggingOut = true;
     sessionStorage.removeItem(recoveryKey);
     engine?.stop();
-    try { await RefProAuth.signOut(); } finally { location.reload(); }
+    try { await RefProAuth.signOut(); } finally { restartApp(); }
   }
 
   function review() {
@@ -798,8 +802,8 @@ const RP17 = (() => {
     if (unlocked) refreshContent();
     checkPasskeys();
     RefProAuth.client.auth.onAuthStateChange((event, session) => {
-      if (event === 'SIGNED_OUT' && uid && !recovery && !loggingOut) setTimeout(() => location.reload(), 0);
-      if (session?.user?.id && uid && session.user.id !== uid) setTimeout(() => location.reload(), 0);
+      if (event === 'SIGNED_OUT' && uid && !recovery && !loggingOut) setTimeout(restartApp, 0);
+      if (session?.user?.id && uid && session.user.id !== uid) setTimeout(restartApp, 0);
     });
     const resume = () => {
       if (document.hidden || authLink || recovery) return;

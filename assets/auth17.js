@@ -68,6 +68,8 @@ globalThis.RefProAuth = (() => {
     return null;
   };
   const remember = value => localStorage.setItem(modeKey, value ? 'yes' : 'no');
+  const appURL = () => new URL('./', document.baseURI).href;
+  // Keep the existing Supabase allowlist target. Pages handles its redirect.
   const redirect = () => new URL('./index.html', document.baseURI).href;
   const request = async (functionName, parameters = {}) => result(await client.rpc(functionName, parameters));
   const service = async (path, body, method = body === undefined ? 'GET' : 'POST', options = {}) => {
@@ -116,5 +118,5 @@ globalThis.RefProAuth = (() => {
       fallback.clear();
     }
   }
-  return {client, checked, result, remember, redirect, request, session, service, signOut};
+  return {client, checked, result, remember, appURL, redirect, request, session, service, signOut};
 })();

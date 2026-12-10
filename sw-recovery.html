@@ -1,0 +1,44 @@
+<!doctype html>
+<html lang="de">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <meta name="referrer" content="no-referrer">
+  <title>RefPro aktualisieren</title>
+</head>
+<body>
+  <main>
+    <h1>RefPro aktualisieren</h1>
+    <p id="status" role="status">RefPro wird aktualisiert. Deine Daten bleiben auf diesem Gerät erhalten.</p>
+    <p><a href="./">Zur Anmeldung</a></p>
+  </main>
+  <script>
+    const statusMessage = document.querySelector('#status');
+    const workers = navigator.serviceWorker;
+    function checkController() {
+      if (!workers.controller) return;
+      const channel = new MessageChannel();
+      const timeout = setTimeout(() => channel.port1.close(), 2000);
+      channel.port1.onmessage = event => {
+        clearTimeout(timeout);
+        channel.port1.close();
+        if (event.data === '0.17-beta.2') location.replace(new URL('./', location.href));
+      };
+      workers.controller.postMessage('REFPRO_BUILD', [channel.port2]);
+    }
+    function retry() {
+      statusMessage.textContent = 'Das Update konnte noch nicht bestätigt werden. Prüfe deine Internetverbindung und lade diese Seite erneut.';
+    }
+    if (workers) {
+      workers.addEventListener('controllerchange', checkController);
+      workers.register('./sw.js', {updateViaCache: 'none'}).then(registration => {
+        checkController();
+        if (!registration.installing && !registration.waiting) return registration.update();
+      }).catch(retry);
+      setTimeout(retry, 15000);
+    } else {
+      location.replace(new URL('./', location.href));
+    }
+  </script>
+</body>
+</html>
