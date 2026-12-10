@@ -13,9 +13,17 @@ invocation_logs = false
 [vars]
 SUPABASE_URL = "https://ltvfbktnretrccmqotbv.supabase.co"
 SUPABASE_PUBLISHABLE_KEY = "sb_publishable_EwB1-_cI-OwjslKZYFiCHA_SQBLro5-"
-DEB_ACCESS_ENABLED = "false"
+DEB_ACCESS_ENABLED = "true"
+DEB_UPSTREAM = "https://referee-pro-deb.reindlflorian2.workers.dev"
+DEB_SCHEDULE_SOURCES = "default"
+DEB_DAILY_LIMIT = "10"
+DEB_QUEUE_DAILY_LIMIT = "8"
+DEB_QUEUE_INTERVAL_MINUTES = "5"
 ENABLE_CLUB_LOGOS = "false"
 CALENDAR_DAILY_LIMIT = "10"
+
+[browser]
+binding = "BROWSER"
 
 [[durable_objects.bindings]]
 name = "BUDGET"
