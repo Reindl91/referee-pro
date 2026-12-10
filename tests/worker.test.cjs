@@ -292,7 +292,8 @@ test('shares private EasyRef cache hits, preserves the last good calendar and re
   const {default:worker, Budget} = await import('../worker/index.mjs');
   const former = global.fetch;
   const clock = Date.now;
-  let now = clock(), upstream = 0, mode = 200, browserReads = 0;
+  // Two simulated sixteen-minute jumps must stay inside one UTC quota day.
+  let now = Date.parse('2026-12-10T12:00:00Z'), upstream = 0, mode = 200, browserReads = 0;
   Date.now = () => now;
   const env = {SUPABASE_URL:'https://supabase.example.invalid', SUPABASE_PUBLISHABLE_KEY:'fixture', CALENDAR_DAILY_LIMIT:'3',
     BROWSER:{async limits() { browserReads++; }}};
