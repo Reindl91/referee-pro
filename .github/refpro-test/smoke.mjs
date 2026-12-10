@@ -7,6 +7,7 @@ const preview = 'https://test-refpro-0-17-isolated.ref-pro-7k9.pages.dev';
 const supabase = 'https://ltvfbktnretrccmqotbv.supabase.co';
 const {version} = JSON.parse(await readFile(new URL('../../version.json', import.meta.url), 'utf8'));
 const configSource = await readFile(new URL('../../assets/config17.js', import.meta.url), 'utf8');
+const mailLogo = await readFile(new URL('../../icon-192.png', import.meta.url));
 const context = {};
 runInNewContext(configSource, context);
 const {RefProConfig: config} = context;
@@ -37,6 +38,11 @@ for (let attempt = 0; attempt < 10; attempt += 1) {
 }
 assert.ok(ready, 'Pages did not route the preview to the Worker.');
 console.log(`Live branch preview: ${version}, isolated client configuration, Worker route and unauthenticated access checked.`);
+
+const logo = await fetch(`${preview}/icon-192.png?v=official-1`, {redirect: 'error', signal: AbortSignal.timeout(12_000)});
+assert.ok(logo.ok && logo.headers.get('content-type')?.startsWith('image/png') &&
+  mailLogo.equals(Buffer.from(await logo.arrayBuffer())), 'The mail logo URL must deliver the official RefPro PNG.');
+console.log('Live mail logo matches the official RefPro asset.');
 
 const rpc = name => fetchJSON(`${supabase}/rest/v1/rpc/${name}`, {
   method: 'POST', headers: {apikey: config.publishableKey, 'Content-Type': 'application/json'}, body: '{}'
