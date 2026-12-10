@@ -4,6 +4,33 @@ for (const name of ['data17', 'address17', 'clubs17-data', 'catalog17-data', 'cl
   require('../assets/' + name + '.js');
 }
 const content = {...RefProClubs.withDefaults(require('../data/content.json')), fees:RefProSeasonFees.rows};
+require('../assets/arenas17.js');
+require('../assets/trips17.js');
+
+test('matches the published training rink fixture when EasyRef contains only a malformed address', () => {
+  const {calendar,official} = require('./fixtures/deb-live-easyref-2026-12-10.json').cases[4];
+  const row = RefProScheduleData.row({...official,org:'DEB',league:'DNL',age:'U20',division:'Division 1',
+    phase:'Qualifikationsrunde',city:'Bad Tölz',scheduleSource:official.schedule});
+  const hall = RefProArenas.published(row);
+  const venues = RefProArenas.merge(content.venues,[hall]);
+  assert.equal(venues.length,content.venues.length);
+  const catalog = {...content,venues};
+  const location = '- 83646,Bad Tölz,Am Sportpark 2,';
+  const game = {...calendar,date:row.date,time:row.time,calendarLocation:location,venue:location,city:'Bad Tölz, Am Sportpark 2',
+    address17:{street:'- 83646',houseNumber:'',postalCode:'',city:'Bad Tölz, Am Sportpark 2',country:'Deutschland'},fee:123,feeConfirmed:true};
+  const index = RefProSchedule.index([{games:[row],officialRolling:true}]);
+  assert.equal(RefProSchedule.match(game,index,catalog).row?.id,official.id);
+  const fixed = RefProSchedule.apply(game,row,catalog);
+  assert.equal(fixed.venue,'Eisstadion Bad Tölz');
+  assert.equal(fixed.arenaId17,'toelz');
+  assert.equal(fixed.fee,123);
+  assert.equal(RefProAddress.format(fixed.address17),'Am Sportpark 2, 83646 Bad Tölz, Deutschland');
+  const profile = {street:'Fiktivweg 1',city:'12345 Musterstadt'};
+  const stored = {id:'older-route-id',address:{...fixed.address17,city:'Bad Toelz'},totalKm:44,originKey:RP17Trips.homeKey(profile)};
+  assert.equal(RP17Trips.applyRoutes({profile,games:[fixed],personalRoutes17:[stored]},venues,'2026-12-10')[0].km,44);
+  const manual = {...game,address17:{...fixed.address17,houseNumber:'9'}};
+  assert.equal(RefProAddress.normalizeCalendarVenue(manual,venues).address17.houseNumber,'9');
+});
 const coverage = {from:'2026-12-01', to:'2027-01-30', complete:true};
 const base = {id:'test-id', date:'2027-01-08', time:'19:30', home:'EC Bad Tölz', away:'EV Füssen',
   org:'DEB', league:'DEB DNL', age:'U20', division:'Division 2', city:'Bad Tölz', venue:'Eisstadion Bad Tölz'};

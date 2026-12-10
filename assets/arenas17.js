@@ -35,8 +35,7 @@ globalThis.RefProArenas = (() => {
     if (!left.city || left.city !== right.city) return false;
     if (fullAddress(left.address) && fullAddress(right.address)) return norm(format(left.address)) === norm(format(right.address));
     const key = value => norm(value).replace(/^stadtisches? /, '');
-    const distinct = value => /\b(trainingshalle|halle \d+|eisflache \d+)\b/.exec(norm(value))?.[0] ?? '';
-    return distinct(left.name) === distinct(right.name) && [left.name, ...left.aliases].map(key)
+    return [left.name, ...left.aliases].map(key)
       .some(alias => alias && [right.name, ...right.aliases].map(key).includes(alias));
   }
 

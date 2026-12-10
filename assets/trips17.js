@@ -36,7 +36,9 @@ globalThis.RP17Trips = (() => {
   function knownRoute(database, destination, history) {
     if (!destination) return null;
     const stored = database.personalRoutes17?.find(row => row.id === destination.id) ??
-      (destination.arenaId ? database.personalRoutes17?.find(row => row.arenaId === destination.arenaId) : null);
+      (destination.arenaId ? database.personalRoutes17?.find(row => row.arenaId === destination.arenaId) : null) ??
+      (destination.address && RefProAddress.fullAddress(destination.address) ? database.personalRoutes17?.find(row =>
+        row.address && RefProAddress.addressKey(row.address) === RefProAddress.addressKey(destination.address)) : null);
     if (stored) {
       if (stored.ignored) return null;
       return {...stored, review: stored.originKey !== homeKey(database.profile)};
@@ -446,7 +448,9 @@ globalThis.RP17Trips = (() => {
 
   function useSaved() {
     const previous = db.games;
-    const next = applyRoutes(db,venues(),today());
+    const directory = venues();
+    const games = previous.map(game => RefProAddress.normalizeCalendarVenue(game,directory));
+    const next = applyRoutes({...db,games},directory,today());
     if (next.every((game,index) => game === previous[index])) return false;
     db.games = next;
     if (save()) return true;

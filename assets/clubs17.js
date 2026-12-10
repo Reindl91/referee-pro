@@ -99,6 +99,7 @@ globalThis.RefProClubs = (() => {
 
   function importVenue(game, content) {
     const venues = content?.venues ?? noVenues;
+    game = RefProAddress.normalizeCalendarVenue(game,venues);
     const identified = associate(game, content);
     const supplied = RefProAddress.fromGame(game);
     if (supplied.postalCode && RefProAddress.routeReady(supplied)) {

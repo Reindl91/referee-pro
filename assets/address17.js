@@ -51,6 +51,10 @@ globalThis.RefProAddress = (() => {
 
   function calendarParts(raw) {
     const text = String(raw ?? '').trim();
+    const unsigned = text.replace(/^[-–—]\s+(?=(?:(?:DE|AT|CH)-)?\d{4,5}\b)/i, '');
+    if (/^(?:(?:DE|AT|CH)-)?\d{4,5}\b/i.test(unsigned) && fullAddress(parseParts(unsigned, 'Deutschland'))) {
+      return {name:'', address:unsigned, addressOnly:true};
+    }
     const match = /^(.*?)\s+[-–—]\s+(\S.*)$/s.exec(text);
     if (!match) return {name:'', address:text};
     const [, label, tail] = match;
@@ -66,15 +70,19 @@ globalThis.RefProAddress = (() => {
     return parseParts(calendarParts(raw).address, defaultCountry);
   }
 
-  const venueName = raw => calendarParts(raw).name || clean(raw);
+  const venueName = raw => {
+    const parts = calendarParts(raw);
+    return parts.addressOnly ? '' : parts.name || clean(raw);
+  };
 
   function calendarAddressRepair(game) {
-    const {name, address:raw} = calendarParts(game.calendarLocation);
-    if (!name || !game.address17 && !game.address) return null;
+    const {name, addressOnly, address:raw} = calendarParts(game.calendarLocation);
+    if (!name && !addressOnly || !game.address17 && !game.address) return null;
     const address = parseParts(raw, 'Deutschland');
     if (!address.street || !address.houseNumber || !address.postalCode || !address.city) return null;
     // The old importer parsed the full location, including the arena label, as one address.
     const old = parseParts(game.calendarLocation, 'Deutschland');
+    if (keys.every(key => old[key] === address[key])) return null;
     if (game.city && ![old.city, address.city].some(city => norm(city) === norm(game.city))) return null;
     const saved = [game.address17 && cleanAddress(game.address17), game.address && parseParts(game.address, 'Deutschland')].filter(Boolean);
     if (!saved.every(entry => keys.every(key => old[key] === entry[key]))) return null;
@@ -117,6 +125,9 @@ globalThis.RefProAddress = (() => {
   }
 
   const includes = (whole, part) => part && (' ' + whole + ' ').includes(' ' + part + ' ');
+  const locationKey = value => norm(value).replace(/ae/g,'a').replace(/oe/g,'o').replace(/ue/g,'u');
+  const streetKey = value => locationKey(value).replace(/str\b/g,'strasse').replace(/\s+strasse\b/g,'strasse');
+  const addressKey = address => keys.map(key => key === 'street' ? streetKey(address[key]) : locationKey(address[key])).join('|');
   function matchVenue(input, rows, requireAddress = true) {
     const names = [input.venue, input.calendarLocation].map(norm).filter(Boolean);
     const address = fromGame(input);
@@ -124,12 +135,12 @@ globalThis.RefProAddress = (() => {
     const compatible = entry => {
       if (!explicit) return true;
       if (address.postalCode && entry.address.postalCode && address.postalCode !== entry.address.postalCode) return false;
-      return !address.street || !entry.address.street || norm(address.street) === norm(entry.address.street) &&
+      return !address.street || !entry.address.street || streetKey(address.street) === streetKey(entry.address.street) &&
         (!address.houseNumber || !entry.address.houseNumber || norm(address.houseNumber) === norm(entry.address.houseNumber));
     };
     const pool = entriesFor(rows).filter(entry => (!requireAddress || routeReady(entry.address)) && compatible(entry));
     const sameAddress = fullAddress(address) && pool.filter(entry => fullAddress(entry.address) &&
-      keys.every(key => norm(entry.address[key]) === norm(address[key])));
+      addressKey(entry.address) === addressKey(address));
     const stable = input.arenaId17 && pool.find(entry => entry.id === input.arenaId17);
     if (stable) return stable;
     if (sameAddress?.length === 1) return sameAddress[0];
@@ -137,6 +148,7 @@ globalThis.RefProAddress = (() => {
     if (exact.length) return exact.length === 1 ? exact[0] : null;
     const named = pool.filter(entry => names.some(text => entry.aliases.some(alias => alias.length > 5 && includes(text, alias))));
     if (named.length) return named.length === 1 ? named[0] : null;
+    if (fullAddress(address)) return null;
     const partial = pool.filter(entry => {
       const city = norm(address.city || input.city);
       const cities = [entry.city, norm(entry.address.city)].filter(Boolean);
@@ -149,13 +161,25 @@ globalThis.RefProAddress = (() => {
   function importedVenue(game, rows, entry = matchVenue(game, rows)) {
     const address = entry?.address ?? fromGame(game);
     if (!routeReady(address)) return game;
-    const preserveLabel = game.venue && norm(game.venue) !== norm(game.calendarLocation);
+    const preserveLabel = venueName(game.venue) && norm(game.venue) !== norm(game.calendarLocation);
     return {...game, venue: preserveLabel ? game.venue : entry?.name || game.venue,
       city: address.city || game.city, address17: address, address: format(address), ...(entry?.id ? {arenaId17: entry.id} : {})};
   }
 
+  function normalizeCalendarVenue(game, rows) {
+    if (!calendarParts(game.calendarLocation).addressOnly) return game;
+    const repair = calendarAddressRepair(game);
+    const address = fromGame(game);
+    if (!fullAddress(address)) return game;
+    const match = matchVenue(game,rows);
+    const venue = venueName(game.venue) || match?.name || '';
+    if (!repair && game.venue === venue && game.arenaId17 === match?.id && (game.address || game.address17)) return game;
+    return {...game, venue, ...(repair || !game.address && !game.address17 ? {city:address.city,address17:address,address:format(address)} : {}),
+      ...(match?.id ? {arenaId17:match.id} : {})};
+  }
+
   const api = {cleanAddress, norm, format, locality, streetPart, routeReady, fullAddress, fromGame, fromProfile, countryCode, parse, venueName,
-    calendarParts, calendarAddressRepair, venueEntry, matchVenue, importedVenue};
+    calendarParts, calendarAddressRepair, venueEntry, matchVenue, importedVenue, normalizeCalendarVenue, addressKey};
   if (typeof document === 'undefined') return api;
   let postalData;
   const inputNames = {street: 'Straße', houseNumber: 'Hausnummer', postalCode: 'PLZ', city: 'Ort', country: 'Land'};

@@ -149,7 +149,8 @@ const RP17Features = (() => {
       const address = RefProAddress.calendarAddressRepair(game);
       if (!address) return game;
       count++;
-      return {...game, venue:RefProAddress.venueName(game.venue), city:address.city, address17:address, address:RefProAddress.format(address)};
+      const fixed = RefProAddress.normalizeCalendarVenue(game,central15?.venues ?? []);
+      return fixed !== game ? fixed : {...game, venue:RefProAddress.venueName(game.venue), city:address.city, address17:address, address:RefProAddress.format(address)};
     });
     if (!count) return;
     db.games = updated;

@@ -139,7 +139,7 @@ globalThis.RefProSchedule = (() => {
 
   function apply(game, row, content, fee) {
     if (game.officialKey17 && game.officialKey17 !== row.key || game.officialId15 && game.officialId15 !== row.id) return game;
-    const next = {...game, officialId15:row.id, officialKey17:row.key, officialPending17:false};
+    const next = {...RefProAddress.normalizeCalendarVenue(game,content?.venues ?? []), officialId15:row.id, officialKey17:row.key, officialPending17:false};
     if (row.league) {
       next.officialLeague17 = row.league;
       if (!game.competitionEdited17 && (!game.league || game.calendarUid || /^unbekannt$/i.test(game.league))) next.league = row.league;

@@ -629,6 +629,7 @@ const RP17 = (() => {
   function install(data) {
     if (!validateContent15(data) || !RefProClubs.validate(data)) throw Error('Ungültige zentrale Inhalte.');
     data = RefProClubs.withDefaults(RefProFees.withDefaults(data));
+    if (venueRows.length) data = {...data,venues:RefProArenas.merge(data.venues,venueRows)};
     if (RefProData.equal(data, central15)) return;
     for (const name of Object.keys(tariffs)) delete tariffs[name];
     for (const name of contentFiles) if (!Array.isArray(data[name])) throw Error('Ungültige zentrale Inhalte.');
@@ -672,8 +673,7 @@ const RP17 = (() => {
               if (Array.isArray(rows)) venueRows = rows;
             } catch {}
           }
-          const merged = venueRows.length ? {...central,venues:RefProArenas.merge(central.venues,venueRows)} : central;
-          install(merged);
+          install(central);
           localStorage.setItem('rp-content-sync15', new Date().toLocaleString('de-DE', {timeZone: 'Europe/Berlin'}));
         }
         if (manual) alert('Zentrale Inhalte aktualisiert.');
