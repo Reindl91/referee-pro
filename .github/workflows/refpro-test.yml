@@ -1,0 +1,39 @@
+name: RefPro isolated test deployment
+
+on:
+  push:
+    branches:
+      - test/refpro-0.17-isolated
+
+permissions:
+  contents: read
+
+concurrency:
+  group: refpro-isolated-test-deployment
+  cancel-in-progress: false
+
+jobs:
+  deploy:
+    if: github.ref == 'refs/heads/test/refpro-0.17-isolated' && github.repository == 'Reindl91/referee-pro'
+    runs-on: ubuntu-24.04
+    timeout-minutes: 15
+    environment: refpro-test
+    steps:
+      - uses: actions/checkout@34e114876b0b11c390a56381ad16ebd13914f8d5 # v4.3.1
+        with:
+          persist-credentials: false
+      - uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020 # v4.4.0
+        with:
+          node-version: '24.22.3'
+      - name: Install locked dependencies
+        run: |
+          npm --prefix tests ci --ignore-scripts --no-audit --no-fund
+          npm --prefix .github/refpro-test ci --ignore-scripts --no-audit --no-fund
+      - name: Run regression tests
+        run: npm --prefix tests test
+      - name: Deploy test Worker and Pages preview
+        env:
+          CLOUDFLARE_API_TOKEN: ${{ secrets.CLOUDFLARE_API_TOKEN }}
+        run: node .github/refpro-test/deploy.mjs
+      - name: Verify live Pages and Supabase test endpoints
+        run: node .github/refpro-test/smoke.mjs
