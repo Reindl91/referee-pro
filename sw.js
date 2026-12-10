@@ -1,4 +1,4 @@
-const CACHE = 'referee-pro-v170-field-test';
+const CACHE = 'referee-pro-v170-document-sync-club-stats';
 const assets = [
   'index.html', 'manifest.json', 'icon.png', 'version.json', 'data/content.json', 'data/postcodes17.json',
   'admin/index.html', 'backup.html', 'assets/refpro17.css', 'assets/admin17.css',

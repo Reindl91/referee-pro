@@ -11,9 +11,9 @@ globalThis.RefProSync = (() => {
     const blob = value instanceof Blob ? value : new Blob([JSON.stringify(value)], {type: 'application/json'});
     if (blob.size > sizeLimit) throw Error('Dateien dürfen höchstens 50 MB groß sein.');
     const type = knownTypes.test(blob.type) ? blob.type : 'application/octet-stream';
-    // Storage checks the MIME type on the multipart file part.
-    const uploadBlob = blob.type === type ? blob : blob.slice(0, blob.size, type);
-    return {key, value, blob: uploadBlob, descriptor: {hash: await hash(await blob.arrayBuffer()), type, size: blob.size,
+    const bytes = await blob.arrayBuffer();
+    if (bytes.byteLength !== blob.size) throw Error('Eine lokale Datei konnte nicht vollständig gelesen werden.');
+    return {key, value, bytes, descriptor: {hash: await hash(bytes), type, size: blob.size,
       format: value instanceof Blob ? 'blob' : 'json'}};
   }
 
@@ -83,7 +83,7 @@ globalThis.RefProSync = (() => {
     if (!uid) {
       return transact('', ['pdf'], 'readwrite', tx => value ? tx.objectStore('pdf').put(value, key) : tx.objectStore('pdf').delete(key));
     }
-    const change = value ? await prepare(key, value) : {key};
+    const change = value ? {key,value,descriptor:(await prepare(key,value)).descriptor} : {key};
     return fileLock(uid, () => transact(uid, ['meta', 'pdf'], 'readwrite', tx => updateDocuments(tx, [change])));
   }
 
@@ -115,9 +115,55 @@ globalThis.RefProSync = (() => {
     return {db, files};
   }
 
-  function create({uid, empty, readDb, writeDb, canApply, status, profileChanged}) {
+  function create({uid, empty, readDb, writeDb, canApply, status, profileChanged, filesChanged}) {
     const bucket = RefProAuth.client.storage.from('rp-documents');
     const path = file => uid + '/v17/' + file.hash;
+    const uploadsInProgress = new Set(), uploadErrors = new Map();
+
+    function describeError(error) {
+      const code = Number(error.statusCode ?? error.status);
+      if (code === 401 || code === 403) return 'Zugriff auf den privaten Dokumentenspeicher abgelehnt.';
+      if (code === 413) return 'Die Datei überschreitet das Speicherlimit.';
+      if (code === 415 || /mime type/i.test(error.message || '')) return 'Das Dateiformat wurde vom Dokumentenspeicher abgelehnt.';
+      return error.message?.startsWith('Eine ') ? error.message : 'Der Dokumentenspeicher konnte die Datei nicht annehmen.';
+    }
+
+    async function fileStates(keys) {
+      const [manifest, base] = await Promise.all([getManifest(uid), get(uid,'meta','cloud-base')]);
+      return keys.map(key => {
+        const file = manifest[key];
+        if (uploadsInProgress.has(key)) return {label:'Wird hochgeladen'};
+        if (file && RefProData.equal(file,base?.snapshot.files[key])) return {label:'Synchronisiert'};
+        const error = uploadErrors.get(key);
+        if (error && RefProData.equal(error.descriptor,file)) return {label:'Upload fehlgeschlagen',detail:error.message};
+        return {label:'Synchronisation ausstehend'};
+      });
+    }
+
+    async function restoreDescriptors() {
+      const data = readDb();
+      const manifest = await getManifest(uid);
+      const referenced = [...data.games.flatMap(game => Array.isArray(game.documents15) ? game.documents15.filter(doc => typeof doc?.id === 'string').map(doc => 'game15:' + doc.id) : []),
+        ...data.receipts.map(row => 'receipt:' + row.id),
+        ...(data.expenses ?? []).filter(row => row.attachment).map(row => 'expense:' + row.id)];
+      const missing = [...new Set(referenced)].filter(key => !manifest[key]);
+      if (!missing.length) return;
+      await fileLock(uid, async () => {
+        const added = [];
+        for (const key of missing) {
+          if (await get(uid,'meta','file:' + key)) continue;
+          const value = await get(uid,'pdf',key);
+          if (!(value instanceof Blob)) continue;
+          if (value.size > sizeLimit) continue;
+          const {descriptor} = await prepare(key,value);
+          added.push({key,descriptor});
+        }
+        if (added.length) await transact(uid,['meta'],'readwrite',tx => {
+          for (const {key,descriptor} of added) tx.objectStore('meta').put(descriptor,'file:' + key);
+        });
+      });
+    }
+
     let running = null, timer, failures = 0, conflict = null, waitFrom = 0, cancelled = false;
 
     async function recover() {
@@ -157,12 +203,27 @@ globalThis.RefProSync = (() => {
     }
 
     async function upload(key, descriptor) {
-      const value = await get(uid, 'pdf', key);
-      if (value === undefined) throw Error('Eine lokale Datei fehlt. Bitte prüfe die Sicherheitskopie.');
-      const prepared = await prepare(key, value);
-      if (!RefProData.equal(prepared.descriptor, descriptor)) throw Error('Eine Datei wurde während des Abgleichs geändert.');
-      const {error} = await bucket.upload(path(descriptor), prepared.blob, {upsert: false, contentType: descriptor.type});
-      if (error && ![409, '409'].includes(error.statusCode) && error.status !== 409 && error.error !== 'Duplicate') throw error;
+      uploadsInProgress.add(key);
+      uploadErrors.delete(key);
+      filesChanged?.();
+      try {
+        const value = await get(uid, 'pdf', key);
+        if (value === undefined) throw Error('Eine lokale Datei fehlt. Bitte prüfe die Sicherheitskopie.');
+        const prepared = await prepare(key, value);
+        if (!RefProData.equal(prepared.descriptor, descriptor)) throw Error('Eine Datei wurde während des Abgleichs geändert.');
+        // Raw bytes use the standard Storage upload path without a multipart Blob wrapper.
+        const {error} = await bucket.upload(path(descriptor), prepared.bytes, {upsert:false, contentType:descriptor.type});
+        if (error) {
+          if (![409,'409'].includes(error.statusCode) && error.status !== 409 && error.error !== 'Duplicate') throw error;
+          await downloadFile(key,descriptor);
+        }
+      } catch (error) {
+        uploadErrors.set(key,{descriptor,message:describeError(error)});
+        throw error;
+      } finally {
+        uploadsInProgress.delete(key);
+        filesChanged?.();
+      }
     }
 
     async function downloadFile(key, descriptor) {
@@ -184,7 +245,8 @@ globalThis.RefProSync = (() => {
       const profile = await RefProAuth.request('rp17_profile');
       profileChanged(profile);
       if (profile?.status !== 'active') return;
-      if (!canApply()) return; // Give the editor ownership of its draft until it is saved or closed.
+      if (!canApply()) return; // Keep database-backed editors in control of their drafts.
+      await restoreDescriptors();
       for (let attempt = 0; attempt < 3; attempt++) {
         const local = await current();
         const base = await get(uid, 'meta', 'cloud-base');
@@ -263,7 +325,7 @@ globalThis.RefProSync = (() => {
           ? error.message : RefProAuth.checked(error);
         status('error', message + ' Der Abgleich wird wiederholt.');
         schedule(delay + 100);
-      }).finally(() => { running = null; });
+      }).finally(() => { running = null; filesChanged?.(); });
       return running;
     }
 
@@ -276,7 +338,10 @@ globalThis.RefProSync = (() => {
       if (running) await running;
       const clean = RefProData.cleanDb(database);
       const changes = [];
-      for (const [key, value] of files) changes.push(await prepare(key, value));
+      for (const [key, value] of files) {
+        const {descriptor} = await prepare(key, value);
+        changes.push({key,value,descriptor});
+      }
       const execute = () => fileLock(uid, async () => {
         const latest = RefProData.cleanDb(readDb());
         const merged = RefProData.merge({db: expected}, {db: latest}, {db: clean});
@@ -294,11 +359,11 @@ globalThis.RefProSync = (() => {
     }
 
     return {
-      run, schedule, recover, importData,
+      run, schedule, recover, importData, fileStates,
       get conflict() { return conflict; },
       resolve(decisions) { if (conflict) return run({...conflict, decisions}, true); },
       stop() { cancelled = true; clearTimeout(timer); }
     };
   }
-  return {create, open, file, listFiles, hash, validKey};
+  return {create, open, file, listFiles, hash, validKey, sizeLimit};
 })();

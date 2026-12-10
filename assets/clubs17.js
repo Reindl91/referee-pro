@@ -173,7 +173,7 @@ globalThis.RefProClubs = (() => {
         row.officialTeams !== undefined && (!Array.isArray(row.officialTeams) || row.officialTeams.length > 150 ||
           row.officialTeams.some(team => !team || ![team.name, team.league, team.source].every(value => isText(value) && value.trim()) ||
             team.alias != null && !isText(team.alias))) ||
-        ['city', 'arena', 'address', 'rights', 'source', 'logoSource', 'logoAsset'].some(key => row[key] != null && !isText(row[key])) ||
+        ['city', 'arena', 'address', 'statisticsName17', 'rights', 'source', 'logoSource', 'logoAsset'].some(key => row[key] != null && !isText(row[key])) ||
         row.logoGrant != null && !['', 'deb-platform'].includes(row.logoGrant) ||
         row.logoOriginal != null && typeof row.logoOriginal !== 'boolean' || row.logoDisabled != null && typeof row.logoDisabled !== 'boolean' ||
         row.logo && !safeLogo(row.logo) || row.logoApproved != null && typeof row.logoApproved !== 'boolean' ||
@@ -236,26 +236,167 @@ globalThis.RefProClubs = (() => {
       result.hs + ' : ' + result.as + '</div>' + team('away') + '</div>';
   }
 
+  const historical = game => Boolean(game.historyImport17 || game.excelId);
+  const knownHome = game => clean(game.home) && !['bitte prufen','unbekannt'].includes(norm(game.home));
+  const placeKey = value => dialect(norm(value).replace(/^\d{4,5}\s+/, ''));
+  const statisticsName = club => club.statisticsName17 || club.name;
+
+  function statisticsAge(game) {
+    const meta = globalThis.RefProFees?.competitionFields(game) ?? {league:game.officialLeague17 || game.league,age:game.competitionAge17};
+    for (const label of [meta.age,meta.league,game.tariff]) {
+      const youth = ageOf(label);
+      if (youth) return 'U' + youth;
+      const text = norm(label);
+      if (/\bdnl\b/.test(text)) return 'U20';
+      if (/\b(?:dfel|frauen|damen)\b/.test(text)) return 'Frauen';
+      if (/\b(?:oberliga|senioren|herren|del2)\b/.test(text)) return 'Senioren';
+    }
+    return '';
+  }
+
+  const venueLocations = new WeakMap();
+  function venueIndex(venues) {
+    if (!venueLocations.has(venues)) {
+      venueLocations.set(venues,venues.map(row => {
+        const hall = RefProAddress.venueEntry(row);
+        const cities = [row.city,hall.address.city,...(Array.isArray(row.localityAliases17) ? row.localityAliases17 : [])]
+          .map(placeKey).filter(Boolean);
+        return {row,hall,cities,aliases:hall.aliases.map(placeKey).filter(alias=>!cities.includes(alias))};
+      }));
+    }
+    return venueLocations.get(venues);
+  }
+
+  function competitionEvidence(game, club) {
+    const fees = globalThis.RefProFees;
+    const fields = fees?.competitionFields(game) ?? {league:game.league,age:game.competitionAge17};
+    const wanted = fees?.context(game)?.competition;
+    const age = statisticsAge(game);
+    const org = fields.org || wanted?.split(' ')[0];
+    const official = club.officialTeams ?? [];
+    const inSeason = official.filter(team => game.season && team.season === game.season);
+    const leagues = inSeason.length ? inSeason.map(team => team.league) : [...club.leagues,...official.map(team => team.league)];
+    return Math.max(0,...leagues.map(league => {
+      const knownOrg = /^(DEB|BEV)\b/i.exec(league)?.[1]?.toUpperCase();
+      const knownAge = statisticsAge({league});
+      const identified = fees?.classification(league)?.competition;
+      if (org && knownOrg && clean(org).toUpperCase() !== knownOrg || age && knownAge && age !== knownAge) return 0;
+      if (wanted && wanted === identified || norm(fields.league) && norm(fields.league) === norm(league)) {
+        return inSeason.length ? 6 : 4;
+      }
+      if (wanted && !/^BEV U\d+$|^DEB U\d+$/.test(wanted)) return 0;
+      return age && age === knownAge ? 2 : 0;
+    }));
+  }
+
+  function venueClubs(game, content) {
+    const venues = content?.venues ?? globalThis.RefProCatalog?.arenas ?? noVenues;
+    const directory = venueIndex(venues);
+    const address = RefProAddress.fromGame(game);
+    const labels = [game.venue,game.city,game.calendarLocation,address.city].map(placeKey).filter(Boolean);
+    let locations = directory.filter(entry=>entry.aliases.some(alias=>labels.includes(alias)));
+    if (!locations.length && RefProAddress.fullAddress(address)) {
+      const exactAddress = RefProAddress.matchVenue({...game,arenaId17:undefined},venues,false);
+      locations = directory.filter(entry=>exactAddress?.id && entry.hall.id === exactAddress.id);
+    }
+    const namedHall = locations.length > 0;
+    if (!namedHall) locations = directory.filter(entry=>entry.cities.some(city=>labels.includes(city)));
+    const locality = new Set([...labels,...locations.flatMap(entry=>entry.cities)]);
+    const matchesHall = club => locations.some(({hall})=>
+      club.arenaIds?.includes(hall.id) || club.arena && hall.aliases.includes(norm(club.arena)));
+    const clubs = list(content);
+    const tenants = clubs.filter(matchesHall);
+    if (namedHall && tenants.length) return tenants;
+    return [...new Set([...tenants,...clubs.filter(club=>locality.has(placeKey(club.city)))])];
+  }
+
+  function statisticsHome(game, content) {
+    const official = index(content).ids.get(game.homeClub17) ||
+      resolve(game.deb16?.home,game.officialLeague17 || game.league,content) || gameClub(game,'home',content);
+    if (official || clean(game.deb16?.home) || knownHome(game) || !historical(game)) return {club:official,candidates:[],editable:false};
+    const candidates = venueClubs(game,content);
+    if (Object.hasOwn(game,'statisticsHomeClub17')) {
+      return {club:index(content).ids.get(game.statisticsHomeClub17),candidates,editable:true,manual:true};
+    }
+    const avoid = gameClub(game,'away',content)?.id;
+    let inferred;
+    if (candidates.length === 1 && candidates[0].id !== avoid) inferred = candidates[0];
+    if (candidates.length > 1) {
+      const ranked = candidates.map(club=>({club,score:competitionEvidence(game,club)}));
+      const best = Math.max(...ranked.map(entry=>entry.score));
+      const eligible = ranked.filter(entry=>best > 0 && entry.score === best);
+      if (eligible.length === 1 && eligible[0].club.id !== avoid) inferred = eligible[0].club;
+    }
+    return {club:inferred,candidates,editable:true};
+  }
+
   function statistics(games, content) {
-    const records = new Map();
+    const records = new Map(), review = [];
     for (const game of games) {
+      const home = statisticsHome(game,content);
+      if (home.editable) review.push({game,...home});
       const seen = new Set();
-      for (const side of ['home', 'away']) {
-        const name = game[side];
-        if (!clean(name) || norm(name) === 'bitte prufen') continue;
-        const club = gameClub(game, side, content);
+      for (const [side, club] of [['home',home.club],['away',gameClub(game,'away',content)]]) {
+        const name = game.deb16?.[side] || game[side];
+        if (!club && (!clean(name) || ['bitte prufen','unbekannt'].includes(norm(name)))) continue;
         const key = club?.id ?? 'name:' + norm(name);
         if (seen.has(key)) continue;
         seen.add(key);
-        if (!records.has(key)) records.set(key, {name: club?.name ?? name, club, count: 0});
+        if (!records.has(key)) records.set(key, {name:club ? statisticsName(club) : name, club, count:0});
         records.get(key).count++;
       }
     }
+    const count = review.filter(row=>!row.club && !row.manual).length;
     return '<section class="card"><h2>Vereinsstatistik</h2>' + (records.size ?
-      '<ul class="rp17-club-stat">' + [...records.values()].sort((a, b) => b.count - a.count || a.name.localeCompare(b.name, 'de'))
-        .map(row => '<li>' + badge(row.club, content, 'statistics') + '<span>' + esc(row.name) + '</span><strong>' +
-          row.count + '</strong></li>').join('') + '</ul>' : '<p class="muted">In dieser Auswahl sind keine Mannschaften erfasst.</p>') + '</section>';
+      '<ul class="rp17-club-stat">' + [...records.values()].sort((a,b)=>b.count-a.count || a.name.localeCompare(b.name,'de'))
+        .map(row=>'<li>' + badge(row.club,content,'statistics') + '<span>' + esc(row.name) + '</span><strong>' +
+          row.count + '</strong></li>').join('') + '</ul>' : '<p class="muted">In dieser Auswahl sind keine Mannschaften erfasst.</p>') +
+      (review.length ? '<details data-dismiss-menu><summary>Historische Heimvereine prüfen' + (count ? ' · ' + count + ' offen' : '') +
+        '</summary>' + review.map(({game,club,manual})=>'<div class="row spread"><span>' + esc([
+          date(game.date),game.venue || game.city || 'Spielort offen',club ? statisticsName(club) : 'Heimverein offen',
+          manual ? 'Manuell' : club ? 'Aus dem Spielort' : ''].filter(Boolean).join(' · ')) +
+          '</span><button class="secondary" onclick="RefProClubs.editStatisticsHome(' + esc(JSON.stringify(game.id)) +
+          ')">Zuordnung ändern</button></div>').join('') + '</details>' : '') + '</section>';
   }
 
-  return {list, norm, resolve, ageOf, squadSources, associate, importVenue, maxLogoBytes, safeLogo, validLogoApproval, validate, permittedLogo, title, scoreboard, statistics, withDefaults};
+  function editStatisticsHome(gameId) {
+    const game = db.games.find(row=>row.id === gameId);
+    if (!game) return;
+    const current = statisticsHome(game,central15);
+    if (!current.editable) return;
+    const catalog = list(central15);
+    const suggested = new Set(current.candidates.map(club=>club.id));
+    const option = club=>'<option value="' + esc(club.id) + '"' +
+      (game.statisticsHomeClub17 === club.id ? ' selected' : '') + '>' + esc(statisticsName(club)) + '</option>';
+    const sorted = rows=>rows.slice().sort((a,b)=>statisticsName(a).localeCompare(statisticsName(b),'de'));
+    show('<h2>Heimverein für die Statistik</h2><p>' + esc([date(game.date),game.venue || game.city,game.league].filter(Boolean).join(' · ')) +
+      '</p><form onsubmit="RefProClubs.saveStatisticsHome(event,' + esc(JSON.stringify(gameId)) +
+      ')"><label>Heimverein<select name="statisticsHome" aria-label="Heimverein"><option value="">Automatisch aus dem Spielort</option>' +
+      '<option value="none"' + (game.statisticsHomeClub17 === null ? ' selected' : '') + '>Keine Zuordnung</option>' +
+      (suggested.size ? '<optgroup label="Vereine am Spielort">' + sorted(current.candidates).map(option).join('') + '</optgroup>' : '') +
+      '<optgroup label="Übrige Vereine">' + sorted(catalog.filter(club=>!suggested.has(club.id))).map(option).join('') +
+      '</optgroup></select></label><div class="row"><button>Speichern</button>' +
+      '<button class="secondary" type="button" onclick="RP17Dialog.dismiss()">Abbrechen</button></div></form>');
+  }
+
+  function saveStatisticsHome(event, gameId) {
+    event.preventDefault();
+    const game = db.games.find(row=>row.id === gameId);
+    if (!game || !statisticsHome(game,central15).editable) return;
+    const selection = event.currentTarget.elements.statisticsHome.value;
+    if (selection && selection !== 'none' && !index(central15).ids.has(selection)) return;
+    const hadSelection = Object.hasOwn(game,'statisticsHomeClub17');
+    const previous = game.statisticsHomeClub17;
+    if (!selection) delete game.statisticsHomeClub17;
+    else game.statisticsHomeClub17 = selection === 'none' ? null : selection;
+    if (!save()) {
+      if (hadSelection) game.statisticsHomeClub17 = previous;
+      else delete game.statisticsHomeClub17;
+      return;
+    }
+    closeModal();
+    render();
+  }
+
+  return {list, norm, resolve, ageOf, squadSources, associate, importVenue, maxLogoBytes, safeLogo, validLogoApproval, validate, permittedLogo, title, scoreboard, statistics, statisticsHome, statisticsAge, editStatisticsHome, saveStatisticsHome, withDefaults};
 })();

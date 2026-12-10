@@ -38,7 +38,7 @@ async function server() {
 function mocks() {
   const snapshots = new Map(), blobs = new Map();
   let activeContent = {revision: 0, value: null};
-  let failures = 0;
+  let failures = 0, failedUploadType = '';
   let registered = 0;
   let recovered = 0;
   let passwordChanged = false;
@@ -110,6 +110,11 @@ function mocks() {
       const object = pieces.slice(index + 1).join('/');
       if (!identity || identity.status !== 'active' || !object.startsWith(identity.id + '/')) return forbidden();
       if (method === 'POST') {
+        if (failedUploadType === request.headers()['content-type']) {
+          failedUploadType = '';
+          await new Promise(resolve=>setTimeout(resolve,300));
+          return reply({statusCode:'503',message:'Temporary storage failure'},503);
+        }
         if (blobs.has(object)) return reply({statusCode: '409', error: 'Duplicate', message: 'Duplicate'}, 409);
         const headers = request.headers();
         const raw = request.postDataBuffer();
@@ -128,7 +133,7 @@ function mocks() {
   }
 
   return {intercept, snapshots, blobs, get registered() { return registered; }, get recovered() { return recovered; },
-    get passwordChanged() { return passwordChanged; }, failNext: () => { failures++; }};
+    get passwordChanged() { return passwordChanged; }, failNext: () => { failures++; }, failUpload: type => { failedUploadType = type; }};
 }
 
 const visible = async locator => locator.waitFor({state: 'visible', timeout: 15_000});
@@ -1174,4 +1179,195 @@ test('resumes first-login setup and resolves new work with compact, dismissible 
     }
     assert.ok(condition(fixture.snapshots.get(ids.a)?.snapshot?.db.profile ?? {}));
   }
+});
+
+test('uploads mobile photos, PDFs and legacy local documents while both document views stay open', {timeout: 65_000}, async () => {
+  const {instance, url} = await server();
+  const executablePath = process.env.REFPRO_CHROMIUM || (existsSync('/usr/bin/chromium') ? '/usr/bin/chromium' : undefined);
+  const browser = await chromium.launch({executablePath, headless:true, args:['--no-sandbox']});
+  const fixture = mocks(), uploads = [];
+  const png = await fs.readFile(path.join(root,'icon.png'));
+  const mobilePDF = Buffer.from('%PDF-1.4\n% Mobile date picker fixture\n%%EOF');
+  const desktopPDF = Buffer.from('%PDF-1.4\n% Desktop file fixture\n%%EOF');
+  const localPDF = '%PDF-1.4\n% Old local file\n%%EOF';
+  const heic = Buffer.concat([Buffer.from([0,0,0,24]),Buffer.from('ftypheic\0\0\0\0mif1heic')]);
+  const game = {id:'doc-test-game',home:'Test Heim',away:'Test Gast',season:'2026/27',date:'2026-12-01',
+    status:'Absolviert',fee:125,feeConfirmed:true,km:24,documents15:[]};
+  const profile = {season:'2026/27',name:'Fiktive Testperson',street:'Testweg 1',city:'12345 Musterstadt',setup17:{done:true}};
+  fixture.snapshots.set(ids.a,{revision:1,snapshot:{db:{games:[game],coaches:[],rules:[],receipts:[],profile,rates:{}},files:{}}});
+
+  async function connect(device) {
+    const context = await browser.newContext(device);
+    await context.route('https://ricpnsfulcepzcseylnm.supabase.co/**', route => {
+      const request = route.request();
+      if (request.method()==='POST' && request.url().includes('/storage/v1/object/')) {
+        uploads.push({bytes:request.postDataBuffer(),type:request.headers()['content-type']});
+      }
+      return fixture.intercept(route);
+    });
+    await context.route('**/api/refpro/**',route => route.fulfill({json:{games:[],venues:[],logos:[]}}));
+    const page = await context.newPage();
+    await login(page,url,'a',true);
+    await nav(page,'Profil');
+    await waitSynced(page);
+    await page.evaluate(() => docs15('doc-test-game'));
+    return page;
+  }
+  const doc = (page,name) => page.locator('#modal [data-game-document-list] .card').filter({hasText:name});
+  const state = async (page,name,expected) => {
+    try { await visible(doc(page,name).getByRole('status').filter({hasText:expected})); }
+    catch (error) {
+      throw Error('Dokumentstatus fehlt: ' + expected + ' · ' + await page.locator('#modal').innerText() +
+        ' · Uploads: ' + uploads.map(item=>item.type).join(', '),{cause:error});
+    }
+  };
+  try {
+    const mobile = await connect({...devices['iPhone 13'],defaultBrowserType:'chromium'});
+    const pc = await connect({viewport:{width:1250,height:850}});
+    const submit = page => page.locator('#modal form').getByRole('button',{name:'Speichern'});
+    await mobile.getByLabel('Foto aufnehmen').setInputFiles({name:'Kamera.png',mimeType:'',buffer:png});
+    await mobile.getByLabel('Fotos / PDFs auswählen').setInputFiles([
+      {name:'Dateien.pdf',mimeType:'application/octet-stream',buffer:mobilePDF},
+      {name:'Kamera.heic',mimeType:'application/octet-stream',buffer:heic}
+    ]);
+    fixture.failUpload('image/png');
+    await submit(mobile).click();
+    await state(mobile,'Kamera.png','Wird hochgeladen');
+    await state(mobile,'Kamera.png','Upload fehlgeschlagen');
+    await state(mobile,'Kamera.png','Synchronisiert');
+    await state(mobile,'Dateien.pdf','Synchronisiert');
+    await state(mobile,'Kamera.heic','Synchronisiert');
+    await pc.evaluate(() => RP17.syncNow());
+    await state(pc,'Dateien.pdf','Synchronisiert');
+    assert.equal(await mobile.locator('#modal[open]').count(),1);
+    assert.equal(uploads.filter(item=>item.bytes.equals(png) && item.type==='image/png').length,2);
+    assert.ok(uploads.some(item=>item.bytes.equals(mobilePDF) && item.type==='application/pdf'));
+    assert.ok(uploads.some(item=>item.bytes.equals(heic) && item.type==='image/heic'));
+    const prepared = await mobile.evaluate(async photo => {
+      const oversized = new File([new Uint8Array(photo),new Uint8Array(50 * 1024 * 1024)],'grosses-kamerabild.png',{type:'image/png'});
+      const compact = await prepareDocument15(oversized);
+      const heif = await prepareDocument15(new File([
+        new Uint8Array([0,0,0,24]),'ftypmif1',new Uint8Array(4),'mif1'
+      ],'Kamera.heif'));
+      return {type:compact.type,size:compact.size,heif:heif.type};
+    },[...png]);
+    assert.equal(prepared.type,'image/jpeg');
+    assert.ok(prepared.size < 1024 * 1024);
+    assert.equal(prepared.heif,'image/heif');
+
+    await pc.getByLabel('Fotos / PDFs auswählen').setInputFiles({name:'Desktop.pdf',mimeType:'application/pdf',buffer:desktopPDF});
+    await submit(pc).click();
+    await state(pc,'Desktop.pdf','Synchronisiert');
+    await mobile.evaluate(() => RP17.syncNow());
+    await state(mobile,'Desktop.pdf','Synchronisiert');
+
+    await mobile.evaluate(async bytes => {
+      // Previous local storage with the game reference but no cloud file manifest.
+      const storage = await RefProSync.open(RP17.uid);
+      await new Promise((resolve,reject) => {
+        const tx = storage.transaction('pdf','readwrite');
+        tx.oncomplete = resolve;
+        tx.onerror = () => reject(tx.error);
+        tx.objectStore('pdf').put(new Blob([bytes],{type:'application/pdf'}),'game15:legacy-local');
+      });
+      storage.close();
+      db.games[0].documents15.push({id:'legacy-local',name:'Bereits lokal.pdf',size:bytes.length,type:'application/pdf'});
+      save();
+      docs15('doc-test-game');
+    },localPDF);
+    await state(mobile,'Bereits lokal.pdf','Synchronisiert');
+    await pc.evaluate(() => RP17.syncNow());
+    await state(pc,'Bereits lokal.pdf','Synchronisiert');
+    assert.equal(await pc.evaluate(async () => (await pdfAction('readonly','game15:legacy-local')).text()),localPDF);
+
+    pc.once('dialog',dialog=>dialog.accept());
+    await doc(pc,'Dateien.pdf').getByRole('button',{name:'Löschen'}).click();
+    await pc.evaluate(() => RP17.syncNow());
+    await mobile.evaluate(() => RP17.syncNow());
+    await doc(mobile,'Dateien.pdf').waitFor({state:'detached'});
+    assert.equal(await fixture.snapshots.get(ids.a).snapshot.db.games[0].documents15.some(item=>item.name==='Dateien.pdf'),false);
+
+    await mobile.evaluate(async row => {
+      db.receipts.push({id:'test-receipt',number:'RP-TEST',g:row,p:db.profile,net:125,vat:0});
+      save();
+      viewReceipt('test-receipt');
+      await saveReceiptPDF('test-receipt');
+    },game);
+    await visible(mobile.locator('[data-file-sync-key="receipt:test-receipt"]').filter({hasText:'Synchronisiert'}));
+    await pc.evaluate(() => RP17.syncNow());
+    assert.match(await pc.evaluate(async () => (await pdfAction('readonly','receipt:test-receipt')).text()),/^%PDF-/);
+
+    pc.on('dialog',dialog=>dialog.accept());
+    await pc.evaluate(async bytes => {
+      db.games[0].notes = 'Aktueller Vermerk am PC';
+      save();
+      const backup = structuredClone(db);
+      backup.games[0].notes = 'Älterer Vermerk im Backup';
+      backup.games[0].documents15.push({id:'separate-preview',name:'Alte Vorschau.pdf',type:'application/pdf',size:bytes.length});
+      const data = {schema:'rp-backup-15',db:backup,files:[
+        {key:'game15:separate-preview',blob:'data:application/pdf;base64,'+btoa(bytes)}
+      ]};
+      await restore15({files:[new File([JSON.stringify(data)],'private-test-sicherung.json',{type:'application/json'})]});
+      docs15('doc-test-game');
+    },'%PDF-1.4\n% From previous preview origin\n%%EOF');
+    await state(pc,'Alte Vorschau.pdf','Synchronisiert');
+    assert.equal(await pc.evaluate(()=>db.games[0].notes),'Aktueller Vermerk am PC');
+  } finally { await browser.close(); instance.close(); }
+});
+
+test('filters and corrects historical home clubs solely in statistics without reimporting games', {timeout: 38_000}, async () => {
+  const {instance,url} = await server();
+  const executablePath = process.env.REFPRO_CHROMIUM || (existsSync('/usr/bin/chromium') ? '/usr/bin/chromium' : undefined);
+  const browser = await chromium.launch({executablePath,headless:true,args:['--no-sandbox']});
+  const fixture = mocks();
+  const profile = {season:'2025/26',name:'Fiktive Testperson',street:'Testweg 1',city:'12345 Musterstadt',setup17:{done:true}};
+  const base = {season:'2025/26',historyImport17:'batch',status:'Absolviert',home:'',away:'',
+    fee:110,feeConfirmed:true,km:42,actualTravel17:22,notes:'Gebuchte Daten'};
+  const games = [
+    {...base,id:'gap-u17',date:'2025-11-08',venue:'GAP',league:'DEB U17 Division 2'},
+    {...base,id:'gap-senior',date:'2025-11-09',venue:'Garmisch-Partenkirchen',home:'SC Rießersee',league:'DEB Oberliga'},
+    {...base,id:'berlin-open',date:'2025-11-10',venue:'Berlin',league:''},
+    {...base,id:'erding-old',date:'2024-12-10',season:'2024/25',venue:'Erding',league:'BEV Bayernliga Senioren',excelId:'archive'}
+  ];
+  fixture.snapshots.set(ids.a,{revision:1,snapshot:{db:{games,profile,receipts:[],rules:[],coaches:[],rates:{}},files:{}}});
+  try {
+    const context = await browser.newContext({viewport:{width:1250,height:850}});
+    await context.route('https://ricpnsfulcepzcseylnm.supabase.co/**',fixture.intercept);
+    await context.route('**/api/refpro/**',route=>route.fulfill({json:{games:[],venues:[],logos:[]}}));
+    const page = await context.newPage();
+    await login(page,url,'a',true);
+    await nav(page,'Profil');
+    await waitSynced(page);
+    await nav(page,'Statistik');
+    const clubs = page.locator('section.card').filter({has:page.getByRole('heading',{name:'Vereinsstatistik',exact:true})});
+    const rows = clubs.locator('.rp17-club-stat li');
+    assert.equal(await rows.filter({hasText:'SC Riessersee'}).locator('strong').innerText(),'2');
+    const filters = page.locator('#main > section.rp13 details').filter({hasText:'Filter & Export'});
+    await filters.getByText('Filter & Export',{exact:true}).click();
+    await filters.getByLabel('Altersklasse',{exact:true}).selectOption('U17');
+    assert.equal(await rows.filter({hasText:'SC Riessersee'}).locator('strong').innerText(),'1');
+    await filters.getByText('Filter & Export',{exact:true}).click();
+    await filters.getByLabel('Spielklasse',{exact:true}).selectOption('DEB Oberliga');
+    assert.equal(await rows.count(),0);
+    await filters.getByText('Filter & Export',{exact:true}).click();
+    await filters.getByLabel('Saison',{exact:true}).selectOption('2024/25');
+    await visible(rows.getByText('Erding Gladiators',{exact:true}));
+    await clubs.getByText('Historische Heimvereine prüfen',{exact:false}).click();
+    await clubs.getByRole('button',{name:'Zuordnung ändern'}).click();
+    const modal = page.locator('#modal');
+    await modal.getByLabel('Heimverein',{exact:true}).selectOption('miesbach');
+    await modal.getByRole('button',{name:'Speichern',exact:true}).click();
+    await visible(rows.getByText('TEV Miesbach',{exact:true}));
+    const saved = await page.evaluate(() => db.games.find(game=>game.id==='erding-old'));
+    assert.equal(saved.statisticsHomeClub17,'miesbach');
+    const {statisticsHomeClub17,...untouched} = saved;
+    assert.deepEqual(untouched,games[3]);
+    await nav(page,'Profil');
+    await page.getByRole('button',{name:'Jetzt abgleichen'}).click();
+    await waitSynced(page);
+    assert.equal(fixture.snapshots.get(ids.a).snapshot.db.games.find(game=>game.id==='erding-old').statisticsHomeClub17,'miesbach');
+    await page.reload();
+    await nav(page,'Statistik');
+    await visible(rows.getByText('TEV Miesbach',{exact:true}));
+  } finally { await browser.close(); instance.close(); }
 });

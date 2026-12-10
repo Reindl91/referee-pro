@@ -84,6 +84,7 @@ test('applies the migration, isolates accounts and protects status and versioned
     await assert.rejects(db.query("insert into storage.objects values ('rp-documents',$1,'{}')", [ids.b + '/v17/' + 'a'.repeat(64)]), {code: '42501'});
     await db.query("update storage.objects set metadata='{}' where name=$1", [object]);
     assert.deepEqual((await db.query('select metadata from storage.objects where name=$1', [object])).rows[0].metadata, {size: 20});
+    assert.equal((await db.query('delete from storage.objects where name=$1 returning name', [object])).rows.length, 0);
     await assert.rejects(out('rp17_admin_users()'), {code: '42501'});
     assert.equal((await db.query("update public.rp_users set role='admin' where id=$1 returning id", [ids.a])).rows.length, 0);
     assert.equal((await db.query("delete from public.rp_users where id=$1 returning id", [ids.a])).rows.length, 0);
@@ -98,6 +99,8 @@ test('applies the migration, isolates accounts and protects status and versioned
     assert.deepEqual(await out('rp17_push(0,$1)', [b]), {conflict: false, revision: 1});
     await act(ids.pending);
     assert.equal((await out('rp17_profile()')).status, 'pending');
+    await assert.rejects(db.query("insert into storage.objects values ('rp-documents',$1,'{}')",
+      [ids.pending + '/v17/' + 'a'.repeat(64)]), {code:'42501'});
     await assert.rejects(out('rp17_pull()'), {code: '42501'});
     await assert.rejects(out('rp17_get_content()'), {code: '42501'});
     await act(ids.admin);

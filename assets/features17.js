@@ -264,7 +264,8 @@ const RP17Features = (() => {
     season = value;
     statFilters.month = '';
     statFilters.league = '';
-    Object.assign(settings(), {viewSeason: value, stat_month: '', stat_league: ''});
+    statFilters.age = '';
+    Object.assign(settings(), {viewSeason: value, stat_month: '', stat_league: '', stat_age: ''});
     save();
     render();
   }

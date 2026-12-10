@@ -215,3 +215,30 @@ test('derives only priced system/role combinations and resolves personal default
   assert.equal(RefProFees.protectedFee(game, '2027-01-09'), true);
   assert.equal(RefProFees.protectedFee(game, '2027-01-07'), false);
 });
+
+test('infers a statistics-only club for old and new Excel rows using the central arena directory', () => {
+  const fixtures = new Map([
+    ['Garmisch','garmisch'],['Garmisch-Partenkirchen','garmisch'],['GAP','garmisch'],['G.A.P.','garmisch'],
+    ['Tölz','bad-toelz'],['Bad Toelz','bad-toelz'],['Rosenheim','rosenheim'],['Peiting','peiting'],
+    ['Kaufbeuren','kaufbeuren'],['Fuessen','fuessen'],['Erding','erding'],['Miesbach','miesbach'],
+    ['Hacker-Pschorr Arena','bad-toelz'],['Eisstadion am Pferdeturm','hannover-indians']
+  ]);
+  for (const [venue,clubId] of fixtures) {
+    const saved = {venue,excelId:'legacy',season:'2020/21',fee:132,km:55,home:''};
+    const imported = {...saved,excelId:undefined,historyImport17:'batch',season:'2026/27'};
+    assert.equal(RefProClubs.statisticsHome(saved,content).club?.id,clubId,venue);
+    assert.equal(RefProClubs.statisticsHome(imported,content).club?.id,clubId,venue);
+    assert.deepEqual(saved,{venue,excelId:'legacy',season:'2020/21',fee:132,km:55,home:''});
+  }
+  const berlin = {city:'Berlin',historyImport17:'batch',season:'2026/27'};
+  assert.equal(RefProClubs.statisticsHome(berlin,content).club,undefined);
+  assert.equal(RefProClubs.statisticsHome({...berlin,league:'DEB DNL Division 1'},content).club?.id,'berlin-eisbaeren');
+  assert.equal(RefProClubs.statisticsHome({...berlin,league:'DEB DFEL'},content).club?.id,'berlin-eisbaeren');
+  assert.equal(RefProClubs.statisticsHome({...berlin,league:'BEV U11'},content).club,undefined);
+  assert.equal(RefProClubs.statisticsHome({...berlin,statisticsHomeClub17:'berlin-frauen'},content).club?.id,'berlin-frauen');
+  assert.equal(RefProClubs.statisticsHome({...berlin,statisticsHomeClub17:null},content).club,undefined);
+  assert.equal(RefProClubs.statisticsHome({...berlin,statisticsHomeClub17:'berlin-frauen',homeClub17:'garmisch'},content).club?.id,'garmisch');
+  assert.equal(RefProClubs.statisticsHome({...berlin,statisticsHomeClub17:'berlin-frauen',deb16:{home:'SC Riessersee'}},content).club?.id,'garmisch');
+  assert.equal(RefProClubs.statisticsHome({...berlin,city:'Erding',home:'Auswärtiger Testverein'},content).club,null);
+  assert.equal(RefProClubs.statisticsHome({city:'Erding'},content).club,null);
+});

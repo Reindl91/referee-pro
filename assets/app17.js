@@ -11,6 +11,29 @@ const RP17 = (() => {
   const scope = () => key + ':' + uid;
   const active = () => unlocked && !!uid;
   const viewReady = () => unlocked && !dirty && !$('#modal').open;
+  const canSync = () => viewReady() || unlocked && !dirty && $('#modal').open &&
+    Boolean($('#modal [data-document-sync-view]')) && !$('#modal [aria-busy=true]');
+  let fileStatusRequest = 0;
+
+  async function refreshFileStatuses() {
+    const request = ++fileStatusRequest;
+    const items = [...document.querySelectorAll('[data-file-sync-key]')];
+    if (!engine || !items.length) return;
+    try {
+      const states = await engine.fileStates(items.map(item => item.dataset.fileSyncKey));
+      if (request !== fileStatusRequest) return;
+      items.forEach((item,index) => {
+        const {label,detail} = states[index];
+        const text = detail ? label + ' · ' + detail : label;
+        if (item.textContent !== text) item.textContent = text;
+      });
+    } catch { /* Leave the pending label visible if IndexedDB is temporarily unavailable. */ }
+  }
+
+  function fileStatus(key) {
+    return uid ? '<small class="muted" role="status" data-file-sync-key="' + esc(key) +
+      '">Synchronisation ausstehend</small>' : '';
+  }
   const htmlQuote = value => esc(JSON.stringify(value));
   const contentFiles = ['rules', 'fees', 'venues', 'leagues', 'messages', 'results'];
 
@@ -32,6 +55,7 @@ const RP17 = (() => {
     const oldSeason = db.profile.season;
     db = clean;
     if (season === oldSeason || !openedApp || !season) season = clean.ui17?.viewSeason || clean.profile.season;
+    if ($('#modal').open) refreshDocumentList15();
     if (viewReady() && openedApp) {
       if (central15) refreshFees15();
       render();
@@ -288,7 +312,7 @@ const RP17 = (() => {
   function draw() {
     if (unlocked && db.ui17) {
       if (['next', 'past'].includes(db.ui17.gameTab)) gameTab14 = db.ui17.gameTab;
-      for (const name of ['month', 'league', 'state']) {
+      for (const name of ['month', 'league', 'age', 'state']) {
         if (typeof db.ui17['stat_' + name] === 'string') statFilters[name] = db.ui17['stat_' + name];
       }
     }
@@ -510,7 +534,7 @@ const RP17 = (() => {
 
   const mergeKey = (name, row) => row.id ?? (name === 'personalRates15' ? [row.season, row.label, row.system, row.role].join('|') :
     name === 'venues' ? [row.city, row.address].join('|') : JSON.stringify(row));
-  function combineBackup(existing, incoming) {
+  function combineBackup(existing, incoming, documentKeys) {
     const target = structuredClone(existing);
     const alternatives = [];
     function add(old, value, path) {
@@ -520,8 +544,21 @@ const RP17 = (() => {
         const name = path.at(-1), complete = new Map(old.map(row => [typeof row === 'object' && row ? mergeKey(name, row) : JSON.stringify(row), row]));
         for (const row of value) {
           const identity = typeof row === 'object' && row ? mergeKey(name, row) : JSON.stringify(row);
-          if (!complete.has(identity)) complete.set(identity, row);
-          else if (!RefProData.equal(complete.get(identity), row)) alternatives.push({field: [...path, identity], value: row});
+          if (!complete.has(identity)) {
+            complete.set(identity,row);
+            continue;
+          }
+          let current = complete.get(identity);
+          if (name === 'games' && Array.isArray(row.documents15)) {
+            const documents = Array.isArray(current.documents15) ? current.documents15 : [];
+            const present = new Set(documents.map(doc => doc?.id));
+            const restored = row.documents15.filter(doc => doc?.id && !present.has(doc.id) && documentKeys.has('game15:' + doc.id));
+            if (restored.length) {
+              current = {...current, documents15:[...documents, ...restored]};
+              complete.set(identity,current);
+            }
+          }
+          if (!RefProData.equal(current,row)) alternatives.push({field: [...path, identity], value: row});
         }
         return [...complete.values()];
       }
@@ -540,7 +577,8 @@ const RP17 = (() => {
   async function takeover(database, files, merge, flag = false) {
     const backup = sanitized(database);
     const source = structuredClone(db);
-    const {target, alternatives} = merge ? combineBackup(source, backup) : {target: backup, alternatives: []};
+    const documentKeys = new Set(files.filter(([key,value]) => key.startsWith('game15:') && value instanceof Blob).map(([key]) => key));
+    const {target, alternatives} = merge ? combineBackup(source, backup, documentKeys) : {target: backup, alternatives: []};
     const currentFiles = new Map(await RefProSync.listFiles(uid));
     const changes = [];
     const divergentFiles = [];
@@ -732,8 +770,8 @@ const RP17 = (() => {
     recovery = Boolean(uid && sessionStorage.getItem(recoveryKey));
     render();
     if (uid && !authLink && !recovery) {
-      engine = RefProSync.create({uid, empty: emptySnapshot, readDb: () => accountDb(), writeDb: placeDb, canApply: viewReady,
-        status: showSync, profileChanged});
+      engine = RefProSync.create({uid, empty: emptySnapshot, readDb: () => accountDb(), writeDb: placeDb, canApply: canSync,
+        status: showSync, profileChanged, filesChanged: refreshFileStatuses});
       await engine.recover().catch(error => showSync('error', error.message));
       if (localStorage.getItem(scope() + ':active') === '1') {
         unlocked = true;
@@ -763,6 +801,7 @@ const RP17 = (() => {
       }
     };
     addEventListener('online', resume);
+    addEventListener('pageshow', resume);
     addEventListener('offline', () => { if (uid) showSync('offline', 'Offline · Änderungen bleiben auf diesem Gerät.'); });
     addEventListener('storage', event => {
       if (active() && event.key === scope() && viewReady()) {
@@ -794,7 +833,7 @@ const RP17 = (() => {
   pdfDB = () => RefProSync.open(uid);
   pdfAction = async (mode, key, value) => {
     const result = await RefProSync.file(uid, mode, key, value);
-    if (mode === 'readwrite') engine?.schedule();
+    if (mode === 'readwrite') { engine?.schedule(); refreshFileStatuses(); }
     return result;
   };
   allFiles15 = () => RefProSync.listFiles(uid);
@@ -803,7 +842,7 @@ const RP17 = (() => {
 
   return {
     active, boot, authSubmit, openAuth, useLocal, verifyLink, cancelLink, changePassword, checkAccount, signOut,
-    passkeyLogin, registerPasskey, calendarLink, saveCalendar, sensitiveField, editSensitive, readSensitive, saveProfile, storeProfile, viewReady, importLocal, review, resolve, backupReview, useBackupItem, exportFile,
-    syncNow: () => engine?.run(undefined, true), showSync, get nowActive() { return unlocked; }, get uid() { return uid; }
+    passkeyLogin, registerPasskey, calendarLink, saveCalendar, sensitiveField, editSensitive, readSensitive, saveProfile, storeProfile, viewReady, fileStatus, refreshFileStatuses, importLocal, review, resolve, backupReview, useBackupItem, exportFile,
+    queueSync: () => engine?.schedule(), syncNow: () => engine?.run(undefined, true), showSync, get nowActive() { return unlocked; }, get uid() { return uid; }
   };
 })();

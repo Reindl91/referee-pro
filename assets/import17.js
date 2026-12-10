@@ -294,6 +294,7 @@ globalThis.RP17Import = (() => {
   function importedGame(entry, batchId) {
     const prior = entry.before;
     const game = RefProClubs.associate({...entry.game, id: prior?.id ?? id(), historyImport17: batchId}, central15);
+    if (prior && Object.hasOwn(prior,'statisticsHomeClub17')) game.statisticsHomeClub17 = prior.statisticsHomeClub17;
     if (game.fee != null && (!prior || prior.fee !== game.fee)) {
       game.feeConfirmed = game.feeLocked = true;
       game.feeSource = 'Tabellenimport · erfasstes Honorar';
