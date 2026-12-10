@@ -30,7 +30,7 @@ globalThis.RefProOfficial = (() => {
           if (data && Number.isFinite(saved.read) && saved.read > Date.now() - 7 * 86400_000) {
             snapshot = {...saved, data};
             snapshot.stale = snapshot.stale || saved.next <= Date.now();
-            nextRead = saved.next;
+            nextRead = saved.policyVersion === 2 ? saved.next : 0;
             serial++;
           } else await cache.delete(cacheKey);
         }
@@ -53,7 +53,7 @@ globalThis.RefProOfficial = (() => {
         const data = value.data ? RefProScheduleData.feed(value.data) : snapshot?.data;
         if (!data) throw Error('Der Spielplanfeed lieferte keine verwertbaren Daten.');
         nextRead = Date.now() + Math.max(300, value.refresh || 21_600) * 1000;
-        snapshot = {data, etag:value.etag, read:value.stale ? snapshot?.read || Date.now() : Date.now(), next:nextRead, stale:value.stale};
+        snapshot = {data, etag:value.etag, read:value.stale ? snapshot?.read || Date.now() : Date.now(), next:nextRead, stale:value.stale, policyVersion:2};
         message = value.stale ? 'Der zuletzt gespeicherte Spielplan ist verfügbar. Der aktuelle Abruf wird später wiederholt.' : '';
         await cache?.put(cacheKey, new Response(JSON.stringify(snapshot))).catch(() => {});
       } catch (error) {
@@ -76,6 +76,7 @@ globalThis.RefProOfficial = (() => {
           ['Abgesagt','Abgelehnt'].includes(game.status) || game.date < oldest) continue;
       const {shared, other} = RefProSchedule.competitionSources(game, central15);
       for (const url of shared.length ? shared : other) {
+        if (loaded.some(source => source.archivedBefore && game.date >= source.archivedBefore && RefProSchedule.sourceMatches(source.url,url))) continue;
         if (loaded.some(source => RefProSchedule.sourceMatches(source.url,url) && source.checked > recent && !source.incomplete)) continue;
         weights.set(url, (weights.get(url) ?? 0) + (shared.length ? 3 : 1));
       }

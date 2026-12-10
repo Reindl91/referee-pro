@@ -24,6 +24,7 @@ globalThis.RefProAddress = (() => {
   const populated = address => keys.slice(0, -1).some(key => address[key]);
   const format = address => populated(address) ? [streetPart(address), locality(address), address.country].filter(Boolean).join(', ') : '';
   const routeReady = address => Boolean(address.street && (address.postalCode || address.city));
+  const fullAddress = address => Boolean(routeReady(address) && address.houseNumber && address.postalCode && address.city && address.country);
   const splitStreet = value => {
     const text = clean(value);
     const match = /^(.*?\p{L}.*?)\s+(\d+[\p{L}]?(?:\s*[-/]\s*\d+[\p{L}]?)?)$/u.exec(text);
@@ -98,7 +99,8 @@ globalThis.RefProAddress = (() => {
 
   const genericVenueNames = new Set(['eisstadion', 'eishalle', 'eisarena', 'arena', 'ice rink']);
   function venueEntry(row) {
-    const address = parse(row.address);
+    const parsedAddress = row.address17 ? cleanAddress(row.address17) : parse(row.address);
+    const address = {...parsedAddress,city:parsedAddress.city || clean(row.city)};
     const parsed = streetPart(address);
     const head = String(row.address || '').split(/[,·]/, 1)[0].trim();
     const prefix = parsed && head.endsWith(parsed) ? head.slice(0, -parsed.length).trim() : head;
@@ -126,6 +128,11 @@ globalThis.RefProAddress = (() => {
         (!address.houseNumber || !entry.address.houseNumber || norm(address.houseNumber) === norm(entry.address.houseNumber));
     };
     const pool = entriesFor(rows).filter(entry => (!requireAddress || routeReady(entry.address)) && compatible(entry));
+    const sameAddress = fullAddress(address) && pool.filter(entry => fullAddress(entry.address) &&
+      keys.every(key => norm(entry.address[key]) === norm(address[key])));
+    const stable = input.arenaId17 && pool.find(entry => entry.id === input.arenaId17);
+    if (stable) return stable;
+    if (sameAddress?.length === 1) return sameAddress[0];
     const exact = pool.filter(entry => names.some(text => entry.aliases.includes(text)));
     if (exact.length) return exact.length === 1 ? exact[0] : null;
     const named = pool.filter(entry => names.some(text => entry.aliases.some(alias => alias.length > 5 && includes(text, alias))));
@@ -147,8 +154,8 @@ globalThis.RefProAddress = (() => {
       city: address.city || game.city, address17: address, address: format(address), ...(entry?.id ? {arenaId17: entry.id} : {})};
   }
 
-  const api = {cleanAddress, norm, format, locality, streetPart, routeReady, fromGame, fromProfile, countryCode, parse, venueName,
-    calendarAddressRepair, venueEntry, matchVenue, importedVenue};
+  const api = {cleanAddress, norm, format, locality, streetPart, routeReady, fullAddress, fromGame, fromProfile, countryCode, parse, venueName,
+    calendarParts, calendarAddressRepair, venueEntry, matchVenue, importedVenue};
   if (typeof document === 'undefined') return api;
   let postalData;
   const inputNames = {street: 'Straße', houseNumber: 'Hausnummer', postalCode: 'PLZ', city: 'Ort', country: 'Land'};

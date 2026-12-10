@@ -257,6 +257,8 @@ globalThis.RefProEasyRef = (() => {
       else db.calendar17Conflicts = beforeConflicts;
       return null;
     }
+    RP17Trips.useSaved();
+    RefProArenas.submit(accepted.map(action => action.row));
     return next.count;
   }
 
@@ -272,10 +274,12 @@ globalThis.RefProEasyRef = (() => {
     closeModal();
     RP17Features.setCalendarSummary(count, actions.filter(action=>action.blocked?.length).length);
     go('Spiele');
+    RP17Trips.notifyPending();
     RefProOfficial.load().then(() => RP17Features.syncOfficial()).catch(() => {});
   }
 
   function sync(rows) {
+    RefProArenas.submit(rows);
     const actions = officialActions(rows);
     const chosen = actions.filter(action=>selected(action) || action.link || action.blocked?.length);
     if (!chosen.length && !db.calendar17Conflicts?.length) return;

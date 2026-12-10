@@ -208,7 +208,7 @@ const RP17Features = (() => {
     const heading = result && Number.isInteger(result.hs) && Number.isInteger(result.as) ? '' :
       '<h3 class="rp17-club-title rp17-club-detail">' + RP17ClubsFor(game,'game-details') + '</h3>';
     const values = [['Termin',[date(game.date),game.time].filter(Boolean).join(' · ')], ['Spielklasse',RefProAssignments.header(game)],
-      ['Einsatz',[game.role,game.system && RefProAssignments.labelSystem(RefProFees.systemFrom(game.system))].filter(Boolean).join(' · ')],
+      ['Einsatz',[RefProFees.roleFrom(game.role) || game.role,game.system && RefProAssignments.labelSystem(RefProFees.systemFrom(game.system))].filter(Boolean).join(' · ')],
       ['Honorar',hasNum(game.fee) ? money(game.fee) : 'Offen']];
     show('<h2>Spieldetails</h2>' + heading + score15(game) + '<dl class="rp17-game-summary">' + values.map(([label,value]) =>
       '<div><dt>' + label + '</dt><dd>' + esc(value || 'Offen') + '</dd></div>').join('') + '</dl>' +
@@ -265,8 +265,10 @@ const RP17Features = (() => {
 
   const background = () => {
     if (!RP17.active() || !navigator.onLine || $('#modal').open) return;
+    if (RP17Trips.useSaved() && (tab === 'Home' || tab === 'Spiele')) render();
     automaticCalendar();
     debSync();
+    RP17Trips.notifyPending();
   };
 
   return {featuresPanel, changeSetting, setCalendarSummary, fetchCalendarForm, background,
@@ -281,8 +283,9 @@ render = () => {
   if (!RP17.nowActive || !$('#nav').children.length) return;
   RP17Reports.preferences();
   if (tab === 'Profil') $('#main').insertAdjacentHTML('beforeend', RefProAssignments.profilePanel() + RP17Trips.profilePanel() + RP17Features.featuresPanel());
+  if (tab === 'Home' || tab === 'Spiele') $('#main').insertAdjacentHTML('beforeend', RP17Trips.taskPanel());
   if (tab === 'Spiele') $('#main').insertAdjacentHTML('beforeend', RP17Features.gamesPanel());
-  if (tab === 'Statistik') $('#main h1')?.insertAdjacentHTML('afterend', RP17Reports.financePanel());
+  if (tab === 'Statistik') $('#main h1')?.insertAdjacentHTML('afterend', RP17Reports.financePanel() + RefProVenueStats.panel());
   if (tab === 'Finanzen') {
     // Replace legacy payment tracking with the direct-at-game income model.
     $('#main').innerHTML = '<h1>Finanzen</h1>' + RP17Reports.financePanel() + RP17Features.expenses() +

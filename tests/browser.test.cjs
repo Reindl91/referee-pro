@@ -132,7 +132,7 @@ function mocks() {
 }
 
 const visible = async locator => locator.waitFor({state: 'visible', timeout: 15_000});
-const nav = (page, name) => page.locator('#nav').getByRole('button', {name: new RegExp(name, 'i')}).click();
+const nav = (page, name) => page.locator('#nav').getByRole('button', {name:new RegExp(name,'i')}).click();
 const clickConfirm = page => page.on('dialog', dialog => dialog.accept());
 async function login(page, url, label) {
   if (page.url() !== url + '/') await page.goto(url);
@@ -307,6 +307,16 @@ test('mobile and desktop app migrate, synchronize, resolve conflicts and export 
     await page.waitForFunction(() => db.games.some(game => game.calendarUid === 'fixture-ics@example.invalid' &&
       game.address17?.postalCode === '83646' && game.address17?.houseNumber === '2' && game.fee === 315 &&
       game.officialId15 === 'future-oberliga'));
+    const distancePrompt = page.locator('#modal');
+    await visible(distancePrompt.getByRole('heading',{name:'Neuer Spielort erkannt – bitte Entfernung hinterlegen.'}));
+    const promptMap = new URL(await distancePrompt.getByRole('link',{name:'Route berechnen · Google Maps'}).first().getAttribute('href'));
+    assert.match(promptMap.searchParams.get('origin'),/Musterstadt/);
+    assert.match(promptMap.searchParams.get('destination'),/83646 Bad Tölz/);
+    await distancePrompt.getByLabel('Kilometer',{exact:true}).first().fill('24');
+    await visible(distancePrompt.getByText('48 km gesamt',{exact:false}));
+    await distancePrompt.getByRole('button',{name:'Später erledigen'}).click();
+    await visible(page.getByRole('heading',{name:'Offene Strecken'}));
+    await page.addLocatorHandler(page.locator('#modal').getByRole('button',{name:'Später erledigen'}),button=>button.click());
     await page.getByRole('button', {name: 'Einteilung', exact: true}).click();
     const knownClubs = page.locator('#glist .card').filter({hasText: 'Tölzer Löwen U20'});
     await visible(knownClubs);
@@ -410,6 +420,8 @@ test('mobile and desktop app migrate, synchronize, resolve conflicts and export 
     assert.equal(fixture.blobs.size, 1);
 
     const pc = await device({viewport: {width: 1366, height: 900}});
+    const pcPrompt = pc.page.locator('#modal').getByRole('button',{name:'Später erledigen'});
+    await pc.page.addLocatorHandler(pcPrompt,button=>button.click());
     await login(pc.page, url, 'a');
     await visible(pc.page.locator('#nav button').first());
     await nav(pc.page, 'Profil');
@@ -860,6 +872,29 @@ test('mobile and desktop app migrate, synchronize, resolve conflicts and export 
     await admin.page.getByRole('button', {name:'Aktualisieren', exact:true}).click();
     await visible(admin.page.getByText(/Cloudflare Pages liefert an der API-Adresse eine Webseite.*PAGES_HTML_FALLBACK/));
 
+    await nav(pc.page,'Spiele');
+    await pc.page.removeLocatorHandler(pcPrompt);
+    await pc.page.evaluate(() => {
+      const base = {season:'2026/27',venue:'Testarena Nord',status:'Eingeteilt',
+        address17:{street:'Nordweg',houseNumber:'4',postalCode:'14532',city:'Kleinmachnow',country:'Deutschland'},home:'Spielort Test',away:'Gast'};
+      db.games.push({...base,id:'venue-group-1',calendarUid:'venue-group-1',date:'2027-01-28'},
+        {...base,id:'venue-group-2',calendarUid:'venue-group-2',date:'2027-01-29'});
+      save();
+      RP17Trips.showPending();
+    });
+    const newDestination = pc.page.locator('#modal article').filter({hasText:'Testarena Nord'});
+    assert.equal(await newDestination.count(),1);
+    await newDestination.getByLabel('Kilometer',{exact:true}).fill('30');
+    await visible(newDestination.getByText(/60 km gesamt/));
+    await newDestination.getByRole('button',{name:'Speichern und für weitere Spiele übernehmen'}).click();
+    await pc.page.waitForFunction(() => db.games.filter(game=>game.id.startsWith('venue-group-') && game.km === 60).length === 2);
+    await pc.page.evaluate(() => closeModal());
+
+    await nav(pc.page,'Statistik');
+    await visible(pc.page.getByRole('heading',{name:'Spielorte',exact:true}));
+    await pc.page.locator('.rp17-venue-stats').getByText('Filter',{exact:true}).click();
+    await visible(pc.page.locator('.rp17-venue-stats').getByLabel('Kalenderjahr'));
+
     const auth = await device({viewport: {width: 760, height: 720}});
     await auth.page.goto(url);
     await auth.page.getByRole('button', {name: 'Registrieren'}).click();
@@ -947,6 +982,9 @@ test('imports a real legacy worker pairing through the shared cache and assigns 
     await page.locator('input[accept=".ics,text/calendar"]').setInputFiles({name:'easyref-test.ics', mimeType:'text/calendar', buffer:Buffer.from(ics)});
     await page.locator('[data-easyref-submit]').click();
     await page.waitForFunction(() => db.games.some(game => game.fee === 155 && game.deb16?.division === 'Division 1'));
+    const postpone = page.locator('#modal').getByRole('button',{name:'Später erledigen'});
+    await visible(postpone);
+    await postpone.click();
     await page.getByRole('button',{name:'Einteilung',exact:true}).click();
     const card = page.locator('#glist [data-game-card]').filter({hasText:'EJB'});
     await visible(card.getByText('DNL', {exact:false}).first());

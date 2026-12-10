@@ -139,18 +139,22 @@ const RP17 = (() => {
     delete values.contactEmail;
     delete values.licenseNumber;
     if (tax.value !== undefined) values.taxId = tax.value;
-    const oldProfile = db.profile, oldSettings = db.ui17, oldCalendar = calendarLink(), oldSeason = season;
+    const oldProfile = db.profile, oldSettings = db.ui17, oldCalendar = calendarLink(), oldSeason = season, oldGames = db.games;
     const oldHistoryOrigin = db.tripHistoryOrigin17;
     try {
       if (calendar.value !== undefined) saveCalendar(calendar.value);
       db.profile = {...oldProfile, ...values};
       const oldHome = RP17Trips.homeKey(oldProfile);
-      if (oldHome !== RP17Trips.homeKey(db.profile)) db.tripHistoryOrigin17 ??= oldHome;
+      if (oldHome !== RP17Trips.homeKey(db.profile)) {
+        db.tripHistoryOrigin17 ??= oldHome;
+        db.games = RP17Trips.reviewOrigin(db,today());
+      }
       season = db.profile.season;
       db.ui17 = {...oldSettings, viewSeason: season};
       if (!save()) throw Error();
     } catch {
       db.profile = oldProfile;
+      db.games = oldGames;
       db.ui17 = oldSettings;
       if (oldHistoryOrigin === undefined) delete db.tripHistoryOrigin17;
       else db.tripHistoryOrigin17 = oldHistoryOrigin;
@@ -637,6 +641,8 @@ const RP17 = (() => {
     }
   }
 
+  let baseCentral, venueRows = [], nextVenueRead = 0;
+
   async function refreshContent(manual = false) {
     if (!unlocked) return;
     if (contentTask) {
@@ -656,8 +662,18 @@ const RP17 = (() => {
           if (!response.ok) throw Error('Inhalte sind derzeit nicht erreichbar.');
           central = await response.json();
         }
+        if (central) baseCentral = central;
+        central ??= baseCentral ?? central15;
         if (central && (viewReady() || manual)) {
-          install(central);
+          if (active() && (manual || Date.now() >= nextVenueRead)) {
+            nextVenueRead = Date.now() + 10 * 60_000;
+            try {
+              const {rows} = await RefProAuth.service('venues');
+              if (Array.isArray(rows)) venueRows = rows;
+            } catch {}
+          }
+          const merged = venueRows.length ? {...central,venues:RefProArenas.merge(central.venues,venueRows)} : central;
+          install(merged);
           localStorage.setItem('rp-content-sync15', new Date().toLocaleString('de-DE', {timeZone: 'Europe/Berlin'}));
         }
         if (manual) alert('Zentrale Inhalte aktualisiert.');

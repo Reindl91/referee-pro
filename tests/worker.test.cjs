@@ -3,6 +3,22 @@ const assert = require('node:assert/strict');
 
 const budgetFixture = require('./worker-fixture.cjs');
 
+test('reconciles delayed browser billing and drops only the legacy estimated pause', async () => {
+  const {browserDecision,browserLease,currentBrowserPolicy,finishBrowserLease,nextUtcDay,projectedBrowserSeconds} = await import('../worker/browser-quota.mjs');
+  const now=Date.UTC(2026,11,10,9);
+  const sample = {usedSeconds:198.4,limitSeconds:600,checkedAt:now,resetAt:nextUtcDay(now),activeSessions:0,maximumSessions:4,allowedAcquisitions:1};
+  const legacy = currentBrowserPolicy({usageDay:sample.resetAt, usageFloor:488,pauseReason:'reserve',pauseUntil:sample.resetAt});
+  assert.equal(projectedBrowserSeconds(sample,legacy),273.4);
+  assert.equal(browserDecision(sample,legacy,now).ok,true);
+  const settled = finishBrowserLease(browserLease(sample,legacy,now),now+11_000);
+  const next = {...sample,checkedAt:now+300_000,usedSeconds:209.4};
+  assert.equal(projectedBrowserSeconds(next,settled),289.4);
+  assert.equal(browserDecision({...next,activeSessions:1},settled,next.checkedAt).reason,'inFlight');
+  assert.equal(browserDecision({...next,usedSeconds:null},settled,next.checkedAt).reason,'unavailable');
+  assert.equal(browserDecision({...next,usedSeconds:466},settled,next.checkedAt).reason,'reserve');
+  assert.equal(browserDecision(next,{...settled,pendingSeconds:300},next.checkedAt).reason,'accounting');
+});
+
 test('reads all 68 unmodified legacy worker rows, including a date without a start time', async () => {
   const {legacyFixtures} = await import('../worker/legacy-schedule.mjs');
   const raw = require('./fixtures/deb-live-22653-schedule.json');
@@ -28,6 +44,8 @@ test('reads all 68 unmodified legacy worker rows, including a date without a sta
   const partial = legacyFixtures({games:[{id:'bad'},raw.games[0]]}, source, [], false, stats);
   assert.equal(partial.length, 1);
   assert.equal(stats.rejected, 1);
+  assert.equal(legacyFixtures({games:[raw.games[0],raw.games[0]]},source,[],false,stats).length,1);
+  assert.deepEqual(stats,{rejected:0,duplicates:1});
 });
 
 test('reads 44 real Worker results and separates regulation, overtime and shootout', async () => {
@@ -253,6 +271,15 @@ test('worker checks account roles, retires routing endpoints and reports upstrea
     assert.equal(healthData.routing, undefined);
     assert.equal(healthData.routingMetrics, undefined);
     assert.equal(healthData.browserRun.usedSeconds, 0);
+    role = 'referee';
+    const location = 'Eisstadion - 12345,Teststadt,Bahnhofstraße 3,';
+    assert.equal((await call('venues',{locations:[location]})).status,200);
+    assert.deepEqual((await (await call('venues')).json()).rows,[]);
+    assert.equal((await call('venues/review')).status,403);
+    role = 'admin';
+    const review = await (await call('venues/review')).json();
+    assert.equal(review.rows[0].address17.street,'Bahnhofstraße');
+    assert.equal(review.rows[0].calendarCandidate,true);
     delete env.BUDGET;
     const degraded = await call('health');
     assert.equal(degraded.status,200);

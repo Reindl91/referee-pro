@@ -141,3 +141,15 @@ test('distinguishes unqueried competitions, missing games and ambiguous fixtures
   assert.equal(match([base],[source]).state,'review');
   assert.equal(match([base,{...base,key:'other',time:'16:32',age:'U15',league:'U15'}],[{...source,checked:1}]).ambiguous,true);
 });
+
+test('a historical finding group cannot block a corroborated future roster pairing', () => {
+  const {cases} = require('./fixtures/deb-live-easyref-2026-12-10.json');
+  const {calendar,official} = cases[7];
+  const row = RefProScheduleData.row({...official,org:'DEB',league:'U17',age:'U17',division:'Division 1',
+    phase:'Meisterrunde',scheduleSource:official.schedule});
+  const game = {...calendar,date:row.date,time:row.time,calendarLocation:row.venue};
+  const group = {url:'https://deb-online.live/liga/herren/u20-dnl/?divisionId=21357',checked:0,incomplete:true};
+  const match = source => RefProSchedule.match(game,RefProSchedule.index([{games:[row],officialRolling:true,sourceStates:[source]}]),content);
+  assert.equal(match(group).state,'review');
+  assert.equal(match({...group, archivedBefore:'2026-12-10'}).row?.id,official.id);
+});

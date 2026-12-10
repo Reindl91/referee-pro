@@ -163,11 +163,13 @@ globalThis.RefProData = (() => {
   }
 
   function gameFinance(game, defaultRate = 0.30) {
-    const km = number(game.km);
+    const km = game.trip17NeedsReview ? null : number(game.km);
     const gross = number(game.fee);
     const recordedTravel = number(game.actualTravel17);
+    const reimbursement = number(game.travelReimbursement17);
     const rate = number(game.cost) ?? (recordedTravel === null ? number(defaultRate) ?? 0.30 : null);
-    const travel = recordedTravel ?? (km === null ? null : round(km * rate));
+    const calculatedTravel = km === null ? null : round(km * (rate ?? number(defaultRate) ?? .30));
+    const travel = recordedTravel ?? calculatedTravel;
     const other = round(number(game.actualExtra) ?? 0);
     const minutes = estimateMinutes(game);
     const explicitHours = number(game.hours);
@@ -175,23 +177,26 @@ globalThis.RefProData = (() => {
     const end = /^([0-2]\d):([0-5]\d)$/.exec(game.returnTime || '');
     const clockHours = start && end ? ((+end[1] * 60 + +end[2] - +start[1] * 60 - +start[2] + 1440) % 1440) / 60 : null;
     const hours = explicitHours > 0 ? explicitHours : clockHours > 0 ? clockHours : null;
-    const net = gross === null || travel === null ? null : round(gross - travel - other);
-    return {game, km, gross, rate, travel, other, minutes, hours, net, hourly: hours && net !== null ? round(net / hours) : null};
+    const afterTravel = gross === null || travel === null ? null : round(gross - travel);
+    const net = afterTravel === null ? null : round(afterTravel + (reimbursement ?? 0) - other);
+    return {game, km, gross, rate, travel, recordedTravel, calculatedTravel, reimbursement, afterTravel, other, minutes, hours, net,
+      hourly: hours && net !== null ? round(net / hours) : null};
   }
 
   function summarize(rows, expenses = []) {
     const sum = (items, getter) => round(items.reduce((total, item) => total + (getter(item) ?? 0), 0));
     const gross = sum(rows, row => row.gross);
+    const reimbursement = sum(rows, row => row.reimbursement);
     const travel = round(sum(rows, row => row.travel) + sum(expenses.filter(expense => expense.importTravelExpense17), expense => number(expense.amount)));
     const other = round(sum(rows, row => row.other) + sum(expenses.filter(expense => !expense.importTravelExpense17), expense => number(expense.amount)));
-    const net = round(gross - travel - other);
+    const net = round(gross + reimbursement - travel - other);
     const hours = sum(rows, row => row.hours);
     const missingHours = rows.filter(row => row.hours === null).length;
     const missingGross = rows.filter(row => row.gross === null).length;
     const missingTravel = rows.filter(row => row.travel === null).length;
     return {
       count: rows.length, gross, km: sum(rows, row => row.km), minutes: sum(rows, row => row.minutes),
-      travel, other, net, hours, missingHours, missingGross, missingTravel,
+      travel, reimbursement, other, net, hours, missingHours, missingGross, missingTravel,
       missingMinutes: rows.filter(row => row.minutes === null).length,
       average: rows.length > missingGross ? round(gross / (rows.length - missingGross)) : null,
       hourly: hours && !missingHours && !missingGross && !missingTravel ? round(net / hours) : null

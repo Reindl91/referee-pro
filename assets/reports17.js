@@ -47,6 +47,7 @@ const RP17Reports = (() => {
       '<div class="grid rp17-kpis">' + metric('Einsätze', s.count) + metric('Bruttoeinnahmen', euro(s.gross)) +
       metric('Kilometer', number(s.km) + ' km') + metric('Fahrzeit', number(s.minutes) + ' min') +
       metric('Persönliche Fahrtkosten', euro(s.travel)) + metric('Weitere Ausgaben', euro(s.other)) +
+      (s.reimbursement ? metric('Erhaltene Fahrtkostenerstattungen', euro(s.reimbursement)) : '') +
       metric('Überschuss vor Steuern', euro(s.net)) + metric('Ø Honorar je Einsatz', euro(s.average)) +
       metric('Effektiver Stundenverdienst', s.hourly === null ? '—' : euro(s.hourly) + '/h') +
       '</div><p class="muted">Für den Stundenverdienst zählt die gesamte Abwesenheit einschließlich Fahrt. ' +
@@ -121,6 +122,7 @@ const RP17Reports = (() => {
       {name: 'Übersicht', head: ['Kennzahl', 'Wert'], rows: [
         ['Kalenderjahr', String(year)], ...personal, ['Einsätze', summary.count], ['Bruttoeinnahmen (€)', summary.gross],
         ['Gefahrene Kilometer', summary.km], ['Fahrzeit (Min.)', summary.minutes], ['Persönliche Fahrtkosten (€)', summary.travel],
+        ...(summary.reimbursement ? [['Separat erhaltene Fahrtkostenerstattungen (€)',summary.reimbursement]] : []),
         ['Weitere berufliche Ausgaben (€)', summary.other], ['Gesamtausgaben (€)', expensesTotal], ['Überschuss vor Steuern (€)', summary.net],
         ['Standard-Kilometersatz (€/km)', RefProData.number(db.profile.cost) ?? 0.30],
         ['Hinweis', caution], ...(incomplete(summary) ? [['Teilsummen', incomplete(summary)]] : [])
@@ -297,9 +299,13 @@ const RP17Reports = (() => {
 
   function perGame(game) {
     const row = RefProData.gameFinance(game, db.profile.cost);
-    return '<p class="muted">Fahrt ' + number(row.minutes) + ' min · eigene Fahrtkosten ' + euro(row.travel) +
+    return '<p class="muted">Hin- und Rückfahrt ' + number(row.km) + ' km · Fahrtzeit ' + number(row.minutes) + ' min · ' +
+      (row.recordedTravel === null ? 'Kalkulierte Fahrtkosten ' : 'Erfasste Fahrtkosten ') + euro(row.travel) +
+      (row.recordedTravel !== null && row.calculatedTravel !== null ? ' · kalkulierter Vergleich ' + euro(row.calculatedTravel) : '') +
+      ' · Honorar nach Fahrtkosten ' + euro(row.afterTravel) + (row.reimbursement === null ? '' : ' · erhaltene Erstattung ' + euro(row.reimbursement)) +
       ' · weitere Ausgaben ' + euro(row.other) + ' · Überschuss ' + euro(row.net) +
-      (row.hourly !== null ? ' · ' + euro(row.hourly) + '/h' : '') + '</p>';
+      (row.hourly !== null ? ' · ' + euro(row.hourly) + '/h' : '') + '</p>' +
+      (game.trip17NeedsReview ? '<p>Bitte bestätige die Strecke für deine neue Startadresse.</p>' : '');
   }
 
   return {financePanel, taxPanel, taxYear, exportReport, previewReport, preferences, setPeriod, perGame, report, xlsx, pdf};

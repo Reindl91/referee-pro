@@ -32,6 +32,10 @@ RefPro prüft Postleitzahlen für Deutschland, Österreich und die Schweiz aus d
 
 Persönliche Strecken speichern Hin- und Rückfahrt sowie optional die Fahrzeit. Ein früheres Spiel kann auch dann als Vorschlag dienen, wenn nur die Gesamtkilometer bekannt sind. Die Strecken werden im bestehenden privaten Konto-Datensatz synchronisiert. Die bestehende Migration deckt dieses Datenformat ab. Nach einem Wechsel der Heimatadresse zeigt das Profil die betroffenen Strecken zur Überprüfung an. Bestehende Spielkilometer bleiben erhalten. Google Maps erhält Start und Ziel erst beim Öffnen des Links.
 
+Neue EasyRef-Spielorte ohne persönliche Entfernung werden gebündelt auf Übersicht und Spiele angezeigt. Der Dialog berechnet die Gesamtkilometer und eigenen Fahrtkosten aus einfacher Strecke oder Hin- und Rückfahrt. Eine bestätigte Strecke ergänzt offene passende Einsätze. Bereits erfasste Kilometer, historische Importe und archivierte Abrechnungen bleiben erhalten. Der Routenlink übergibt die gespeicherte Startadresse und die Stadionadresse an den gewählten Kartendienst. Die manuelle Erfassung ist davon unabhängig.
+
+Der gemeinsame Worker übernimmt Spielstätten aus offiziellen DEB-LIVE-Spieldaten. EasyRef-Vorschläge erscheinen zunächst ausschließlich im Admin-Entwurf. Unter **Zentrale Inhalte → Eishallen** können Namen, Aliasnamen und getrennte Adressfelder geprüft und veröffentlicht werden. Private Startadressen und Entfernungen werden ausschließlich im Benutzerkonto geführt. Die Statistik **Spielorte** wertet absolvierte Einsätze nach Halle, Zeitraum und Wettbewerb aus. Erfasste Erstattungen werden getrennt von den kalkulierten beziehungsweise erfassten eigenen Fahrtkosten ausgewiesen.
+
 Die [PLZ-Daten](data/postcodes17.json) stammen von [GeoNames](https://www.geonames.org/) über [zauberware, Stand 10.11.2026](https://github.com/zauberware/postal-codes-json-xml-csv/tree/b10e9ee35a8ed552cb19733b71b047a2185a5a12). RefPro reduziert die Datensätze auf Land, PLZ und Ortsname und entfernt Dubletten. [CC BY 4.0](https://creativecommons.org/licenses/by/4.0/)
 
 ## Gebühren 2026/27

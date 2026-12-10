@@ -76,7 +76,7 @@ globalThis.RefProScheduleData = (() => {
       ...(input.officialRolling === true ? {officialRolling:true} : {}),
       ...(Array.isArray(input.sourceStates) ? {sourceStates:input.sourceStates.slice(0,80).flatMap(source => {
         const address = url(source?.url, 'schedule');
-        return address ? [{url:address, age:text(source.age,20), checked:Number.isFinite(source.checked) ? source.checked : 0,
+        return address ? [{url:address, age:text(source.age,20), archivedBefore:day(source.archivedBefore), checked:Number.isFinite(source.checked) ? source.checked : 0,
           from:day(source.from), to:day(source.to), incomplete:source.incomplete === true}] : [];
       })} : {})};
   }

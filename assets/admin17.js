@@ -16,6 +16,7 @@
     logoGrant: 'Geltungsbereich der Logofreigabe', logoAsset: 'Direkter DEB-LIVE-Bildlink', logoDisabled: 'Logo für diesen Verein ausblenden',
     excludedAliases: 'Beim Abgleich ignorierte Mannschaftsnamen (mit Komma trennen)', arenaIds: 'Hallenkennungen (mit Komma trennen)',
     venueId: 'Stabile Hallenkennung', venueSource: 'Offizieller Beleg für die Spielstätte', addressVerified: 'Hallenadresse mit offizieller Quelle geprüft',
+    venueStreet:'Straße', venueHouseNumber:'Hausnummer', venuePostalCode:'Postleitzahl', venueCountry:'Land',
     date: 'Spieldatum', time: 'Uhrzeit', league: 'Spielklasse', home: 'Heimteam', away: 'Gastteam',
     hs: 'Tore Heim', as: 'Tore Gast', status: 'Spielstatus', finish: 'Entscheidung', periods: 'Drittelergebnisse'
   };
@@ -23,7 +24,7 @@
     fees: ['label', 'season', 'phase', 'system', 'h', 'l', 'from', 'to', 'version', 'source', 'sourceNote', 'verified'],
     rules: ['title', 'org', 'season', 'category', 'language', 'version', 'published', 'from', 'to', 'url'],
     clubs: ['clubId', 'name', 'aliases', 'excludedAliases', 'leagues', 'city', 'arenaIds', 'arena', 'address', 'source', 'logoSource', 'logoAsset', 'logoGrant', 'rights', 'logoApproved', 'logoDisabled'],
-    venues: ['venueId', 'city', 'address', 'name', 'aliases', 'venueSource', 'source', 'addressVerified'],
+    venues: ['venueId', 'name', 'aliases', 'venueStreet', 'venueHouseNumber', 'venuePostalCode', 'city', 'venueCountry', 'venueSource', 'source', 'addressVerified'],
     messages: ['title', 'text'],
     leagues: ['name'],
     results: ['id', 'date', 'time', 'league', 'home', 'away', 'hs', 'as', 'status', 'finish', 'periods', 'source']
@@ -153,10 +154,11 @@
     each('rules', 'Regelwerke', row => text(row.title) && baseUrl(row.url), 'Titel und HTTPS-Dokumentadresse ergänzen.');
     const arenaIds = new Set();
     each('venues', 'Eishallen', row => {
-      if (!text(row.city) || !text(row.address) && !(row.id && text(row.name) && baseUrl(row.venueSource)) ||
+      row.id ||= RefProArenas.record({name:row.name,city:row.city,address:row.address17 || row.address},true)?.id || '';
+      if (!text(row.city) || !text(row.address) && !(row.id && text(row.name) && (baseUrl(row.venueSource) || row.calendarCandidate === true)) ||
           ['km', 'travelTime', 'departure'].some(key => key in row) ||
           row.id && (!/^[a-z0-9][a-z0-9-]{0,62}$/.test(row.id) || arenaIds.has(row.id)) ||
-          row.verified === true && (!text(row.address) || !baseUrl(row.source))) return false;
+          row.verified === true && (!RefProAddress.fullAddress(RefProAddress.venueEntry(row).address) || !baseUrl(row.source))) return false;
       if (row.id) arenaIds.add(row.id);
       return true;
     }, 'Ort, öffentliche Adresse und eindeutige Hallenkennung prüfen. Eine bestätigte Adresse benötigt eine HTTPS-Quelle.');
@@ -185,6 +187,7 @@
     box.open = expand === index;
     box.append(title);
     const group = el('div', undefined, 'fields');
+    const addressField = {venueStreet:'street',venueHouseNumber:'houseNumber',venuePostalCode:'postalCode',city:'city',venueCountry:'country'};
     for (const labelKey of fields[kind]) {
       const key = ['clubId', 'venueId'].includes(labelKey) ? 'id' : labelKey === 'addressVerified' ? 'verified' : labelKey;
       const type = types[key] || 'text';
@@ -200,7 +203,8 @@
       if (input.tagName === 'INPUT') input.type = type;
       input.name = key;
       if (type === 'number') { input.min = '0'; input.step = ['h', 'l'].includes(key) ? '0.01' : '1'; }
-      const value = kind === 'leagues' ? item : item[key];
+      const part = kind === 'venues' ? addressField[key] : null;
+      const value = kind === 'leagues' ? item : part ? RefProAddress.venueEntry(item).address[part] : item[key];
       if (type === 'checkbox') input.checked = value === true;
       else input.value = Array.isArray(value) ? value.join(', ') : value ?? '';
       input.oninput = () => {
@@ -208,7 +212,11 @@
           ['aliases', 'excludedAliases', 'leagues', 'arenaIds'].includes(key) ? input.value.split(',').map(value => value.trim()).filter(Boolean) : input.value;
         if (kind === 'leagues') content.leagues[index] = entered;
         else {
-          item[key] = entered;
+          if (part) {
+            item.address17 = RefProAddress.cleanAddress({...RefProAddress.venueEntry(item).address,[part]:entered});
+            item.address = RefProAddress.format(item.address17);
+            item.city = item.address17.city;
+          } else item[key] = entered;
           if (kind === 'clubs' && ['rights', 'logoSource', 'logoAsset', 'logoGrant'].includes(key)) {
             item.logoApproved = false;
             group.querySelector('[name=logoApproved]').checked = false;
@@ -217,7 +225,7 @@
             item.verified = false;
             group.querySelector('input[type=checkbox]').checked = false;
           }
-          if (kind === 'venues' && ['city', 'address', 'name', 'source'].includes(key)) {
+          if (kind === 'venues' && (part || ['name','source'].includes(key))) {
             item.verified = false;
             group.querySelector('input[type=checkbox]').checked = false;
           }
@@ -317,6 +325,7 @@
     const kind = $('kind').value;
     $('version').value = content.version;
     $('club-logo-switch').hidden = kind !== 'clubs';
+    $('venue-review').hidden = kind !== 'venues';
     $('schedule-upload').hidden = kind !== 'results';
     $('schedule-summary').textContent = content.schedule17 ? content.schedule17.games.length + ' offizielle Spielzeilen im Entwurf.' :
       'Für diesen Bereich liegt noch kein veröffentlichter Spielplan vor.';
@@ -354,13 +363,14 @@
   async function publish() {
     if (!ready || contentBusy || !content) return;
     try {
-      content = validate(content);
+      const publishable = validate({...content,venues:content.venues.filter(row => !row.calendarCandidate || row.verified)});
       if (!confirm('Diese Inhalte für alle freigeschalteten Konten veröffentlichen?')) return;
       contentBusy = true;
       $('publish').disabled = true;
-      const result = await call('rp17_publish', {p_revision: revision, p_value: content});
+      const result = await call('rp17_publish', {p_revision: revision, p_value: publishable});
       if (result.conflict) throw Error('Seit dem Laden wurden Inhalte veröffentlicht. Exportiere deinen Entwurf und gleiche ihn mit der aktuellen Revision ab.');
       revision = result.revision;
+      content = publishable;
       changed = false;
       drawContent();
       setMessage('Inhalte veröffentlicht. Revision ' + revision + '.');
@@ -434,9 +444,11 @@
             if (progress.problem) add('Letzte allgemeine Abrufstörung', progress.problem + ' (' + (progress.problemCode || 'Abruffehler') + ')');
             if (progress.windowTrimmed) add('Spiele außerhalb des verfügbaren Cachefensters', number(progress.windowTrimmed));
             const competitions = progress.competitions ?? [];
-            const schedules = competitions.filter(row => row.scheduleAt).length;
+            const current = competitions.filter(row => !row.archived);
+            const schedules = current.filter(row => row.scheduleAt).length;
             const results = competitions.filter(row => row.resultsAt).length;
-            add('Wettbewerbe · Spielpläne', schedules + ' geladen · ' + (competitions.length-schedules) + ' offen');
+            add('Wettbewerbe · Spielpläne', schedules + ' geladen · ' + (current.length-schedules) + ' offen');
+            if (current.length !== competitions.length) add('Archivierte Gruppen ohne laufende Spielplanabrufe', number(competitions.length-current.length));
             add('Wettbewerbe · Ergebnisse', results + ' geprüft · ' + (competitions.length-results) + ' offen');
             add('Wettbewerbe mit technischen Abruffehlern', number(competitions.filter(row => row.scheduleIssue || row.resultIssue).length));
             if (competitions.length) {
@@ -446,8 +458,10 @@
               for (const row of competitions) {
                 const name = [row.org,row.league,row.division,row.phase].filter(Boolean).join(' · ');
                 const errors = [['Spielplan',row.scheduleIssue],['Ergebnisse',row.resultIssue]].filter(([,issue]) => issue)
-                  .map(([stage,issue]) => stage + ' · ' + issue.message + ' (' + issue.code + ')');
-                items.append(el('li', [name,'Spielplan · ' + date(row.scheduleAt),'Ergebnisse · ' + date(row.resultsAt),...errors].join(' — ')));
+                  .map(([stage,issue]) => stage + ' · ' + issue.message + ' (' + issue.code + ')' +
+                    (issue.retryAt ? ' · nächster Versuch frühestens ' + date(issue.retryAt) : ''));
+                items.append(el('li', [name,row.archived ? 'Historische Gruppe' : 'Spielplan · ' + date(row.scheduleAt),
+                  'Ergebnisse · ' + date(row.resultsAt),...errors].join(' — ')));
               }
               details.append(items);
               const box = el('div'), content = el('dd');
@@ -498,6 +512,7 @@
           const time = seconds => Math.floor(seconds / 60) + ':' + String(Math.floor(seconds % 60)).padStart(2, '0') + ' Min.';
           const states = {
             available: 'Verfügbar', exhausted: 'Tageslimit erreicht', reserve: 'Tägl. Sicherheitsreserve erreicht',
+            accounting:'Cloudflare-Abrechnung steht noch aus',
             unavailable: 'Kontingent nicht prüfbar', rate: 'Sitzungslimit · kurze Wartezeit', inFlight: 'DEB-Abruf läuft'
           };
           const retry = browserRun.retryAt ? ' · bis ' + new Date(browserRun.retryAt).toLocaleString('de-DE', {
@@ -517,6 +532,11 @@
             time(browserRun.usedSeconds) + ' / ' + time(browserRun.limitSeconds));
           if (Number.isFinite(browserRun.projectedSeconds)) add('Browser Run · Mit einem weiteren Abruf',
             time(browserRun.projectedSeconds) + ' · RefPro-Stopp bei ' + time(browserRun.stopSeconds));
+          if (Number.isFinite(browserRun.estimatedSeconds)) add('Browser Run · Sicherheit für den nächsten Abruf', time(browserRun.estimatedSeconds));
+          if (Number.isFinite(browserRun.unsettledSeconds) && browserRun.unsettledSeconds > 0) {
+            add('Browser Run · Noch nicht abgeglichene Zeit',time(browserRun.unsettledSeconds));
+          }
+          if (Number.isFinite(browserRun.lastDurationSeconds)) add('Letzte Abrufdauer (Server)', time(browserRun.lastDurationSeconds));
           if (browserRun.usedSeconds != null) add('Browser Run · Restkontingent', time(Math.max(0, browserRun.limitSeconds-browserRun.usedSeconds)) +
             (browserRun.resetAt ? ' · Rücksetzung ' + resetTime(browserRun.resetAt) + ' Uhr' : ''));
           if (browserRun.activeSessions != null) {
@@ -562,6 +582,20 @@
   $('content-filter').oninput = () => { if (content) drawContent(); };
   $('version').oninput = () => { if (content) { content.version = $('version').value.trim(); changed = true; } };
   $('reload').onclick = () => loadContent(true);
+  $('venue-review').onclick = async () => {
+    const button = $('venue-review');
+    if (!content || contentBusy || button.disabled) return;
+    button.disabled = true;
+    try {
+      const {rows} = await RefProAuth.service('venues/review');
+      if (!Array.isArray(rows)) throw Error('Die Spielortvorschläge sind gerade nicht verfügbar.');
+      content.venues = RefProArenas.merge(content.venues,rows);
+      changed = true;
+      drawContent();
+      setMessage('Spielortvorschläge im Entwurf. Bitte Anschriften prüfen und bestätigte Einträge veröffentlichen.');
+    } catch (error) { showError(error); }
+    finally { button.disabled = false; }
+  };
   $('publish').onclick = publish;
   $('add').onclick = () => {
     if (!content) return;

@@ -84,3 +84,29 @@ button:focus-visible, .btn:focus-visible, a:focus-visible, summary:focus-visible
 .rp17-easyref-row strong { display: flex; flex-wrap: wrap; align-items: center; gap: .4rem; }
 .rp17-easyref-row small { display: block; margin-top: .3rem; }
 .rp17-easyref-actions { position: sticky; bottom: -.25rem; padding: .45rem 0; background: var(--panel); }
+
+.rp17-fixture { display:grid; gap:1rem; padding:clamp(.95rem,3vw,1.35rem); border-radius:1rem; }
+.rp17-fixture-next { border-color:var(--accent); background:linear-gradient(130deg,color-mix(in srgb,var(--accent) 10%,var(--panel)),var(--panel) 70%); }
+.rp17-fixture-head { display:flex; align-items:flex-start; justify-content:space-between; gap:.7rem; color:var(--ink); background:none; padding:0; border:0; }
+.rp17-fixture-head div { display:grid; gap:.25rem; }
+.rp17-fixture-head small { color:var(--muted); letter-spacing:0; }
+.rp17-fixture-head time { font-weight:750; font-variant-numeric:tabular-nums; }
+.rp17-fixture-status { font-size:.75rem; border:1px solid var(--line); padding:.3rem .55rem; border-radius:.6rem; white-space:nowrap; }
+.rp17-fixture .rp17-club-title { margin:0; }
+.rp17-fixture .rp17-club-badge { --rp17-logo-size:40px; }
+.rp17-fixture-next .rp17-club-badge { --rp17-logo-size:48px; }
+.rp17-fixture-facts { display:grid; grid-template-columns:repeat(2,minmax(0,1fr)) auto; gap:.7rem 1rem; margin:0; padding:.75rem 0 0; border-top:1px solid var(--line); }
+.rp17-fixture-facts dt { font-size:.72rem; color:var(--muted); }
+.rp17-fixture-facts dd { margin:.2rem 0 0; overflow-wrap:anywhere; }
+.rp17-fixture-fee { text-align:right; }
+.rp17-fixture-fee dd { font-weight:750; font-variant-numeric:tabular-nums; }
+.rp17-fixture footer { display:flex; flex-wrap:wrap; gap:.5rem; align-items:center; }
+.rp17-fixture footer button, .rp17-fixture footer a { min-height:44px; }
+.rp17-distance-list article { border:1px solid var(--line); border-radius:.85rem; padding:1rem; margin:.75rem 0; }
+.rp17-distance-list address { font-style:normal; color:var(--muted); }
+.rp17-venue-stats li { margin-block:.45rem; }
+@media (max-width:480px) {
+  .rp17-fixture-facts { grid-template-columns:minmax(0,1fr) auto; }
+  .rp17-fixture-fee { grid-area:1 / 2 / span 2 / 3; }
+  .rp17-fixture-status { white-space:normal; text-align:right; }
+}

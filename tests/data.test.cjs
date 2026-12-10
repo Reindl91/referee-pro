@@ -3,9 +3,38 @@ const assert = require('node:assert/strict');
 require('../assets/data17.js');
 require('../assets/address17.js');
 require('../assets/trips17.js');
+require('../assets/arenas17.js');
+require('../assets/fees17.js');
+require('../assets/venue-stats17.js');
 const {equal, merge, cleanDb, easyRefLink, taxIdentifier, summarize, gameFinance, seasonFor} = globalThis.RefProData;
 const {homeKey, identify, historicalRoutes, knownRoute, mapsUrl} = globalThis.RP17Trips;
 const state = (games = [], files = {}) => ({db: {profile: {}, rates: {}, games, receipts: [], coaches: [], rules: []}, files});
+
+test('venue addresses and aliases coalesce and private routes fill only eligible blank mileage', () => {
+  const source = 'https://deb-online.live/liga/herren/u17/?divisionId=123';
+  const original = RefProArenas.published({venue:'Teststadt - Eisstadion',city:'Teststadt',scheduleSource:source});
+  const imported = RefProArenas.fromCalendar('Eisstadion - 12345,Teststadt,Bahnhofstra?e 3,');
+  assert.equal(RefProArenas.fromCalendar('Privates Treffen - 12345,Teststadt,Bahnhofstraße 3,'),null);
+  const venue = RefProArenas.merge([original],[imported])[0];
+  assert.equal(venue.calendarCandidate,true);
+  assert.equal(RefProAddress.venueEntry(venue).address.street,'Bahnhofstraße');
+  const game = {league:'U17',venue:'Eisstadion',city:'Teststadt',date:'2027-01-03',season:'2026/27',fee:110,status:'Eingeteilt'};
+  const profile = {street:'Fiktivweg 1',city:'54321 Musterstadt',cost:.32};
+  const dest = RP17Trips.identify({...game,arenaId17:venue.id},[venue]);
+  const route = {...dest,...RP17Trips.routeDistance(25,'oneway'),originKey:homeKey(profile)};
+  const games = [{...game,id:'open',arenaId17:venue.id},{...game,id:'locked',km:0},{...game,id:'billed'},
+    {...game,id:'history',historyImport17:'batch'},{...game,id:'other',trip17Variant:true}];
+  const database = {profile, games, personalRoutes17:[route],receipts:[{g:{id:'billed'}}]};
+  const filled = RP17Trips.applyRoutes(database,[venue],'2026-12-10');
+  assert.deepEqual(filled.map(row=>row.km),[50,0,undefined,undefined,undefined]);
+  assert.equal(gameFinance(filled[0]).travel,16);
+  assert.equal(gameFinance({...filled[0],travelReimbursement17:12,actualExtra:6}).net,100);
+  const moved = {...database,profile:{...profile,street:'Anderer Weg 3'}};
+  assert.equal(RP17Trips.applyRoutes(moved,[venue],'2026-12-10')[0].km,undefined);
+  const ranking = RefProVenueStats.calculate([{...filled[0],role:'Linesperson'}],[venue],profile.cost,{role:'Linienrichter'});
+  assert.equal(ranking.groups[0].km,50);
+  assert.equal(ranking.average,50);
+});
 
 test('migrates the 0.16.1 data structure without syncing API secrets', () => {
   const historical = state([{id: 'legacy-game', excelNet: 142}]).db;

@@ -11,7 +11,9 @@ export function legacyPlan(value, target) {
       if (!url || typeof input.league !== 'string' || !input.league.trim() || input.league.length > 160 ||
           !['DEB','BEV'].includes(input.org)) return null;
       const fields = ['league','org','age','division','phase'];
-      return {url, ...Object.fromEntries(fields.map(key => [key, typeof input[key] === 'string' ? input[key].trim().slice(0,160) : '']))};
+      const archivedBefore = data.day(input.archivedBefore);
+      return {url, ...Object.fromEntries(fields.map(key => [key, typeof input[key] === 'string' ? input[key].trim().slice(0,160) : ''])),
+        ...(archivedBefore ? {archivedBefore} : {})};
     });
     if (sources.some(source => !source) || new Set(sources.map(source => source.url)).size !== sources.length) return null;
     const coverage = data.coverage(config.coverage);
@@ -63,11 +65,20 @@ export function legacyFixtures(result, source, previous = [], resultMode = false
   if (!Array.isArray(result?.games) || result.games.length > 2500) return null;
   const byId = new Map(previous.map(game => [game.id, game]));
   const games = new Map();
+  let rejected = 0, duplicates = 0;
   for (const input of result.games) {
     const game = normalize(input);
-    if (game && !games.has(game.key)) games.set(game.key, game);
+    if (!game) { rejected++; continue; }
+    const existing = games.get(game.key);
+    if (!existing) games.set(game.key,game);
+    else {
+      duplicates++;
+      if (['date','home','away','hs','as'].some(key => existing[key] !== game[key])) rejected++;
+      else if (game.periods.length > existing.periods.length) games.set(game.key,game);
+    }
   }
-  stats.rejected = result.games.length - games.size;
+  stats.rejected = rejected;
+  stats.duplicates = duplicates;
   return result.games.length && !games.size ? null : [...games.values()];
 
   function normalize(input) {

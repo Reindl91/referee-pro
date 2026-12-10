@@ -111,7 +111,8 @@ globalThis.RefProSchedule = (() => {
       .sort((a, b) => b.rank - a.rank || a.row.key.localeCompare(b.row.key));
     const covered = schedules.coverages.some(window => game.date >= window.from && game.date <= window.to);
     const potential = competitionSources(game, content).shared;
-    const relevant = [...schedules.sourceStates.values()].filter(source => potential.some(url => sourceMatches(url, source.url)));
+    const relevant = [...schedules.sourceStates.values()].filter(source => (!source.archivedBefore || game.date < source.archivedBefore) &&
+      potential.some(url => sourceMatches(url, source.url)));
     const missingSources = relevant.filter(source => !source.checked || source.incomplete);
     const foundNoGame = relevant.length > 0 && !missingSources.length && relevant.every(source => source.from <= game.date && source.to >= game.date);
     const [top, next] = matches;

@@ -15,6 +15,7 @@ export function quotaError(reason, retryAt = 0) {
     exhausted: 'Das kostenlose Cloudflare-Browser-Run-Tageslimit ist erreicht. Neue Browserabrufe sind bis zum nächsten UTC-Tag pausiert.',
     reserve: 'Für einen weiteren Browserabruf reicht das freie Browser-Run-Budget heute nicht mehr aus. Neue Abrufe sind bis zum nächsten UTC-Tag pausiert.',
     unavailable: 'Das Cloudflare-Browser-Run-Kontingent kann gerade nicht geprüft werden. Neue Browserabrufe sind vorsorglich pausiert.',
+    accounting: 'Cloudflare hat die Browserzeit der letzten Abrufe noch nicht vollständig gemeldet. RefPro prüft sie erneut.',
     rate: 'Cloudflare Browser Run begrenzt neue Sitzungen. Bitte warte kurz und versuche es erneut.',
     inFlight: 'Eine Browser-Run-Sitzung läuft gerade. RefPro wartet vor dem nächsten Abruf.'
   };
@@ -29,7 +30,7 @@ export async function readBrowserQuota(binding, now = Date.now()) {
   try {
     let limit;
     if (typeof binding.fetch === 'function') {
-      const response = await binding.fetch('https://fake.host/v1/limits');
+      const response = await binding.fetch('https://fake.host/v1/limits', {signal:AbortSignal.timeout(8000)});
       if (!response.ok) return unavailable('http-' + response.status);
       limit = await response.json();
     } else if (typeof binding.limits === 'function') limit = await binding.limits();
@@ -59,7 +60,8 @@ export function browserDecision(reading, state = {}, now = Date.now()) {
   if (state.inFlightUntil > now) return quotaError('inFlight', state.inFlightUntil);
   if (reading.activeSessions > 0) return quotaError('inFlight', now + minimumLaunchSpacingMs);
   if (reading.checkedAt < now - minimumLaunchSpacingMs || reading.resetAt !== nextUtcDay(now)) return quotaError('unavailable', now + 60_000);
-  if (now + maxInFlightMs >= reading.resetAt || projectedBrowserSeconds(reading, state) > stopSeconds) return quotaError('reserve', reading.resetAt);
+  if (now + maxInFlightMs >= reading.resetAt || reading.usedSeconds + estimatedSeconds > stopSeconds) return quotaError('reserve', reading.resetAt);
+  if (projectedBrowserSeconds(reading, state) > stopSeconds) return quotaError('accounting', now + 5 * 60_000);
   if (state.nextStart > now) return quotaError('rate', state.nextStart);
   if (reading.allowedAcquisitions <= 0 || reading.activeSessions >= reading.maximumSessions) {
     return quotaError('rate', now + Math.max(minimumLaunchSpacingMs, reading.waitMs));
@@ -67,20 +69,35 @@ export function browserDecision(reading, state = {}, now = Date.now()) {
   return {ok: true};
 }
 
-const baselineUsage = (reading, state) => Math.max(reading.usedSeconds, state.usageDay === reading.resetAt ? state.usageFloor ?? 0 : 0);
+export function currentBrowserPolicy(state = {}) {
+  return state.quoteModel !== 2 && state.pauseReason === 'reserve' ? {...state,pauseUntil:0,pauseReason:''} : state;
+}
+
+// Reconcile the time pending in RefPro with the increase of Cloudflare's own counter.
+// The old daily high-water mark accumulated the same sessions in both totals.
+export function reconcileUsage(reading, state = {}) {
+  const sameDay = state.usageDay === reading.resetAt;
+  const sampleUsed = sameDay ? Math.max(state.sampleUsed ?? reading.usedSeconds, reading.usedSeconds) : reading.usedSeconds;
+  const observed = sampleUsed - (sameDay ? state.sampleUsed ?? sampleUsed : sampleUsed);
+  const pending = Math.max(0, (sameDay ? state.pendingSeconds ?? 0 : 0) - observed);
+  return {sampleUsed,pendingSeconds:pending};
+}
 
 export function projectedBrowserSeconds(reading, state = {}) {
-  return reading.usedSeconds === null ? null : baselineUsage(reading, state) + estimatedSeconds;
+  if (reading.usedSeconds === null) return null;
+  const {sampleUsed,pendingSeconds} = reconcileUsage(reading,state);
+  return sampleUsed + pendingSeconds + (state.inFlightUntil > reading.checkedAt ? estimatedSeconds : 0) + estimatedSeconds;
 }
 
 export function browserLease(reading, state, now = Date.now()) {
-  const startUsage = baselineUsage(reading, state);
+  const {sampleUsed,pendingSeconds} = reconcileUsage(reading,state);
   return {leaseId: crypto.randomUUID(), inFlightUntil: now + maxInFlightMs, nextStart: now + minimumLaunchSpacingMs,
-    startedAt:now, usageDay:reading.resetAt, usageFloor:startUsage + estimatedSeconds, startUsage};
+    startedAt:now, usageDay:reading.resetAt, sampleUsed, pendingSeconds, finishedAt:state.finishedAt ?? 0, quoteModel:2};
 }
 
-export function finishBrowserLease(state, now = Date.now()) {
+export function finishBrowserLease(state, now = Date.now(), uncertain = false, started = true) {
   const elapsed = Math.ceil(Math.max(0, now - state.startedAt) / 1000);
-  return {...state, inFlightUntil:0, leaseId:null,
-    usageFloor:state.startUsage + Math.min(estimatedSeconds, elapsed + 5)};
+  return {...state, inFlightUntil:uncertain ? state.inFlightUntil : 0, leaseId:null, finishedAt:now,
+    lastDurationSeconds:started ? elapsed : state.lastDurationSeconds,
+    pendingSeconds:(state.pendingSeconds ?? 0) + (started ? Math.min(estimatedSeconds, elapsed + (uncertain ? 25 : 5)) : 0)};
 }
