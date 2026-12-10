@@ -6,8 +6,9 @@ import {runInNewContext} from 'node:vm';
 const preview = 'https://test-refpro-0-17-isolated.ref-pro-7k9.pages.dev';
 const supabase = 'https://ltvfbktnretrccmqotbv.supabase.co';
 const {version} = JSON.parse(await readFile(new URL('../../version.json', import.meta.url), 'utf8'));
+const configSource = await readFile(new URL('../../assets/config17.js', import.meta.url), 'utf8');
 const context = {};
-runInNewContext(await readFile(new URL('../../assets/config17.js', import.meta.url), 'utf8'), context);
+runInNewContext(configSource, context);
 const {RefProConfig: config} = context;
 assert.equal(config.supabase, supabase);
 assert.match(config.publishableKey, /^sb_publishable_[\w-]+$/);
@@ -20,10 +21,13 @@ async function fetchJSON(url, options = {}) {
 let ready = false;
 for (let attempt = 0; attempt < 10; attempt += 1) {
   try {
-    const deployed = await fetchJSON(`${preview}/version.json`);
-    const health = await fetchJSON(`${preview}/api/refpro/health`);
+    const [deployed, health, liveConfig] = await Promise.all([
+      fetchJSON(`${preview}/version.json`),
+      fetchJSON(`${preview}/api/refpro/health`),
+      fetch(`${preview}/assets/config17.js?v=isolated-test-1`, {redirect: 'error', signal: AbortSignal.timeout(12_000)})
+    ]);
     ready = deployed.status === 200 && deployed.data?.version === version && health.status === 401 &&
-      health.data?.message === 'Bitte melde dich erneut an.';
+      health.data?.message === 'Bitte melde dich erneut an.' && liveConfig.ok && await liveConfig.text() === configSource;
     if (ready) break;
     console.log(`Waiting for branch preview (version HTTP ${deployed.status}, Worker route HTTP ${health.status}).`);
   } catch {
@@ -32,7 +36,7 @@ for (let attempt = 0; attempt < 10; attempt += 1) {
   if (attempt < 9) await delay(5000);
 }
 assert.ok(ready, 'Pages did not route the preview to the Worker.');
-console.log(`Live branch preview: ${version}, Worker route and unauthenticated access checked.`);
+console.log(`Live branch preview: ${version}, isolated client configuration, Worker route and unauthenticated access checked.`);
 
 const rpc = name => fetchJSON(`${supabase}/rest/v1/rpc/${name}`, {
   method: 'POST', headers: {apikey: config.publishableKey, 'Content-Type': 'application/json'}, body: '{}'
