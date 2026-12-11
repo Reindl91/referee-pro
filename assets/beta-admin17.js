@@ -209,19 +209,26 @@ globalThis.RP17BetaAdmin = (() => {
   async function invite(event) {
     event.preventDefault();
     const form = event.target;
-    const button = form.querySelector('button');
-    button.disabled = true;
+    const buttons = [...form.querySelectorAll('button')];
+    const byMail = event.submitter?.value === 'mail';
+    buttons.forEach(button=>button.disabled=true);
     try {
-      const token = await request('rp17_beta_invite',{p_email:form.elements.email.value});
+      const result = byMail ? await RefProAuth.service('beta/invite-mail',{
+        email:form.elements.email.value,firstName:form.elements.firstName.value
+      }) : {token:await request('rp17_beta_invite',{p_email:form.elements.email.value})};
+      const token = result.token;
       const link = new URL('../',document.baseURI);
       link.hash = new URLSearchParams({invite:token});
       $('beta-invite-link').value = link.href;
       $('beta-invitation').hidden = false;
-      $('beta-invite-message').textContent='Teile den Link privat. Er gilt sieben Tage und kann einmal verwendet werden.';
+      $('beta-invite-message').textContent=byMail ?
+        (result.accepted ? 'Einladung vom Maildienst angenommen. Die Zustellung ist noch nicht bestätigt.' :
+          'Einladung erstellt, Mailversand nicht bestätigt. Bitte teile den Link privat; erstelle keine zweite Einladung.') :
+        'Teile den Link privat. Er gilt sieben Tage und kann einmal verwendet werden.';
       form.reset();
       await refreshInvites(true);
     } catch (error) { $('beta-invite-message').textContent=errorText(error); }
-    finally { button.disabled = false; }
+    finally { buttons.forEach(button=>button.disabled=false); }
   }
 
   async function copyInvite() {

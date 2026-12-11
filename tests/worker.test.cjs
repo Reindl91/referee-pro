@@ -742,3 +742,53 @@ test('document cleanup claims only the caller’s paths and retries scheduled St
     assert.deepEqual(confirms,[account,account]);
   } finally { global.fetch=previous; }
 });
+
+test('native beta invitation mail is admin-only, restricted to test, and preserves the manual link on failure', async () => {
+  const {default:worker,Budget}=await import('../worker/index.mjs');
+  const originalFetch=global.fetch;
+  const env={SUPABASE_URL:'https://ltvfbktnretrccmqotbv.supabase.co',SUPABASE_PUBLISHABLE_KEY:'fixture',
+    RESEND_INVITE_API_KEY:'re_fixture',RESEND_INVITE_FROM:'refpro@example.invalid'};
+  env.BUDGET=budgetFixture(Budget,env);
+  const token='a'.repeat(64), calls=[];
+  let role='beta', failMail=false;
+  global.fetch=async (input,options)=>{
+    const url=new URL(input);
+    if(url.pathname==='/rest/v1/rpc/rp17_profile') return Response.json({status:'active',role,id:'00000000-0000-4000-8000-000000000001'});
+    if(url.pathname==='/rest/v1/rpc/rp17_beta_invite'){
+      assert.equal(options.headers.Authorization,'Bearer '+'token.'.repeat(12));
+      assert.deepEqual(JSON.parse(options.body),{p_email:'tester@example.invalid'});
+      calls.push('invite');
+      return Response.json(token);
+    }
+    assert.equal(url.href,'https://api.resend.com/emails');
+    const payload=JSON.parse(options.body);
+    assert.deepEqual(payload.to,['tester@example.invalid']);
+    assert.equal(payload.from,'RefPro <refpro@example.invalid>');
+    assert.ok(payload.html.includes('https://test-refpro-0-17-isolated.ref-pro-7k9.pages.dev/#invite='+token));
+    assert.ok(payload.html.includes('&lt;Test&gt;'));
+    assert.ok(!payload.html.includes('<Test>'));
+    assert.match(options.headers['Idempotency-Key'],/^refpro-beta-invite\/[a-f0-9]{64}$/);
+    assert.ok(!options.headers['Idempotency-Key'].includes(token));
+    calls.push('mail');
+    return Response.json(failMail?{message:'failure'}:{id:'fixture-id'},{status:failMail?422:200});
+  };
+  const send=(current=env)=>worker.fetch(new Request('https://preview.example.invalid/api/refpro/beta/invite-mail',{
+    method:'POST',headers:{Authorization:'Bearer '+'token.'.repeat(12),'Content-Type':'application/json'},
+    body:JSON.stringify({email:'tester@example.invalid',firstName:'<Test>',link:'https://untrusted.invalid'})
+  }),current,{});
+  try {
+    assert.equal((await send()).status,403);
+    assert.deepEqual(calls,[]);
+    role='admin';
+    assert.equal((await send({...env,RESEND_INVITE_API_KEY:undefined})).status,503);
+    assert.deepEqual(calls,[]);
+    const ok=await send();
+    assert.equal(ok.status,200);
+    assert.deepEqual(await ok.json(),{token,accepted:true});
+    failMail=true;
+    const failure=await send();
+    assert.equal(failure.status,200);
+    assert.deepEqual(await failure.json(),{token,accepted:false});
+    assert.deepEqual(calls,['invite','mail','invite','mail']);
+  } finally {global.fetch=originalFetch;}
+});

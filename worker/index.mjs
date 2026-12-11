@@ -5,11 +5,13 @@ import {provisionLogos, cachedClubLogo} from './club-logos.mjs';
 import {browserDecision, browserLease, currentBrowserPolicy, finishBrowserLease, nextUtcDay, projectedBrowserSeconds, quotaError, readBrowserQuota, reconcileUsage} from './browser-quota.mjs';
 import {legacyFixtures, legacyPlan, mergeLegacyGames} from './legacy-schedule.mjs';
 import defaultDebSources from './deb-sources17.json' with {type:'json'};
+import {inviteByEmail, invitationMailConfigured} from './beta-invite-mail.mjs';
 
 const limits = {
   deb: {config: 'DEB_DAILY_LIMIT', max: 50, perUser: 12},
   logos: {config: 'DEB_LOGO_DAILY_LIMIT', max: 96, perUser: 96},
-  calendar: {config: 'CALENDAR_DAILY_LIMIT', max: 900, perUser: 12}
+  calendar: {config: 'CALENDAR_DAILY_LIMIT', max: 900, perUser: 12},
+  inviteMail: {config: 'INVITE_MAIL_DAILY_LIMIT', max: 10, perUser: 10}
 };
 const ttlSeconds = {competitions: 86400, divisions: 86400, schedule: 3600, results: 2700, feed: 3600};
 const debHost = 'deb-online.live';
@@ -1095,6 +1097,17 @@ export default {
       if (endpoint === 'calendar' && request.method === 'POST') return await calendar(request, env, user);
       if (endpoint === 'documents/cleanup' && request.method === 'POST') return response(await cleanDocuments(env, user.id));
       if (endpoint === 'beta/deletion' && request.method === 'POST') return await finalizeDeletion(request,env,user);
+      if (endpoint === 'beta/invite-mail') {
+        requireValue(user.role === 'admin',403,'Administratorzugriff erforderlich.');
+        if (request.method === 'GET') return response({configured:invitationMailConfigured(env)});
+        if (request.method === 'POST') {
+          return response(await inviteByEmail(request,env,{jsonBody,requireValue,boundedBody,
+            reserve:async () => {
+              const allowed = await budget(env,'reserve',{name:'inviteMail',uid:user.id,limit:dailyLimit(env,'inviteMail')});
+              requireValue(allowed.ok,429,'Das tägliche Kontingent für Einladungsmails ist erreicht.');
+            }}));
+        }
+      }
       if (endpoint === 'health' && request.method === 'GET') {
         requireValue(user.role === 'admin', 403, 'Administratorzugriff erforderlich.');
         return await serviceHealth(env);

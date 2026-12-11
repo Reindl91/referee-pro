@@ -1,0 +1,20 @@
+name: RefPro invitation mail isolated CI
+on:
+  push:
+    branches:
+      - feature/refpro-beta-invite-email
+permissions:
+  contents: read
+jobs:
+  test:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@34e114876b0b11c390a56381ad16ebd13914f8d5
+        with:
+          persist-credentials: false
+      - uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020
+        with:
+          node-version: '24.22.3'
+      - run: npm --prefix tests ci --ignore-scripts --no-audit --no-fund
+      - run: npm --prefix tests test

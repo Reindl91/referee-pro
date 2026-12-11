@@ -42,8 +42,10 @@
             <h3>Einladungen</h3>
             <p id="beta-invite-capacity"></p>
             <p id="beta-invite-privacy" class="admin-release-warning" hidden>Die Datenschutzerklärung fehlt. Gib vor dem Betatest keine Einladungslinks weiter.</p>
-            <form id="beta-invite-form" onsubmit="RP17BetaAdmin.invite(event)"><label>E-Mail für Einladung<input type="email" name="email" required></label>
-              <button>Einladung erstellen</button>
+            <form id="beta-invite-form" onsubmit="RP17BetaAdmin.invite(event)"><label>E-Mail für Einladung<input type="email" name="email" required maxlength="254"></label>
+              <label>Vorname (optional für die E-Mail)<input name="firstName" maxlength="60" autocomplete="off"></label>
+              <button type="submit" value="link">Einladungslink erstellen</button>
+              <button type="submit" value="mail">Einladung per E-Mail versenden</button>
             </form>
             <p id="beta-invite-message" role="status"></p>
             <div class="row" id="beta-invitation" hidden>
@@ -177,7 +179,7 @@
   <script src="../assets/schedule-data17.js?v=018rc2"></script>
   <script src="../assets/schedule17.js?v=018rc2"></script>
   <script src="../assets/schedule-import17.js?v=018rc2"></script>
-  <script src="../assets/beta-admin17.js?v=018rc3-beta1-settings1"></script>
+  <script src="../assets/beta-admin17.js?v=018rc3-invite-mail1"></script>
   <script src="../assets/profile18.js?v=018rc3-beta1"></script>
   <script src="../assets/admin17.js?v=018rc3-beta1"></script>
 </body>
