@@ -4,6 +4,7 @@ globalThis.RefProSchedule = (() => {
     .replace(/\bstr\b/g, 'strasse').replace(/ae/g, 'a').replace(/oe/g, 'o').replace(/ue/g, 'u');
   const competition = game => canonical(game.league).replace(/^(deb|bev) /,'');
   const minutes = value => value ? Number(value.slice(0, 2)) * 60 + Number(value.slice(3, 5)) : null;
+  const gameNumber = value => canonical(value).replace(/^(spiel(?:nummer| nr)?|nr)\s+/, '').replace(/^0+(?=\d)/, '');
   const ageOf = RefProClubs.ageOf;
   const sideAge = (name, row) => ageOf(name) || ageOf(row.age || row.league);
   const reserve = name => {
@@ -46,6 +47,11 @@ globalThis.RefProSchedule = (() => {
   function compare(game, row, content) {
     if (game.date !== row.date || !game.home || !game.away || !row.league || !row.org ||
         !teamMatch(game.home, row, 'home', content) || !teamMatch(game.away, row, 'away', content)) return null;
+    if (game.competitionEdited17) {
+      const expected = RefProFees.context(game);
+      const official = RefProFees.context({league:row.league, deb16:row});
+      if (expected?.competition && official?.competition && expected.competition !== official.competition) return null;
+    }
     const localTime = minutes(RefProScheduleData.time(game.time)), officialTime = minutes(row.time);
     const difference = localTime !== null && officialTime !== null ? Math.abs(localTime - officialTime) : null;
     if (difference !== null && difference > 15) return null;
@@ -65,16 +71,18 @@ globalThis.RefProSchedule = (() => {
       (localArena?.id && localArena.id === remoteArena?.id);
     const place = Boolean(localCity && row.city && canonical(localCity) === canonical(row.city));
     const noLocalVenue = !localVenue && !localCity && !game.address && !game.address17;
-    return {row, supported:difference !== null && difference <= 5 || difference === null && venue,
-      strong:Boolean(difference !== null && difference <= 5 && (venue || difference === 0 && (noLocalVenue || place))),
-      rank:(difference === null ? 0 : 25 - difference) + (sameVenue ? 25 : venue ? 15 : place ? 4 : 0)};
+    const sameNumber = Boolean(row.number && gameNumber(game.number) === gameNumber(row.number));
+    const sameId = row.key.startsWith('deb-online.live:') && String(game.number || '').toLowerCase() === row.id.toLowerCase();
+    return {row, sameId, sameNumber, supported:difference !== null && difference <= 5 || difference === null && venue,
+      strong:Boolean(difference !== null && difference <= 5 && (venue || difference === 0 && (noLocalVenue || place || sameId || sameNumber))),
+      rank:(difference === null ? 0 : 25 - difference) + (sameVenue ? 25 : venue ? 15 : place ? 4 : 0) + (sameId ? 80 : sameNumber ? 25 : 0)};
   }
 
   function index(feeds) {
     const byKey = new Map(), byOfficialId = new Map(), byDate = new Map(), conflicts = new Map(), coveredKeys = new Set(), rollingKeys = new Set(), coverages = [], sourceStates = new Map();
     for (const feed of feeds) {
       if (!feed) continue;
-      if (feed.coverage) coverages.push(feed.coverage);
+      if (feed.coverage && !feed.stale) coverages.push(feed.coverage);
       for (const source of feed.sourceStates ?? []) sourceStates.set(source.url, source);
       for (const row of feed.games) {
         if (feed.coverage && row.date >= feed.coverage.from && row.date <= feed.coverage.to) coveredKeys.add(row.key);
@@ -105,11 +113,25 @@ globalThis.RefProSchedule = (() => {
     return {byKey, byOfficialId, byDate, conflicts, coveredKeys, rollingKeys, coverages, sourceStates};
   }
 
+  const cachedIndex = (shared, imported, stale = false) => index([
+    imported && {...imported, officialRolling:false}, shared && {...shared, stale}
+  ]);
+  const openAssignment = game => !game.officialId15 && !game.historyImport17 && Boolean(game.date && game.home && game.away) &&
+    !['Abgesagt','Abgelehnt','Verschoben'].includes(game.status);
+  const claimed = (candidate, id, games) => games.some(game => game.id !== id &&
+    (game.officialKey17 === candidate.key || !game.officialKey17 && game.officialId15 === candidate.id && candidate.key.startsWith('deb-online.live:')));
+  function available(game, games, schedules, content) {
+    const answer = match(game, schedules, content);
+    return answer.state === 'matched' && claimed(answer.row, game.id, games) ? {...answer,state:'duplicate',reason:'already-assigned'} : answer;
+  }
+
   function match(game, schedules, content) {
     if (game.officialKey17 || game.officialId15) {
       const candidates = game.officialKey17 ? [schedules.byKey.get(game.officialKey17)].filter(Boolean) :
         schedules.byOfficialId.get(game.officialId15) ?? [];
-      return candidates.length === 1 && !schedules.conflicts.has(candidates[0].key) ? {state:'matched', row:candidates[0]} : {state:'pending'};
+      const [row] = candidates;
+      return candidates.length === 1 && !schedules.conflicts.has(row.key) &&
+        (!game.officialRecheck17 || compare(game, row, content)) ? {state:'matched', row} : {state:'pending', reason:'official-record-pending'};
     }
     const matches = (schedules.byDate.get(game.date) ?? []).map(row => compare(game, row, content)).filter(Boolean)
       .sort((a, b) => b.rank - a.rank || a.row.key.localeCompare(b.row.key));
@@ -120,11 +142,13 @@ globalThis.RefProSchedule = (() => {
     const missingSources = relevant.filter(source => !source.checked || source.incomplete);
     const foundNoGame = relevant.length > 0 && !missingSources.length && relevant.every(source => source.from <= game.date && source.to >= game.date);
     const [top, next] = matches;
-    if (!top) return {state:covered || foundNoGame ? 'unmatched' : relevant.some(source => source.scheduleError) ? 'error' : 'pending'};
+    if (!top) return covered || foundNoGame ? {state:'unmatched',reason:'no-fixture'} : relevant.some(source => source.scheduleError) ?
+      {state:'error',reason:'source-error'} : {state:'pending',reason:'coverage-pending'};
     const coveredMatch = schedules.coveredKeys.has(top.row.key);
-    const uniqueStrongMatch = !next && !missingSources.length && top.strong && schedules.rollingKeys.has(top.row.key);
+    const uniqueStrongMatch = top.strong && schedules.rollingKeys.has(top.row.key) &&
+      (top.sameId || !missingSources.length && (!next || top.sameNumber && !next.sameNumber && top.rank - next.rank >= 10));
     if (!top.supported || !(coveredMatch || uniqueStrongMatch) || next && top.rank - next.rank < 10) {
-      return {state:'review', ambiguous:Boolean(next), choices:matches.map(choice => choice.row)};
+      return {state:'review', ambiguous:Boolean(next), reason:next ? 'ambiguous' : !top.supported ? 'time-or-venue' : 'coverage-pending', choices:matches.map(choice => choice.row)};
     }
     return {state:'matched', row:top.row};
   }
@@ -144,6 +168,7 @@ globalThis.RefProSchedule = (() => {
   function apply(game, row, content, fee) {
     if (game.officialKey17 && game.officialKey17 !== row.key || game.officialId15 && game.officialId15 !== row.id) return game;
     const next = {...RefProAddress.normalizeCalendarVenue(game,content?.venues ?? []), officialId15:row.id, officialKey17:row.key, officialPending17:false};
+    delete next.officialRecheck17;
     if (row.league) {
       next.officialLeague17 = row.league;
       if (!game.competitionEdited17 && (!game.league || game.calendarUid || /^unbekannt$/i.test(game.league))) next.league = row.league;
@@ -182,7 +207,7 @@ globalThis.RefProSchedule = (() => {
         overtime:row.overtime || old.overtime || '', shootout:row.shootout || old.shootout || '', source:row.report || old.source || '',
         officialComplete17:row.complete};
       const {checked, ...previous} = game.result15 ?? {};
-      if (!RefProData.equal(result, previous)) next.result15 = {...result, checked:new Date().toISOString()};
+      if (!RefProData.equal(result, previous)) next.result15 = {...result, checked:new Date(fee?.checked || Date.now()).toISOString()};
     }
     return next;
   }
@@ -214,5 +239,5 @@ globalThis.RefProSchedule = (() => {
     const ranked = map => [...map].sort((a,b) => b[1] - a[1] || a[0].localeCompare(b[0])).slice(0,12).map(([url]) => url);
     return {urls:ranked(fixtures), resultUrls:ranked(results)};
   }
-  return {index, match, apply, complete, competitionSources, sourceMatches, priorityTargets};
+  return {index, cachedIndex, match, available, claimed, openAssignment, apply, complete, competitionSources, sourceMatches, priorityTargets};
 })();

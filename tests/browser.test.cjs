@@ -1006,6 +1006,7 @@ test('imports a real legacy worker pairing through the shared cache and assigns 
     const page = await context.newPage();
     await page.clock.setFixedTime(new Date('2026-12-10T10:00:00Z'));
     await login(page,url,'a');
+    await page.addLocatorHandler(page.locator('#modal').getByRole('button',{name:'Später erledigen'}),button=>button.click());
     await visible(page.locator('#nav button').first());
     await nav(page,'Profil');
     const profile = page.locator('#rp17-assignment-defaults');
@@ -1019,10 +1020,13 @@ test('imports a real legacy worker pairing through the shared cache and assigns 
       'SUMMARY:EJB – KEC','END:VEVENT','END:VCALENDAR'].join('\r\n');
     await page.locator('input[accept=".ics,text/calendar"]').setInputFiles({name:'easyref-test.ics', mimeType:'text/calendar', buffer:Buffer.from(ics)});
     await page.locator('[data-easyref-submit]').click();
-    await page.waitForFunction(() => db.games.some(game => game.fee === 155 && game.deb16?.division === 'Division 1'));
-    const postpone = page.locator('#modal').getByRole('button',{name:'Später erledigen'});
-    await visible(postpone);
-    await postpone.click();
+    await page.waitForFunction(() => db.games.some(game => game.fee === 155 && game.deb16?.division === 'Division 1'),null,{timeout:10_000}).catch(async error => {
+      throw new Error(JSON.stringify({upstreamRequests, view:await page.evaluate(() => ({
+        canAssign:RP17.canAssign(), heading:$('#modal h2')?.textContent,
+        games:db.games.map(game=>({fee:game.fee, time:game.time, venue:game.venue, calendarLocation:game.calendarLocation,
+          source:game.deb16?.division, match:RefProOfficial.candidates(game).state, reason:RefProOfficial.candidates(game).reason}))
+      }))}),{cause:error});
+    });
     await page.getByRole('button',{name:'Einteilung',exact:true}).click();
     const card = page.locator('#glist [data-game-card]').filter({hasText:'EJB'});
     await visible(card.getByText('DNL', {exact:false}).first());
@@ -1531,7 +1535,7 @@ test('handles Pages redirects and the auth lifecycle after the first service wor
     });
     await page.goto(url + '/index.html');
     assert.equal(page.url(), url + '/');
-    await visible(page.getByText('EISHOCKEY · 0.18.0-rc.1', {exact:true}));
+    await visible(page.getByText('EISHOCKEY · 0.18.0-rc.2', {exact:true}));
     const installedApp = await page.evaluate(async () => {
       const manifestURL = document.querySelector('link[rel=manifest]').href;
       const manifest = await (await fetch(manifestURL)).json();
@@ -1573,7 +1577,7 @@ test('handles Pages redirects and the auth lifecycle after the first service wor
     assert.equal(page.url(),url + '/');
     assert.deepEqual(unexpected,[]);
     const sheets = await page.evaluate(async () => {
-      const cache = await caches.open('refpro-shell-0.18.0-rc.1');
+      const cache = await caches.open('refpro-shell-0.18.0-rc.2');
       return Promise.all(['/','/admin/','/index.html','/admin/index.html'].map(async path => {
         const response = await cache.match(path);
         return response ? [response.status,response.redirected] : null;
@@ -1676,7 +1680,7 @@ test('offers a service worker update, protects a draft and keeps local files aft
   const {instance,url}=await server((target,response)=>{
     if (target.pathname!=='/sw.js') return false;
     response.writeHead(200,{'Content-Type':'application/javascript','Cache-Control':'no-cache'});
-    response.end(update ? original.replace(/const BUILD = '[^']+';/, "const BUILD = '0.18.0-rc.2';") : original);
+    response.end(update ? original.replace(/const BUILD = '[^']+';/, "const BUILD = '0.18.0-rc.3';") : original);
     return true;
   });
   const executablePath=process.env.REFPRO_CHROMIUM || (existsSync('/usr/bin/chromium') ? '/usr/bin/chromium' : undefined);
@@ -1756,7 +1760,7 @@ test('keeps the RefPro home header, private profile photo and statistics usable 
     await modal.getByRole('button',{name:'Schließen',exact:true}).click();
     await page.waitForFunction(()=>!!navigator.serviceWorker.controller);
     assert.deepEqual(await page.evaluate(async () => {
-      const cache = await caches.open('refpro-shell-0.18.0-rc.1');
+      const cache = await caches.open('refpro-shell-0.18.0-rc.2');
       return [Boolean(await cache.match('/')),Boolean(await cache.match('/assets/profile18.js')),!!await cache.match('/api/refpro/health')];
     }),[true,true,false]);
     await mobile.setOffline(true);
@@ -1789,4 +1793,82 @@ test('keeps the RefPro home header, private profile photo and statistics usable 
     assert.equal(fixture.logoutScope,'others');
     await visible(desktopPage.getByRole('button',{name:'Mein Profil',exact:true}));
   } finally { await browser.close(); instance.close(); }
+});
+
+test('saves the published Garmisch U17 fixture from a paused cache across devices', {timeout: 35_000}, async () => {
+  const {legacyFixtures} = await import('../worker/legacy-schedule.mjs');
+  const {cases} = require('./fixtures/deb-live-easyref-2026-12-10.json');
+  const {official} = cases[0];
+  const source = require('../worker/deb-sources17.json').sources.find(row => row.url === official.schedule);
+  const [row] = legacyFixtures({success:true,version:'0.16-universal-test',games:[{
+    id:official.id,divisionId:'22668',status:'Spielplan',
+    cells:[official.date,official.time,official.date + official.time,official.home,'','',':','','',official.away,official.venue,'','']
+  }]},source);
+  const {instance,url} = await server();
+  const executablePath = process.env.REFPRO_CHROMIUM || (existsSync('/usr/bin/chromium') ? '/usr/bin/chromium' : undefined);
+  const browser = await chromium.launch({executablePath,headless:true,args:['--no-sandbox']});
+  const fixture = mocks();
+  const game = {id:'garmisch-existing',calendarUid:'garmisch-existing@example.invalid',date:'2026-12-12',time:'16:30',
+    home:'SC Riessersee',away:'SC Bietigheim-Bissingen',venue:'Olympia-Eissport-Zentrum Garmisch-Partenkirchen',
+    calendarLocation:'Olympia-Eissport-Zentrum Garmisch-Partenkirchen',season:'2026/27',league:'Unbekannt',
+    status:'Eingeteilt',notes:'Persönlicher Testvermerk',km:44};
+  const profile = {season:'2026/27',name:'Fiktives Konto',setup17:{done:true},cost:.3,
+    assignmentDefaults17:{'DEB U17 Division 2':{role:'Schiedsrichter',system:'2'}}};
+  fixture.snapshots.set(ids.a,{revision:1,snapshot:{db:{profile,games:[game],receipts:[],rules:[],coaches:[],rates:{}},files:{}}});
+  let releaseRead, cacheReads = 0;
+  let external = 0;
+  const waiting = new Promise(resolve => { releaseRead = resolve; });
+  async function device(mobile) {
+    const context = await browser.newContext(mobile ? {...devices['iPhone 13'],defaultBrowserType:'chromium'} : {});
+    await context.route('https://ltvfbktnretrccmqotbv.supabase.co/**',fixture.intercept);
+    await context.route('**/api/refpro/**',async route => {
+      const target = new URL(route.request().url());
+      if (!target.pathname.endsWith('/deb/feed')) return route.fulfill({json:{}});
+      if (target.search !== '?cache=only') {
+        external++;
+        return route.fulfill({status:429,json:{message:'Browser-Kontingent pausiert'}});
+      }
+      cacheReads++;
+      await waiting;
+      return route.fulfill({json:{officialRolling:true,games:[row],sourceStates:[{url:source.url,
+        checked:Date.UTC(2026,11,11,8),from:'2026-12-10',to:'2027-01-08'}]},headers:{
+        'X-RefPro-Schedule-Stale':'1','X-RefPro-Schedule-Checked':String(Date.UTC(2026,11,11,8)),
+        'X-RefPro-Schedule-Refresh':'3600'
+      }});
+    });
+    const page = await context.newPage();
+    await page.clock.setFixedTime(new Date('2026-12-11T09:00:00Z'));
+    await login(page,url,'a');
+    await page.addLocatorHandler(page.locator('#modal').getByRole('button',{name:'Später erledigen'}),button=>button.click());
+    return page;
+  }
+  try {
+    const phone = await device(true);
+    await nav(phone,'Profil');
+    await waitSynced(phone);
+    await phone.waitForFunction(()=>db.games.some(game=>game.id==='garmisch-existing'));
+    const current = fixture.snapshots.get(ids.a);
+    current.snapshot.db.games[0].notes = 'Parallel aktualisierter Testvermerk';
+    current.revision++;
+    await phone.evaluate(()=>RP17.syncNow());
+    await phone.waitForFunction(()=>db.games.some(game=>game.notes==='Parallel aktualisierter Testvermerk'));
+    releaseRead();
+    await phone.waitForFunction(id => db.games.some(game=>game.officialId15===id && game.fee===125),official.id);
+    await phone.evaluate(()=>RP17.syncNow());
+    await nav(phone,'Profil');
+    await waitSynced(phone);
+    const saved = fixture.snapshots.get(ids.a).snapshot.db;
+    assert.deepEqual([saved.games[0].officialId15,saved.games[0].fee,saved.games[0].notes,saved.games[0].km,
+      saved.games[0].deb16.division,saved.games[0].deb16.home,saved.games[0].deb16.away],
+    [official.id,125,'Parallel aktualisierter Testvermerk',44,'Division 2 Süd',official.home,official.away]);
+    assert.ok(saved.officialAssignmentChecked17);
+    assert.ok(cacheReads >= 1);
+    assert.equal(external,0);
+    const desktop = await device(false);
+    await desktop.waitForFunction(id=>db.games.some(game=>game.officialId15===id && game.fee===125),official.id);
+    await nav(desktop,'Spiele');
+    const card = desktop.locator('[data-game-card="garmisch-existing"]');
+    await visible(card.getByText('125,00',{exact:false}));
+    assert.match(await card.getByRole('link',{name:'Offizieller Spielbericht'}).getAttribute('href'),new RegExp(official.id));
+  } finally { releaseRead(); await browser.close(); instance.close(); }
 });

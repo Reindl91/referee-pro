@@ -52,6 +52,8 @@ assert.equal(registration.status, 200);
 assert.ok(['closed', 'invite'].includes(registration.data?.registration), 'Test registration must be closed or invite-only.');
 const privateData = await rpc('rp17_pull');
 assert.ok([401, 403].includes(privateData.status), 'The test workspace must reject unauthenticated access.');
+const scheduleCache = await fetchJSON(`${preview}/api/refpro/deb/feed?cache=only`);
+assert.equal(scheduleCache.status, 401, 'The test schedule cache route must require an active session.');
 const settings = await fetchJSON(`${supabase}/auth/v1/settings`, {headers: {apikey: config.publishableKey}});
 assert.equal(settings.status, 200);
 assert.equal(settings.data?.external?.email, true, 'Test GoTrue must support email sign-in.');

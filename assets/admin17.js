@@ -453,7 +453,7 @@
       entries.push(box);
     };
     try {
-      add('Geladene App-Version','0.18.0-rc.1');
+      add('Geladene App-Version','0.18.0-rc.2');
       const [db, worker, account, beta] = await Promise.allSettled([
         call('rp17_admin_status'), RefProAuth.service('health'), call('rp17_pull'), call('rp17_beta_overview')
       ]);
@@ -557,29 +557,57 @@
           if (quota) add('Gemeinsame DEB-Warteschlange (pro UTC-Tag)', quota.used + ' / ' + quota.limit + ' · ' + quota.remaining +
             ' frei · Rücksetzung ' + resetTime(quota.resetAt) + ' Uhr');
         }
-        const games = account.status === 'fulfilled' && account.value?.snapshot?.db?.games;
-        if (Array.isArray(games) && games.some(game => game.calendarUid && !game.officialId15 && !game.historyImport17)) {
-          try {
-            const [cache, officialContent] = await Promise.all([RefProAuth.service('deb/cached'), call('rp17_get_content')]);
+        const privateDb = account.status === 'fulfilled' && account.value?.snapshot?.db;
+        if (Array.isArray(privateDb?.games)) {
+          const games = privateDb.games;
+          const imported = games.filter(game => game.calendarUid && !game.historyImport17);
+          const pending = imported.filter(game => !game.officialId15);
+          add('EasyRef · Importierte Spiele',number(imported.length));
+          add('EasyRef · Gespeicherte Zuordnungen',number(imported.length - pending.length));
+          add('EasyRef · Ohne Zuordnung',number(pending.length));
+          add('EasyRef · Letzter gespeicherter Zuordnungsabgleich',privateDb.officialAssignmentChecked17 ?
+            resetTime(privateDb.officialAssignmentChecked17) + ' Uhr' : 'Noch kein Abgleich gespeichert');
+          add('EasyRef · Nächster automatischer Versuch', 'Beim Öffnen der App, anschließend regelmäßig bei geöffneter App' +
+            (schedule?.progress?.nextAt ? ' · gemeinsamer Spielplanabruf ' + resetTime(schedule.progress.nextAt) + ' Uhr' : ''));
+          if (pending.length) try {
+            const [cache, officialContent] = await Promise.all([
+              RefProAuth.service('deb/feed?cache=only',undefined,'GET',{cacheOnly:true,schedule:true}).catch(() => null), call('rp17_get_content')
+            ]);
             const catalog = RefProClubs.withDefaults(officialContent?.value ?? {});
-            const shared = RefProScheduleData.feed(cache);
-            const errors = new Set(schedule?.progress?.competitions?.filter(source => source.scheduleIssue).map(source => source.url));
-            for (const source of shared?.sourceStates ?? []) if (errors.has(source.url)) source.incomplete = true;
-            const imported = RefProScheduleData.feed(catalog.schedule17);
-            const index = RefProSchedule.index([shared, imported]);
+            const shared = RefProScheduleData.feed(cache?.data);
+            const index = RefProSchedule.cachedIndex(shared,RefProScheduleData.feed(catalog.schedule17),cache?.stale);
+            const issuesByUrl = new Map((schedule?.progress?.competitions ?? []).filter(source => source.scheduleIssue)
+              .map(source => [source.url,source.scheduleIssue]));
+            const reasons = {'coverage-pending':'Spielplanstand für diese Begegnung noch nicht ausreichend',
+              'already-assigned':'Offizielles Spiel ist einem anderen Einsatz zugeordnet', 'no-fixture':'Begegnung fehlt in den geprüften Spielplänen',
+              'ambiguous':'Mehrere Begegnungen gefunden', 'time-or-venue':'Uhrzeit oder Spielstätte nicht ausreichend bestätigt',
+              'source-error':'Abruf eines relevanten Wettbewerbs fehlgeschlagen'};
             const stats = {waiting:0, absent:0, ambiguous:0, ready:0};
-            for (const game of games) {
-              if (!game.calendarUid || game.officialId15 || game.historyImport17 || !game.home || !game.away || ['Abgesagt','Abgelehnt'].includes(game.status)) continue;
-              const answer = RefProSchedule.match(game,index,catalog);
+            const list = el('ul');
+            for (const game of pending) {
+              const eligible = RefProSchedule.openAssignment(game);
+              const answer = eligible ? RefProSchedule.available(game,games,index,catalog) : {};
               if (answer.state === 'matched') stats.ready++;
               else if (answer.ambiguous) stats.ambiguous++;
               else if (answer.state === 'unmatched') stats.absent++;
-              else stats.waiting++;
+              else if (eligible) stats.waiting++;
+              const sources = eligible ? RefProSchedule.competitionSources(game,catalog).shared : [];
+              const issue = answer.state !== 'matched' && [...issuesByUrl].find(([url]) => sources.some(value => RefProSchedule.sourceMatches(value,url)))?.[1];
+              const caption = [game.date?.split('-').reverse().join('.'),game.time,game.home + ' – ' + game.away].filter(Boolean).join(' · ');
+              const reason = answer.state === 'matched' ? 'Eindeutiger Treffer, noch nicht im Konto übernommen' :
+                reasons[answer.reason] || (eligible ? 'Der gemeinsame Cache ist noch nicht verfügbar' : 'Termin, Mannschaften oder Einsatzstatus prüfen');
+              list.append(el('li',caption + ' · ' + reason + (issue ? ' · ' + issue.message +
+                (issue.retryAt ? ' · Quellenabruf frühestens ' + resetTime(issue.retryAt) + ' Uhr' : '') : '')));
             }
             add('EasyRef · Spielpläne oder Terminbelege ausstehend', number(stats.waiting));
             add('EasyRef · Begegnung fehlt in den geprüften Spielplänen', number(stats.absent));
             add('EasyRef · Mehrdeutige Zuordnungen', number(stats.ambiguous));
             add('EasyRef · Eindeutige Treffer für den nächsten App-Abgleich', number(stats.ready));
+            const details = el('details'), box = el('div'), content = el('dd');
+            details.append(el('summary','Noch offene EasyRef-Spiele'),list);
+            content.append(details);
+            box.append(el('dt','Zuordnungsdiagnose je Spiel'),content);
+            entries.push(box);
           } catch { add('EasyRef · Zuordnungsdiagnose', 'Der gemeinsame Spielplancache oder der Mannschaftskatalog ist nicht lesbar.'); }
         }
         const names = {deb: 'DEB-Abrufe', calendar: 'Kalenderabrufe', logos: 'Logo-Abrufe'};

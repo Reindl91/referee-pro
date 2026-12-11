@@ -209,6 +209,8 @@ globalThis.RefProAssignments = (() => {
 
   function saveGame(form, original) {
     const game = readGame(form, original);
+    if (original?.officialId15 && ['date','time','home','away','number'].some(key => (game[key] || '') !== (original[key] || '')))
+      game.officialRecheck17 = true;
     const {system, role, fee} = form.elements;
     game.feeManual17 = form.elements.feeManual17.checked;
     const choices = RefProFees.options(game, fees());

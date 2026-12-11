@@ -1,4 +1,4 @@
-const BUILD = '0.18.0-rc.1';
+const BUILD = '0.18.0-rc.2';
 const SHELL_CACHE = `refpro-shell-${BUILD}`;
 const SHELL_PATHS = [
   './', './admin/', './manifest.json',

@@ -198,3 +198,28 @@ test('prioritizes open assignments within 72 hours and recent official IDs witho
   assert.equal(new Date(RefProScheduleData.startAt({date:'2026-07-12',time:'13:30'})).toISOString(),'2026-07-12T11:30:00.000Z');
   assert.equal(new Date(now).toISOString(),'2026-12-19T12:00:00.000Z');
 });
+
+test('keeps the published Garmisch U17 fixture matchable from a paused cache', () => {
+  const {calendar,official:match} = require('./fixtures/deb-live-easyref-2026-12-10.json').cases[0];
+  const row = RefProScheduleData.row({...match, scheduleSource:match.schedule, org:'DEB', league:'U17', age:'U17',
+    division:'Division 2 Süd', phase:'Qualifikation', city:'Garmisch-Partenkirchen'});
+  const game = {...calendar, id:'garmisch', date:row.date, time:row.time, home:'SCR', away:'SC Bietigheim Bissingen',
+    calendarLocation:'Olympia-Eissport-Zentrum Garmisch-Partenkirchen', season:'2026/27', calendarUid:'fixture'};
+  const index = RefProSchedule.cachedIndex({games:[row],officialRolling:true},null,true);
+  assert.equal(RefProSchedule.available(game,[game],index,content).row?.id,match.id);
+  const duplicate = {...game,id:'duplicate',officialId15:match.id};
+  assert.equal(RefProSchedule.available(game,[duplicate,game],index,content).state,'duplicate');
+  const moved = {...game,officialId15:match.id,officialRecheck17:true, date:'2026-12-13'};
+  assert.equal(RefProSchedule.match(moved,index,content).state,'pending');
+  const changed = {...row,date:moved.date};
+  assert.equal(RefProSchedule.match(moved,RefProSchedule.index([{games:[changed]}]),content).state,'matched');
+  assert.equal(RefProSchedule.apply(moved,changed,content).officialRecheck17,undefined);
+});
+
+test('uses a matching game number to distinguish verified near-identical starts', () => {
+  const other = official({id:'age-17',age:'U17',league:'DEB U17',time:'19:29',number:'9'});
+  const wanted = official({number:'4711'});
+  const index = RefProSchedule.index([{games:RefProScheduleData.feed({games:[wanted,other]}).games,officialRolling:true}]);
+  assert.equal(RefProSchedule.match(local,index,content).state,'review');
+  assert.equal(RefProSchedule.match({...local,number:'04711'},index,content).row?.id,wanted.id);
+});

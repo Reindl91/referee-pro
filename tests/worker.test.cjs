@@ -452,15 +452,22 @@ test('shares the authorized schedule snapshot across accounts and returns 304 wi
         scheduleSource:'https://deb-online.live/liga/lev/bev/senioren/', privateField:'discard'}
     ]});
   };
-  const fetchSchedule = (name, etag) => worker.fetch(new Request('https://preview.example.invalid/api/refpro/deb/feed',
+  const fetchSchedule = (name, etag, cacheOnly = false) => worker.fetch(new Request('https://preview.example.invalid/api/refpro/deb/feed' + (cacheOnly ? '?cache=only' : ''),
     {headers:{Authorization:'Bearer ' + name.repeat(15), ...(etag ? {'If-None-Match':etag} : {})}}), env, {});
   try {
+    assert.equal((await fetchSchedule('first', null, true)).status, 503);
+    assert.equal(requests, 0);
     const results = await Promise.all([fetchSchedule('first'), fetchSchedule('second')]);
     const data = await results[0].json();
     assert.equal(data.games[0].league, 'Landesliga');
     assert.equal(data.games[0].privateField, undefined);
     assert.equal(results[1].status, 200);
     assert.equal((await fetchSchedule('second', results[1].headers.get('ETag'))).status, 304);
+    const cached = await fetchSchedule('second', null, true);
+    assert.equal(cached.status, 200);
+    assert.ok(Number(cached.headers.get('X-RefPro-Schedule-Checked')) > 0);
+    assert.equal((await cached.json()).games[0].id, 'match-1');
+    assert.equal((await fetchSchedule('first', cached.headers.get('ETag'), true)).status, 304);
     assert.equal(requests, 1);
     env.DEB_ACCESS_ENABLED = 'false';
     assert.equal((await fetchSchedule('first')).status, 503);

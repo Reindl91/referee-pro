@@ -113,6 +113,8 @@ globalThis.RefProData = (() => {
   function merge(base, local, remote, decisions = {}) {
     const conflicts = [];
     function walk(before, here, there, path) {
+      if (path.length === 2 && path[0] === 'db' && path[1] === 'officialAssignmentChecked17' &&
+          Number.isFinite(here) && Number.isFinite(there)) return Math.max(here, there);
       if (equal(here, there)) return here;
       if (equal(here, before)) return there;
       if (equal(there, before)) return here;

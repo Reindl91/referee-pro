@@ -606,7 +606,8 @@ function scheduleReply(state, request) {
   }
   const etag = '"schedule-' + state.checked + '"';
   const headers = {'ETag':etag, 'Cache-Control':'private, no-store', 'X-Content-Type-Options':'nosniff',
-    'Content-Type':'application/json', 'X-RefPro-Schedule-Refresh':String(retry), 'X-RefPro-Schedule-Stale':state.problem ? '1' : '0'};
+    'Content-Type':'application/json', 'X-RefPro-Schedule-Refresh':String(retry), 'X-RefPro-Schedule-Stale':state.problem ? '1' : '0',
+    'X-RefPro-Schedule-Checked':String(state.checked || 0)};
   return request.headers.get('If-None-Match') === etag ? new Response(null, {status:304, headers}) : new Response(state.payload, {headers});
 }
 
@@ -764,9 +765,11 @@ export class Budget {
     const action = new URL(request.url).pathname;
     if (action === '/official-schedule' && request.method === 'GET') return this.schedule(request);
     if (action === '/official-schedule-status' && request.method === 'GET') return this.scheduleStatus();
-    if (action === '/official-schedule-cached' && request.method === 'GET') {
+    if (['/official-schedule-cached','/official-schedule-read'].includes(action) && request.method === 'GET') {
       const info = await this.storage.get('schedule:info') ?? {};
       const chunks = info.keys?.length && info.availableUntil > Date.now() ? await this.storage.get(info.keys) : null;
+      if (action === '/official-schedule-read') return scheduleReply({...info, expires:info.expires || Date.now() + 300_000,
+        payload:chunks && info.keys.map(key => chunks.get(key)).join('')}, request);
       return chunks ? new Response(info.keys.map(key => chunks.get(key)).join(''), {
         headers:{'Content-Type':'application/json','Cache-Control':'no-store'}
       }) : response({games:[]});
@@ -1084,7 +1087,10 @@ export default {
         requireValue(user.role === 'admin', 403, 'Administratorzugriff erforderlich.');
         return await sharedSchedule(request, env, '/official-schedule-cached');
       }
-      if (endpoint === 'deb/feed' && request.method === 'GET' && !url.search) return await sharedSchedule(request, env);
+      if (endpoint === 'deb/feed' && request.method === 'GET') {
+        if (url.search === '?cache=only') return await sharedSchedule(request, env, '/official-schedule-read');
+        if (!url.search) return await sharedSchedule(request, env);
+      }
       if (service === 'deb' && endpoint === 'deb/' + mode && request.method === 'GET' && Object.hasOwn(ttlSeconds, mode) && mode !== 'feed') {
         requireValue(env.DEB_ACCESS_ENABLED === 'true', 503, 'Der DEB-LIVE-Abruf ist noch nicht freigegeben.');
         const target = url.searchParams.has('url') ? debTarget(url.searchParams.get('url')) : '';

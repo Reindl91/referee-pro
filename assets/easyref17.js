@@ -137,6 +137,7 @@ globalThis.RefProEasyRef = (() => {
       } else if (entry.kind === 'changed' && selected(entry)) {
         const old = updated.get(entry.game.id);
         const game = RefProClubs.associate({...old,...entry.patch}, content);
+        if (old.officialId15 && ['date','time','home','away','number'].some(key => key in entry.patch)) game.officialRecheck17 = true;
         if (newFee && !protect(old) && feeFields.some(key => key in entry.patch)) {
           const proposed = newFee({...game,tariff:''});
           Object.assign(game, {tariff:proposed.tariff, fee:proposed.fee, feeSource:proposed.feeSource});
@@ -246,7 +247,7 @@ globalThis.RefProEasyRef = (() => {
     const next = apply(accepted, before, row => {
       const game = setup({...row, officialPending17:true});
       const match = matches.get(row.uid);
-      return match ? RefProOfficial.review(game, match) : game;
+      return match ? {...RefProOfficial.review(game, match), ...(selections.get(row.uid) ? {officialSelection17:'manual'} : {})} : game;
     }, central15, autoFee, RefProAssignments.locked);
     const conflicts = actions.filter(action => action.blocked?.length).map(action=>action.row.uid);
     db.games = next.games;
@@ -275,7 +276,7 @@ globalThis.RefProEasyRef = (() => {
     RP17Features.setCalendarSummary(count, actions.filter(action=>action.blocked?.length).length);
     go('Spiele');
     RP17Setup.ready();
-    RefProOfficial.load().then(() => RP17Features.syncOfficial()).catch(() => {});
+    RP17Features.syncOfficial();
   }
 
   function sync(rows) {

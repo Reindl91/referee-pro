@@ -1,10 +1,10 @@
 globalThis.RefProOfficial = (() => {
   const cacheKey = './data/official-schedule-cache';
   const notice = 'Kein freigegebener aktueller Spielplan erreichbar. Die Zuordnung wird beim nächsten Abgleich erneut versucht.';
-  let snapshot, cacheTask, fetchTask, nextRead = 0, lastRead = 0, message = '', serial = 0;
+  let snapshot, cacheTask, readTask, fetchTask, nextCache = 0, nextRead = 0, message = '', serial = 0;
   let priorityTask, priorityKey = '', priorityAt = 0;
-  let prepared, reviews = new Map();
-  const fee = () => ({today:today(), quote:autoFee, locked:RefProAssignments.locked});
+  let prepared;
+  const fee = () => ({today:today(), quote:autoFee, locked:RefProAssignments.locked, checked:snapshot?.checked});
   const review = (game, row) => RefProSchedule.apply(game, row, central15, fee());
   const isComplete = RefProSchedule.complete;
 
@@ -12,9 +12,7 @@ globalThis.RefProOfficial = (() => {
     if (prepared?.revision === serial && prepared?.content === central15) return prepared.index;
     const central = central15?.schedule17 && RefProScheduleData.feed(central15.schedule17);
     const currentSnapshot = snapshot?.read > Date.now() - 7 * 86400_000 ? snapshot : null;
-    const source = currentSnapshot ? {...currentSnapshot.data,
-      coverage:currentSnapshot.stale ? null : currentSnapshot.data.coverage, officialRolling:!currentSnapshot.stale && currentSnapshot.data.officialRolling} : null;
-    const index = RefProSchedule.index([central && {...central, officialRolling:false}, source]);
+    const index = RefProSchedule.cachedIndex(currentSnapshot?.data, central, currentSnapshot?.stale);
     prepared = {revision:serial, content:central15, index};
     return index;
   }
@@ -29,8 +27,7 @@ globalThis.RefProOfficial = (() => {
           const data = RefProScheduleData.feed(saved.data);
           if (data && Number.isFinite(saved.read) && saved.read > Date.now() - 7 * 86400_000) {
             snapshot = {...saved, data};
-            snapshot.stale = snapshot.stale || saved.next <= Date.now();
-            nextRead = saved.policyVersion === 2 ? saved.next : 0;
+            nextRead = saved.next || 0;
             serial++;
           } else await cache.delete(cacheKey);
         }
@@ -40,27 +37,52 @@ globalThis.RefProOfficial = (() => {
     return cacheTask;
   }
 
-  async function load(retry = false) {
+  async function remember(value, cache) {
+    if (value.checked && snapshot?.checked > value.checked) return;
+    const data = value.data ? RefProScheduleData.feed(value.data) : snapshot?.data;
+    if (!data) return;
+    const changed = !snapshot || (value.etag && value.etag !== snapshot.etag) ||
+      (!value.etag && value.data && !RefProData.equal(data, snapshot.data)) || value.stale !== snapshot.stale;
+    snapshot = {data, etag:value.etag, read:Date.now(), checked:value.checked,
+      next:nextRead, stale:value.stale};
+    message = value.stale ? 'Der gespeicherte Spielplan ist verfügbar. Der externe Abruf wird später wiederholt.' : '';
+    if (changed) {
+      serial++;
+      await cache?.put(cacheKey, new Response(JSON.stringify(snapshot))).catch(() => {});
+    }
+    return changed;
+  }
+
+  async function load(force = false) {
     const cache = await cacheRead();
-    if (fetchTask) return fetchTask;
-    const now = Date.now();
-    const retryAllowed = retry && now - lastRead >= 60_000;
-    if (!RP17.active() || !navigator.onLine || now < nextRead && !retryAllowed) return;
-    lastRead = now;
+    if (readTask) return readTask;
+    if (!RP17.active() || !navigator.onLine || Date.now() < nextCache - (force ? 270_000 : 0)) return;
+    nextCache = Date.now() + 5 * 60_000;
+    readTask = (async () => {
+      try {
+        const value = await RefProAuth.service('deb/feed?cache=only', undefined, 'GET', {cacheOnly:true, schedule:true, etag:snapshot?.etag});
+        await remember(value, cache);
+      } catch (error) {
+        if (!snapshot && (error.status !== 503 || error.code)) message = notice;
+      } finally { readTask = null; }
+    })();
+    return readTask;
+  }
+
+  async function refresh(games) {
+    const cache = await cacheRead();
+    if (fetchTask || !RP17.active() || !navigator.onLine || Date.now() < nextRead) return fetchTask;
+    nextRead = Date.now() + 5 * 60_000;
     fetchTask = (async () => {
       try {
+        await prioritize(games);
         const value = await RefProAuth.service('deb/feed', undefined, 'GET', {schedule:true, etag:snapshot?.etag});
-        const data = value.data ? RefProScheduleData.feed(value.data) : snapshot?.data;
-        if (!data) throw Error('Der Spielplanfeed lieferte keine verwertbaren Daten.');
         nextRead = Date.now() + Math.max(300, value.refresh || 21_600) * 1000;
-        snapshot = {data, etag:value.etag, read:value.stale ? snapshot?.read || Date.now() : Date.now(), next:nextRead, stale:value.stale, policyVersion:2};
-        message = value.stale ? 'Der zuletzt gespeicherte Spielplan ist verfügbar. Der aktuelle Abruf wird später wiederholt.' : '';
-        await cache?.put(cacheKey, new Response(JSON.stringify(snapshot))).catch(() => {});
+        if (await remember(value, cache)) setTimeout(() => RP17Features.syncOfficial(), 0);
       } catch (error) {
         nextRead = Date.now() + Math.max(300, error.retryAfter || 3600) * 1000;
-        if (snapshot) snapshot.stale = true;
         message = error.message || notice;
-      } finally { serial++; fetchTask = null; }
+      } finally { fetchTask = null; }
     })();
     return fetchTask;
   }
@@ -78,18 +100,7 @@ globalThis.RefProOfficial = (() => {
     return priorityTask;
   }
 
-  function candidates(game) {
-    const answer = RefProSchedule.match(game, current(), central15);
-    if (answer.state === 'matched' && db.games.some(row => row.id !== game.id &&
-      (row.officialKey17 === answer.row.key || row.officialId15 === answer.row.id && !row.officialKey17))) {
-      return {state:'duplicate', row:answer.row};
-    }
-    return answer;
-  }
-
-  function scheduleRows(rows) {
-    return rows.map(game => ({game, answer:candidates(game)}));
-  }
+  const candidates = game => RefProSchedule.available(game, db.games, current(), central15);
 
   function label(row) {
     const date = row.date?.split('-').reverse().join('.');
@@ -98,27 +109,64 @@ globalThis.RefProOfficial = (() => {
       .filter(Boolean).join(' · ');
   }
 
+  function saveGames(games, checked) {
+    const originals = db.games, previous = db.officialAssignmentChecked17;
+    db.games = games;
+    if (checked) db.officialAssignmentChecked17 = checked;
+    if (save()) return true;
+    db.games = originals;
+    if (previous === undefined) delete db.officialAssignmentChecked17;
+    else db.officialAssignmentChecked17 = previous;
+    return false;
+  }
+
+  function showSaved(gameId, edit) {
+    if (edit) editGame(gameId);
+    else RP17Features.gameDetails(gameId);
+  }
+
   function select(gameId, key) {
     const game = db.games.find(row => row.id === gameId);
-    if (!game) return;
+    if (!game || !RP17Dialog.confirmDiscard()) return;
     const answer = candidates(game);
-    const choice = answer.choices?.find(row => row.key === key);
+    const choice = (answer.choices ?? (answer.state === 'matched' ? [answer.row] : [])).find(row => row.key === key);
     if (!choice) return;
-    if (db.games.some(row => row.id !== gameId && (row.officialKey17 === key || row.officialId15 === choice.id && !row.officialKey17))) {
+    if (RefProSchedule.claimed(choice, gameId, db.games)) {
       alert('Dieses offizielle Spiel ist bereits einem anderen Eintrag zugeordnet.');
       return;
     }
-    const before = db.games;
-    db.games = before.map(row => row.id === gameId ? review(row, choice) : row);
-    if (!save()) { db.games = before; return; }
-    reviews.delete(gameId);
-    editGame(gameId);
+    if (saveGames(db.games.map(row => row.id === gameId ? {...review(row, choice),officialSelection17:'manual'} : row), Date.now()))
+      showSaved(gameId, Boolean($('#rp17-game-form')));
   }
+
+  async function retry(gameId, button) {
+    if ($('#modal').open && !RP17Dialog.confirmDiscard()) return;
+    if ($('#modal').open) RP17Dialog.reset();
+    const edit = Boolean($('#rp17-game-form')), modal = $('#modal').open;
+    button.disabled = true;
+    const account = RP17.uid;
+    await cacheRead();
+    const saved = db.games.find(row => row.id === gameId);
+    if (saved && candidates(saved).state !== 'matched') await load(true);
+    if (account !== RP17.uid || !button.isConnected) return;
+    button.disabled = false;
+    const game = db.games.find(row => row.id === gameId);
+    if (!game || game.officialId15 || modal && !RP17Dialog.confirmDiscard()) return;
+    const answer = candidates(game);
+    if (answer.state === 'matched' && !saveGames(db.games.map(row => row.id === gameId ? review(row, answer.row) : row), Date.now())) return;
+    showSaved(gameId, edit);
+  }
+
+  const canRetry = game => !game.officialId15 && RefProSchedule.openAssignment(game) && Boolean(game.calendarUid || game.officialPending17);
+  const retryButton = game => canRetry(game) ?
+    '<button type="button" class="secondary" onclick="RefProOfficial.retry(' + esc(JSON.stringify(game.id)) +
+      ',this)">Spiel erneut zuordnen</button>' : '';
 
   function status(game) {
     if (!game.officialId15 && !(game.calendarUid || game.uid || game.officialPending17) ||
         game.historyImport17 || ['Abgesagt','Abgelehnt'].includes(game.status)) return '';
     if (game.officialId15) {
+      if (game.officialRecheck17) return 'Terminänderung · offizieller Abgleich ausstehend';
       if (game.resultManual15) return 'Ergebnis manuell gepflegt';
       const checked = Date.parse(game.result15?.checked || '');
       const source = snapshot?.data.sourceStates?.find(row => row.url === game.deb16?.scheduleSource);
@@ -139,7 +187,7 @@ globalThis.RefProOfficial = (() => {
 
   function details(game) {
     const metadata = game.deb16 ?? {};
-    const choices = reviews.get(game.id) ?? candidates(game).choices;
+    const choices = candidates(game).choices;
     const links = [[RefProScheduleData.url(metadata.scheduleSource, 'schedule'), 'Offizieller Spielplan']].filter(([url]) => url);
     if (!game.officialId15 && !game.calendarUid && !game.officialPending17 && !choices?.length) return '';
     return '<section class="rp17-navigation"><h3>Offizielle Spielzuordnung</h3>' +
@@ -149,43 +197,57 @@ globalThis.RefProOfficial = (() => {
         '<p>' + (choices?.length ? 'Wähle die passende Einteilung aus dem offiziellen Spielplan.' : esc(status(game) || 'Spielplanabruf ausstehend')) + '</p>' +
         (!choices?.length && message ? '<p class="muted">Der offizielle Abgleich wird später erneut versucht.</p>' : '')) +
       (choices ?? []).map(row => '<button type="button" class="secondary" onclick="RefProOfficial.select(' +
-        esc(JSON.stringify(game.id)) + ',' + esc(JSON.stringify(row.key)) + ')">' + esc(label(row)) + '</button>').join('') + '</section>';
+        esc(JSON.stringify(game.id)) + ',' + esc(JSON.stringify(row.key)) + ')">' + esc(label(row)) + '</button>').join('') + retryButton(game) + '</section>';
   }
 
-  async function sync(reprice = false) {
-    const before = db;
-    const eligible = game => (game.officialId15 && ((!isComplete(game) || !game.resultManual15 &&
-      !RefProScheduleData.url(game.result15?.source || game.deb16?.source, 'report')) && game.date <= today() || !game.deb16?.org)) ||
-      !game.officialId15 && !game.historyImport17 && game.date && game.home && game.away;
-    if (!before.games.some(eligible)) {
-      const repriced = reprice ? RefProAssignments.reprice() : 0;
-      return repriced ? repriced + ' Honorare aktualisiert.' : 'Keine offenen Ergebnisse zum Abgleich.';
-    }
-    await prioritize(before.games);
-    await load(reprice);
-    if (before !== db) return '';
-    let changed = 0, pending = 0, ambiguous = 0;
+  const eligible = game => game.officialId15 ?
+    ((!isComplete(game) || !game.resultManual15 && !RefProScheduleData.url(game.result15?.source || game.deb16?.source,'report')) &&
+      game.date <= today() || !game.deb16?.org || game.officialRecheck17) : RefProSchedule.openAssignment(game);
+
+  function reconcile(reprice, explicit = false) {
+    if (!RP17.canAssign() && !explicit) return '';
     const originals = db.games;
-    const claims = new Set(originals.flatMap(game => [game.officialKey17, game.officialId15 && 'deb-online.live:' + game.officialId15]).filter(Boolean));
-    const updated = originals.map(game => {
-      if (!eligible(game) || ['Abgesagt', 'Abgelehnt'].includes(game.status) && !game.officialId15) return game;
-      const answer = candidates(game);
-      if (answer.state === 'review') { reviews.set(game.id, answer.choices); if (answer.ambiguous) ambiguous++; }
-      else reviews.delete(game.id);
-      if (answer.state !== 'matched' || !game.officialId15 && claims.has(answer.row.key)) { pending++; return game; }
-      claims.add(answer.row.key);
-      const next = review(game, answer.row);
-      if (!RefProData.equal(game, next)) { changed++; return next; }
-      return game;
-    });
-    if (changed) {
-      db.games = updated;
-      if (!save()) { db.games = originals; return 'Die neuen Spielinformationen konnten nicht gespeichert werden.'; }
+    let changed = 0, pending = 0, ambiguous = 0;
+    const updated = [];
+    for (const game of originals) {
+      let next = game;
+      if (eligible(game)) {
+        const answer = candidates(game);
+        if (answer.state === 'matched' && !RefProSchedule.claimed(answer.row, game.id, updated)) next = review(game, answer.row);
+        else {
+          pending++;
+          if (answer.ambiguous) ambiguous++;
+        }
+      }
+      if (!RefProData.equal(game, next)) changed++;
+      updated.push(next);
     }
+    const now = Date.now();
+    const checked = changed || current().byKey.size && originals.some(eligible) && now - (db.officialAssignmentChecked17 || 0) >= 300_000 ? now : 0;
+    if (checked && !saveGames(changed ? updated : originals, checked)) return 'Die neuen Spielinformationen konnten nicht gespeichert werden.';
     const repriced = reprice ? RefProAssignments.reprice() : 0;
     return changed + ' Spiele aktualisiert.' + (repriced ? ' ' + repriced + ' weitere Honorare neu berechnet.' : '') + (ambiguous ? ' ' + ambiguous + ' Zuordnungen zur Auswahl.' : '') +
       (pending ? ' ' + pending + ' Spielzuordnungen oder Ergebnisse warten auf Abgleich.' : '') +
       (pending && message ? ' Der Abruf wird später erneut versucht.' : '');
   }
-  return {load, prioritize, due:() => Date.now() >= nextRead, candidates, select, details, status, sync, review, label};
+
+  async function sync(reprice = false, explicit = false) {
+    const account = RP17.uid;
+    await cacheRead();
+    if (!RP17.active() || account !== RP17.uid) return '';
+    // Match immediately on the device, even while the next Worker fetch is pending.
+    let summary = reconcile(false, explicit);
+    if (db.games.some(eligible)) {
+      await load();
+      if (!RP17.active() || account !== RP17.uid) return summary;
+      if (RP17.canAssign() || explicit) {
+        const newer = reconcile(reprice, explicit);
+        if (!summary || !newer.startsWith('0 Spiele aktualisiert.')) summary = newer;
+      }
+    } else if (reprice) summary = reconcile(true, explicit);
+    // Keep result/schedule polling independent of local assignment and account commits.
+    if (db.games.some(eligible)) refresh(db.games).catch(() => {});
+    return summary;
+  }
+  return {load, prioritize, candidates, select, details, status, sync, review, label, retry, retryButton};
 })();

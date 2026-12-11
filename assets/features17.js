@@ -98,13 +98,13 @@ const RP17Features = (() => {
       await debTask;
       return debSync(manual, specificId, assignments);
     }
-    if (!manual && (Date.now() < nextDeb || !RefProOfficial.due())) return debMessage;
+    if (!manual && Date.now() < nextDeb) return debMessage;
     if (specificId && db.games.some(game => game.id === specificId && RefProSchedule.complete(game))) return 'Das Endergebnis ist bereits gespeichert.';
     nextDeb = Date.now() + 60_000;
     debTask = (async () => {
       try {
         if (assignments && navigator.onLine) await sync15();
-        debMessage = await RefProOfficial.sync(assignments);
+        debMessage = await RefProOfficial.sync(assignments, Boolean(specificId));
       } catch { debMessage = 'Der Spielplanabgleich wird später erneut versucht.'; }
       finally {
         debTask = null;
@@ -198,7 +198,8 @@ const RP17Features = (() => {
       result.overtime && 'Verlängerung · ' + result.overtime,
       result.shootout && 'Penaltyschießen · ' + result.shootout,
       result.finish === 'Regulär' && result.status === 'Beendet' ? 'Reguläre Spielzeit' :
-      !result.overtime && !result.shootout && result.finish].filter(Boolean);
+      !result.overtime && !result.shootout && result.finish,
+      ['Abgesagt','Verschoben','Abgebrochen','Unterbrochen','Läuft'].includes(result.status) && 'Offizieller Spielstatus · ' + result.status].filter(Boolean);
     return lines.length ? '<div class="rp17-result-lines">' + lines.map(line => '<small>' + esc(line) + '</small>').join('') + '</div>' : '';
   }
 

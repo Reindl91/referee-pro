@@ -15,7 +15,8 @@ const RP17 = (() => {
   const scope = () => key + ':' + uid;
   const active = () => unlocked && !!uid;
   const viewReady = () => unlocked && !dirty && !$('#modal').open;
-  const canSync = () => viewReady() || unlocked && !dirty && $('#modal').open &&
+  const canAssign = () => viewReady() || unlocked && !dirty && $('#modal').open && Boolean($('#modal .rp17-task-list'));
+  const canSync = () => canAssign() || unlocked && !dirty && $('#modal').open &&
     Boolean($('#modal [data-document-sync-view]')) && !$('#modal [aria-busy=true]');
   let fileStatusRequest = 0;
 
@@ -275,6 +276,8 @@ const RP17 = (() => {
     message = text;
     if (state === 'ok') {
       if (unlocked && RefProProfile.restore(login?.user.email)) RefProProfile.header(db.profile);
+      // The first pull can deliver games after the local schedule has already been checked.
+      if (active() && canAssign() && !document.hidden) RP17Features.syncOfficial();
       RP17Setup.afterSync();
     }
     RP17Beta.activity(state);
@@ -897,7 +900,10 @@ const RP17 = (() => {
         engine?.schedule();
       }
     }, true);
-    $('#modal').addEventListener('close', () => engine?.schedule());
+    $('#modal').addEventListener('close', () => {
+      engine?.schedule();
+      if (active() && viewReady()) RP17Features.syncOfficial();
+    });
     setInterval(resume, 60_000);
     setTimeout(resume, 3500);
     RP17Beta.start();
@@ -920,7 +926,7 @@ const RP17 = (() => {
 
   return {
     active, boot, mayNavigate, authSubmit, openAuth, registrationLoaded, useLocal, verifyLink, cancelLink, changePassword, accountAction, checkAccount, signOut,
-    passkeyLogin, registerPasskey, calendarLink, saveCalendar, sensitiveField, editSensitive, readSensitive, saveProfile, storeProfile, viewReady, fileStatus, refreshFileStatuses, importLocal, review, resolve, backupReview, useBackupItem, exportFile,
+    passkeyLogin, registerPasskey, calendarLink, saveCalendar, sensitiveField, editSensitive, readSensitive, saveProfile, storeProfile, viewReady, canAssign, fileStatus, refreshFileStatuses, importLocal, review, resolve, backupReview, useBackupItem, exportFile,
     queueSync: () => engine?.schedule(), syncNow: () => engine?.run(undefined, true), showSync, get nowActive() { return unlocked; }, get uid() { return uid; }
   };
 })();

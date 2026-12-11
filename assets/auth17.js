@@ -77,7 +77,7 @@ globalThis.RefProAuth = (() => {
     if (!login) throw Error('Bitte zuerst anmelden.');
     let response;
     const controller = new AbortController();
-    const timeout = setTimeout(() => controller.abort(), path.startsWith('deb/') ? 60_000 : path === 'route' ? 55_000 : 45_000);
+    const timeout = setTimeout(() => controller.abort(), options.cacheOnly ? 8_000 : path.startsWith('deb/') ? 60_000 : path === 'route' ? 55_000 : 45_000);
     try {
       response = await fetch(new URL(config.api + path, document.baseURI), {
         method, cache: 'no-store', credentials: 'omit', redirect: 'error',
@@ -93,7 +93,8 @@ globalThis.RefProAuth = (() => {
     } finally { clearTimeout(timeout); }
     const meta = () => ({etag:response.headers.get('ETag') || '',
       refresh:Number(response.headers.get('X-RefPro-Schedule-Refresh')) || 21_600,
-      stale:response.headers.get('X-RefPro-Schedule-Stale') === '1'});
+      stale:response.headers.get('X-RefPro-Schedule-Stale') === '1',
+      checked:Number(response.headers.get('X-RefPro-Schedule-Checked')) || 0});
     if (options.schedule && response.status === 304) return {data:null, ...meta()};
     const data = await response.json().catch(() => null);
     if (!response.ok || !data) {
