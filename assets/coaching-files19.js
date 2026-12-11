@@ -36,7 +36,7 @@ globalThis.RefProCoachFiles = (() => {
   }
   function open(id) {
     const coach = get(id);
-    if (!coach || !RP17Dialog.confirmDiscard()) return;
+    if (!coach || ($('#modal').open && !RP17Dialog.confirmDiscard())) return;
     const linked = db.games.find(game => game.id === coach.gameId19);
     const gameOptions = db.games.slice().sort((a,b) => String(b.date).localeCompare(String(a.date)))
       .map(game => '<option value="' + esc(game.id) + '"' + (linked?.id === game.id ? ' selected' : '') + '>' +
@@ -102,7 +102,7 @@ globalThis.RefProCoachFiles = (() => {
     return {doc,blob};
   }
   async function preview(coachId, docId) {
-    if (!RP17Dialog.confirmDiscard()) return;
+    if ($('#modal').open && !RP17Dialog.confirmDiscard()) return;
     const result = await read(coachId, docId);
     if (!result) return;
     closeModal();
