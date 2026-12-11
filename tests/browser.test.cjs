@@ -1085,6 +1085,10 @@ test('resumes first-login setup and resolves new work with compact, dismissible 
     const wizard = mobile.locator('#modal');
     await visible(wizard.getByRole('heading',{name:'RefPro einrichten'}));
     assert.equal(await wizard.getByRole('progressbar').getAttribute('value'),'1');
+    assert.equal(await wizard.getByLabel('Titel (optional)',{exact:true}).inputValue(),'');
+    assert.equal(await wizard.getByLabel('Anrede (optional)',{exact:true}).inputValue(),'');
+    await wizard.getByLabel('Titel (optional)',{exact:true}).selectOption('Dr.');
+    await wizard.getByLabel('Anrede (optional)',{exact:true}).selectOption('Frau');
     await wizard.getByLabel('Vorname',{exact:true}).fill('Mara');
     await wizard.getByLabel('Nachname',{exact:true}).fill('Beispiel');
     const address = wizard.locator('[data-address=profile]');
@@ -1113,6 +1117,8 @@ test('resumes first-login setup and resolves new work with compact, dismissible 
     await fixtureWait(mobile,fixture,profile => profile.setup17?.done);
     const profile = fixture.snapshots.get(ids.a).snapshot.db.profile;
     assert.equal(profile.name,'Mara Beispiel');
+    assert.equal(profile.title17,'Dr.');
+    assert.equal(profile.salutation17,'Frau');
     assert.equal(profile.iban,'');
     assert.equal(profile.association,'DEB');
     assert.equal(profile.startAddress17.street,'Testweg');
@@ -1124,6 +1130,8 @@ test('resumes first-login setup and resolves new work with compact, dismissible 
     await nav(pc,'Profil');
     await waitSynced(pc);
     assert.equal(await pc.locator('#rp17-profile-form').getByLabel('Name',{exact:true}).inputValue(),'Mara Beispiel');
+    assert.equal(await pc.locator('#rp17-profile-form').getByLabel('Titel (optional)',{exact:true}).inputValue(),'Dr.');
+    assert.equal(await pc.locator('#rp17-profile-form').getByLabel('Anrede (optional)',{exact:true}).inputValue(),'Frau');
     assert.equal(await pc.locator('#modal[open]').count(),0);
     await pc.evaluate(() => {
       db.games = [{id:'dfel-test',officialId15:'fixture-dfel',officialLeague17:'DFEL',calendarUid:'test@example.invalid',
@@ -1345,13 +1353,15 @@ test('uploads mobile photos, PDFs and legacy local documents while both document
         if (this.name==='pdf' && value instanceof Blob) throw new DOMException('Blob storage unavailable','DataCloneError');
         return originalPut.call(this,value,...args);
       };
-      db.receipts.push({id:'test-receipt',number:'RP-TEST',g:row,p:db.profile,net:125,vat:0});
+      db.receipts.push({id:'test-receipt',number:'RP-TEST',g:row,p:{...db.profile,name:'Mara Beispiel',title17:'Prof. Dr.',salutation17:'Frau'},net:125,vat:0});
       save();
       viewReceipt('test-receipt');
       await saveReceiptPDF('test-receipt');
     },game);
     await visible(mobile.locator('[data-file-sync-key="receipt:test-receipt"]').filter({hasText:'Synchronisiert'}));
-    assert.match(await mobile.evaluate(async () => (await pdfAction('readonly','receipt:test-receipt')).text()),/^%PDF-/);
+    const pdfText=await mobile.evaluate(async () => (await pdfAction('readonly','receipt:test-receipt')).text());
+    assert.match(pdfText,/^%PDF-/);
+    assert.ok(pdfText.includes('(Prof. Dr. Mara Beispiel)'));
     const raw=await mobile.evaluate(async () => {
       const storage=await RefProSync.open(RP17.uid);
       try {

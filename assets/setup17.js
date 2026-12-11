@@ -32,10 +32,25 @@ globalThis.RP17Setup = (() => {
       {ok:false, message:'Bitte gib die abweichende Startadresse vollständig ein.'} : {ok:true, values:{startAddress17}};
   }
 
+  function honorificFields(profile) {
+    const dropdown=(label,key,options,current,placeholder,autocomplete) =>
+      '<label>'+label+'<select name="'+key+'" autocomplete="'+autocomplete+'">' +
+      [''].concat(options).map(value=>'<option value="'+esc(value)+'"'+(value===current?' selected':'')+'>'+esc(value||placeholder)+'</option>').join('') +
+      '</select></label>';
+    return '<div class="rp17-fields">'+
+      dropdown('Anrede (optional)','salutation17',RefProData.salutations,RefProData.cleanSalutation(profile?.salutation17),'Keine Angabe','off')+
+      dropdown('Titel (optional)','title17',RefProData.titles,RefProData.cleanTitle(profile?.title17),'Kein Titel','honorific-prefix')+'</div>';
+  }
+
+  function readHonorifics(form) {
+    return {title17:RefProData.cleanTitle(form.elements.title17?.value),
+      salutation17:RefProData.cleanSalutation(form.elements.salutation17?.value)};
+  }
+
   function personFields(profile, separate = false) {
     const saved = String(profile.name || '').trim().split(/\s+/).filter(Boolean);
     const surname = saved.length > 1 ? saved.pop() : '';
-    return (separate ? '<div class="rp17-fields">' +
+    return honorificFields(profile) + (separate ? '<div class="rp17-fields">' +
       field('Vorname','givenName',profile.givenName17 ?? saved.join(' '),'text',control) +
       field('Nachname','familyName',profile.familyName17 ?? surname,'text',control) + '</div>' :
       field('Name','name',profile.name,'text',control)) + RefProAddress.fields('profile',profile);
@@ -98,7 +113,7 @@ globalThis.RP17Setup = (() => {
       if (!start.ok) { message.textContent = start.message; return; }
       const givenName17 = form.elements.givenName.value.trim(), familyName17 = form.elements.familyName.value.trim();
       const enteredName = [givenName17,familyName17].filter(Boolean).join(' ');
-      values = {...start.values, givenName17, familyName17, name:enteredName, cost:form.elements.cost.value || db.profile.cost};
+      values = {...start.values, ...readHonorifics(form), givenName17, familyName17, name:enteredName, cost:form.elements.cost.value || db.profile.cost};
       RefProAddress.applyFields(form,values,{always:true});
       const avatar = form.elements.avatar18?.value;
       if (RefProProfile.accepted(avatar)) values.avatar18 = avatar;
@@ -148,7 +163,7 @@ globalThis.RP17Setup = (() => {
 
   function saveBilling(event, gameId) {
     event.preventDefault();
-    const form = event.currentTarget, values = {...bankValues(form),name:form.elements.name.value.trim()};
+    const form = event.currentTarget, values = {...bankValues(form),...readHonorifics(form),name:form.elements.name.value.trim()};
     RefProAddress.applyFields(form,values,{always:true});
     const message = form.querySelector('[data-setup-message]');
     if (!validBank(values,db.profile)) { message.textContent = 'Bitte gib eine gültige IBAN ein oder lass das Feld leer.'; return; }
@@ -291,6 +306,6 @@ globalThis.RP17Setup = (() => {
     ready();
   }
 
-  return {startFields,toggleStart,readStart,open,back,saveStep,skip,billingMissing,billing,saveBilling,
+  return {honorificFields,readHonorifics,startFields,toggleStart,readStart,open,back,saveStep,skip,billingMissing,billing,saveBilling,
     tasks,panel,list,resolve,saveCrew,afterSync,ready,validBank};
 })();

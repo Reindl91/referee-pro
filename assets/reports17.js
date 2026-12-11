@@ -115,7 +115,7 @@ const RP17Reports = (() => {
     ].sort((a, b) => a[0].localeCompare(b[0]));
     const expensesTotal = RefProData.round(summary.travel + summary.other);
     const personal = [
-      ['Name', db.profile.name], ['Anschrift', [db.profile.street, db.profile.city, db.profile.country].filter(Boolean).join(', ')],
+      ['Name', RefProData.titledName(db.profile)], ['Anschrift', [db.profile.street, db.profile.city, db.profile.country].filter(Boolean).join(', ')],
       ['Steuer-Nr. / USt-ID', db.profile.taxId], ['Verband', db.profile.association]
     ];
     const sections = [

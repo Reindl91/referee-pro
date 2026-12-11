@@ -237,3 +237,28 @@ test('merges two newly uploaded documents on the same game and flags a deletion 
   const deleted=RefProData.merge(snapshot([first]),snapshot([]),snapshot([{...first,name:'Umbenannt'}]));
   assert.deepEqual(deleted.conflicts[0].path,['db','games','game','documents15','a']);
 });
+
+test('optional title and salutation stay separate, sync, and leave historical receipts unchanged',()=>{
+  const {cleanTitle,cleanSalutation,titledName,cleanDb,merge}=RefProData;
+  assert.equal(titledName({name:'Mara Beispiel'}),'Mara Beispiel');
+  assert.equal(titledName({name:'Mara Beispiel',title17:'Dr.',salutation17:'Frau'}),'Dr. Mara Beispiel');
+  assert.equal(titledName({name:'Dr. Mara Beispiel',title17:'Dr.'}),'Dr. Mara Beispiel');
+  assert.equal(titledName({name:'',title17:'Dr.'}),'');
+  assert.equal(cleanTitle('<script>'),'');
+  assert.equal(cleanSalutation('Herr'),'Herr');
+  assert.equal(cleanSalutation('Frau'),'Frau');
+  assert.equal(cleanSalutation(''),'');
+  assert.equal(cleanSalutation('unknown'),'');
+  const original=state().db;
+  const local=structuredClone(original);
+  local.profile={name:'Mara Beispiel',title17:'Prof. Dr.',salutation17:'Frau'};
+  const merged=merge({db:original},{db:local},{db:original});
+  assert.equal(merged.value.db.profile.title17,'Prof. Dr.');
+  assert.equal(merged.value.db.profile.salutation17,'Frau');
+  assert.equal(cleanDb(local).profile.title17,'Prof. Dr.');
+  assert.equal(cleanDb(local).profile.salutation17,'Frau');
+  local.receipts.push({id:'historic',p:{name:'Mara Beispiel'}});
+  assert.equal(titledName(cleanDb(local).receipts[0].p),'Mara Beispiel');
+  local.profile.title17='';
+  assert.equal(titledName(cleanDb(local).profile),'Mara Beispiel');
+});

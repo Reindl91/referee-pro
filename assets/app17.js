@@ -176,9 +176,9 @@ const RP17 = (() => {
       ['Verbandsabgaben', 'dues', 3], ['Schleifen', 'sharpening', 8]];
     const euro = 'min="0" step="0.01" inputmode="decimal"';
     return '<h1>Profil &amp; Einstellungen</h1><form id="rp17-profile-form" class="rp18-settings-form" method="post" autocomplete="off" onsubmit="RP17.saveProfile(event)">' +
-      settingsGroup('personal', 'Persönliche Daten', 'Name, Profilbild und Kontakt',
+      settingsGroup('personal', 'Persönliche Daten', 'Anrede, Titel, Name und Kontakt',
         '<button type="button" class="secondary" onclick="RefProProfile.edit()">Profilbild bearbeiten</button>' +
-        field('Name', 'name', p.name, 'text', 'autocomplete="name"') +
+        RP17Setup.honorificFields(p) + field('Name', 'name', p.name, 'text', 'autocomplete="name"') +
         field('Kontakt-E-Mail (optional)', 'contactEmail', p.email, 'email', 'inputmode="email" autocapitalize="off"') +
         field('Telefon (optional)', 'phone', p.phone, 'tel', 'autocomplete="tel"') +
         '<p class="muted">Die Anschrift kannst du für Abrechnungen und als Startadresse verwenden.</p>' + RefProAddress.fields('profile', p)) +
@@ -239,6 +239,7 @@ const RP17 = (() => {
     }
     const values = Object.fromEntries(new FormData(form));
     RefProAddress.applyFields(form, values);
+    Object.assign(values,RP17Setup.readHonorifics(form));
     values.email = values.contactEmail.trim();
     values.pass = values.licenseNumber.trim();
     delete values.contactEmail;

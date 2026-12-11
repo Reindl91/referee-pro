@@ -37,6 +37,17 @@ globalThis.RefProData = (() => {
     return value;
   }
 
+  const titles = Object.freeze(['Dr.','Dr. med.','Dr. med. dent.','Dr. jur.','Dr. phil.','Dr. rer. nat.','Dr. rer. pol.','Dr.-Ing.','Dr. h. c.','Dr. Dr.','Prof.','Prof. Dr.','Prof. Dr.-Ing.','PD Dr.','Dipl.-Ing.','Dipl.-Kfm.','Dipl.-Kffr.','Mag.','Mag. (FH)','Ing.']);
+  const salutations = Object.freeze(['Herr','Frau']);
+  const cleanTitle = value => titles.includes(value) ? value : '';
+  const cleanSalutation = value => salutations.includes(value) ? value : '';
+  function titledName(profile) {
+    const name=String(profile?.name ?? '').trim();
+    const title=cleanTitle(profile?.title17);
+    return !name || !title || name.toLocaleLowerCase('de-DE')===title.toLocaleLowerCase('de-DE') ||
+      name.toLocaleLowerCase('de-DE').startsWith(title.toLocaleLowerCase('de-DE')+' ') ? name : title+' '+name;
+  }
+
   function validPersonalRoute(route) {
     if (!validId(route.id)) return false;
     if (route.ignored === true) return true;
@@ -79,6 +90,8 @@ globalThis.RefProData = (() => {
       delete profile.password;
       delete profile.currentPassword;
       delete profile.newPassword;
+      if (own(profile,'title17')) profile.title17=cleanTitle(profile.title17);
+      if (own(profile,'salutation17')) profile.salutation17=cleanSalutation(profile.salutation17);
     }
     if (typeof result.profile.taxId === 'string' && result.profile.taxId.includes('@')) result.profile.taxId = '';
     if (own(result, 'calendar17')) {
@@ -211,5 +224,5 @@ globalThis.RefProData = (() => {
     return RefProAddress.fromProfile(profile.startAddress17 ? {address17:profile.startAddress17} : profile);
   }
 
-  return {startAddress, safeTree, cleanDb, easyRefLink, taxIdentifier, equal, merge, number, round, seasonFor, estimateMinutes, gameFinance, summarize};
+  return {startAddress, safeTree, cleanDb, easyRefLink, taxIdentifier, titles, salutations, cleanTitle, cleanSalutation, titledName, equal, merge, number, round, seasonFor, estimateMinutes, gameFinance, summarize};
 })();
