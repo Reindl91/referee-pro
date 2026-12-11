@@ -220,14 +220,27 @@ async function phase() {
     console.log('Live Storage verified: upload, ownership, shared references and deletion.');
     await upload(pilot);
     await push(pilot,3,{one:file});
-    await pilot.call('rp17_beta_deletion');
+    if (!await stored(pilot,pilot.path,true)) throw Error('Account deletion fixture file is not accessible before deletion.');
+    // This RPC RETURNS void (HTTP 204), so deliberately do not parse JSON.
+    const requested = await request(supabase+rpc+'rp17_beta_deletion',pilot.headers,'Isolated deletion request',{body:{}});
+    if (requested.status!==204) throw Error('Account deletion request did not return HTTP 204.');
+    const pending = await sql(`select exists(select 1 from rp17_private.beta_deletion where id='${pilot.id}' and requested_by='${pilot.id}') as pending`);
+    if (pending?.[0]?.pending!==true) throw Error('Account deletion request was not recorded.');
+    console.log('Live account deletion request recorded.');
     const deletion = await post(preview+'/api/refpro/beta/deletion',{Authorization:admin.headers.Authorization},
       'Isolated account deletion',{account:pilot.id,confirmation:'LÖSCHEN'});
     if (deletion.done!==true) throw Error('Account deletion or separation was not verified.');
     await verifyRemoval(pilot,admin);
     const profile = await request(supabase+rpc+'rp17_profile',pilot.headers,'Isolated removed account probe',{body:{},allow:[401,403]});
-    if (profile.ok && await profile.json()) throw Error('Removed account profile still exists.');
-    console.log('Live account deletion and the private EasyRef cache removal step verified; the other account and its file were preserved.');
+    if (profile.ok && profile.status!==204 && await profile.json()) throw Error('Removed account profile still exists.');
+    const accounts=await sql(`select exists(select 1 from auth.users where id='${pilot.id}') as removed_auth,
+      exists(select 1 from public.rp_users where id='${pilot.id}') as removed_profile,
+      exists(select 1 from rp17_private.workspaces where user_id='${pilot.id}') as removed_workspace,
+      exists(select 1 from auth.users where id='${admin.id}') as kept_auth`);
+    if (accounts?.[0]?.removed_auth!==false || accounts[0].removed_profile!==false || accounts[0].removed_workspace!==false || accounts[0].kept_auth!==true)
+      throw Error('Account deletion or separation was not verified.');
+    if ((await admin.call('rp17_profile'))?.role!=='admin') throw Error('Account deletion affected the other account.');
+    console.log('Live account deletion verified: Auth, profile, workspace and Storage removed, worker cache-removal step completed; other account preserved.');
   } catch (error) {
     primaryFailure = error;
     primaryOperation = lastOperation;
