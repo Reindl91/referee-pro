@@ -172,9 +172,21 @@ globalThis.RefProOfficial = (() => {
       const source = snapshot?.data.sourceStates?.find(row => row.url === game.deb16?.scheduleSource);
       const time = isComplete(game) ? checked : Math.max(checked || 0, (source?.resultsChecked ?? 0));
       const when = time > 0 ? new Intl.DateTimeFormat('de-DE',{dateStyle:'medium',timeStyle:'short',timeZone:'Europe/Berlin'}).format(time) : '';
-      const waiting = game.date <= today() && !isComplete(game);
-      const state = waiting && (source?.resultError || message) ? 'Ergebnisabruf gestört' : waiting ? 'Ergebnis ausstehend' : 'Offiziell zugeordnet';
-      return when ? state + ' · Geprüft am ' + when : state;
+      if (isComplete(game)) return when ? 'Endergebnis · Geprüft am '+when : 'Endergebnis';
+      if (['Abgesagt','Verschoben','Abgebrochen'].includes(game.result15?.status)) return game.result15.status;
+      const duration=globalThis.RefProTime?.plan(game,db.profile);
+      const minutes=duration?.end!=null && duration?.start!=null ? duration.end-duration.start : undefined;
+      const phase=RefProScheduleData.resultPhase(game,Date.now(),minutes);
+      if (phase==='before') return 'Spiel noch nicht begonnen';
+      if (phase==='unknown') return 'Offiziell zugeordnet · Spielbeginn nicht bekannt';
+      if (phase==='playing') return game.result15?.status==='Läuft' ? 'Spiel läuft' : 'Spiel läuft voraussichtlich';
+      const end=RefProScheduleData.expectedEndAt(game,minutes);
+      const failed=source?.resultError && source.resultErrorAt>0 &&
+        (!Number.isFinite(end) || source.resultErrorAt>=end);
+      const state=failed ? 'Ergebnisabruf gestört · erneuter Versuch folgt' : 'Ergebnis ausstehend';
+      const attempt=failed ? source.resultErrorAt : time;
+      const timestamp=attempt>0 ? new Intl.DateTimeFormat('de-DE',{dateStyle:'medium',timeStyle:'short',timeZone:'Europe/Berlin'}).format(attempt) : '';
+      return timestamp ? state+' · Geprüft am '+timestamp : state;
     }
     const answer = candidates(game);
     if (answer.state === 'review') return answer.ambiguous ? 'Mehrdeutige Zuordnung · Auswahl erforderlich' : 'Spielzuordnung bitte prüfen';
@@ -202,7 +214,7 @@ globalThis.RefProOfficial = (() => {
 
   const eligible = game => game.officialId15 ?
     ((!isComplete(game) || !game.resultManual15 && !RefProScheduleData.url(game.result15?.source || game.deb16?.source,'report')) &&
-      game.date <= today() || !game.deb16?.org || game.officialRecheck17) : RefProSchedule.openAssignment(game);
+      ['playing','awaiting'].includes(RefProScheduleData.resultPhase(game)) || !game.deb16?.org || game.officialRecheck17) : RefProSchedule.openAssignment(game);
 
   function reconcile(reprice, explicit = false) {
     if (!RP17.canAssign() && !explicit) return '';
@@ -235,6 +247,8 @@ globalThis.RefProOfficial = (() => {
     const account = RP17.uid;
     await cacheRead();
     if (!RP17.active() || account !== RP17.uid) return '';
+    // Submit early hints even when a scheduled match has not started yet.
+    prioritize(db.games)?.catch(()=>{});
     if (!db.games.some(eligible)) {
       const repriced = reprice && (RP17.canAssign() || explicit) ? RefProAssignments.reprice() : 0;
       return repriced ? repriced + ' Honorare aktualisiert.' : 'Keine offenen Ergebnisse zum Abgleich.';

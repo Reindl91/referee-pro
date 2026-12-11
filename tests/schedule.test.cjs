@@ -223,3 +223,20 @@ test('uses a matching game number to distinguish verified near-identical starts'
   assert.equal(RefProSchedule.match(local,index,content).state,'review');
   assert.equal(RefProSchedule.match({...local,number:'04711'},index,content).row?.id,wanted.id);
 });
+
+test('result timing uses Berlin kickoff, youth and Oberliga duration and bounded shared polling',()=>{
+  const game={date:'2026-12-11',time:'19:30',league:'Oberliga Süd'};
+  const start=RefProScheduleData.startAt(game), minute=60_000;
+  assert.equal(RefProScheduleData.resultPhase(game,start-1),'before');
+  assert.equal(RefProScheduleData.resultPhase(game,start),'playing');
+  assert.equal(RefProScheduleData.resultPhase(game,start+134*minute),'playing');
+  assert.equal(RefProScheduleData.resultPhase(game,start+135*minute),'awaiting');
+  assert.equal(RefProScheduleData.resultPhase({...game,league:'U17'},start+120*minute),'awaiting');
+  assert.equal(RefProScheduleData.resultPhase({...game,time:''},start),'unknown');
+  assert.equal(RefProScheduleData.resultDue(game,0,start-60*minute),start);
+  assert.equal(RefProScheduleData.resultDue(game,start,start+20*minute),start+60*minute);
+  assert.equal(RefProScheduleData.resultDue(game,start+125*minute,start+135*minute),start+155*minute);
+  assert.equal(RefProScheduleData.resultDue(game,start,start+316*minute),Infinity);
+  const overnight={date:'2026-07-11',time:'23:30',league:'Oberliga'};
+  assert.equal(RefProScheduleData.resultPhase(overnight,RefProScheduleData.startAt(overnight)+135*minute),'awaiting');
+});

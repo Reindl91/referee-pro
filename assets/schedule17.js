@@ -223,8 +223,9 @@ globalThis.RefProSchedule = (() => {
       if (game.officialId15) {
         const url = RefProScheduleData.url(game.deb16?.scheduleSource, 'schedule');
         const source = lookup.get(url);
-        if (url && hoursAway <= -2 && !game.resultManual15 && (!complete(game) || !game.result15?.source) &&
-            (!source?.resultsChecked || source.resultsChecked < now - 4*hours)) add(results, url, 80 - Math.abs(hoursAway));
+        if (url && hoursAway <= 6 && !game.resultManual15 && (!complete(game) || !game.result15?.source) &&
+            (hoursAway>=0 || RefProScheduleData.resultDue(game,source?.resultsChecked,now)<=now ||
+              !source?.resultsChecked || source.resultsChecked < now - 4*hours)) add(results, url, 80 - Math.abs(hoursAway));
         continue;
       }
       if (!(game.calendarUid || game.uid) || !game.home || !game.away) continue;

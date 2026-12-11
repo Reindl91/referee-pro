@@ -79,7 +79,7 @@ globalThis.RefProScheduleData = (() => {
         return address ? [{url:address, age:text(source.age,20), archivedBefore:day(source.archivedBefore), checked:Number.isFinite(source.checked) ? source.checked : 0,
           from:day(source.from), to:day(source.to), incomplete:source.incomplete === true,
           resultsChecked:Number.isFinite(source.resultsChecked) ? source.resultsChecked : 0,
-          scheduleError:source.scheduleError === true, resultError:source.resultError === true}] : [];
+          scheduleError:source.scheduleError === true, resultError:source.resultError === true, resultErrorAt:Number.isFinite(source.resultErrorAt) ? source.resultErrorAt : 0}] : [];
       })} : {})};
   }
   const berlinClock = new Intl.DateTimeFormat('en-GB', {
@@ -98,5 +98,28 @@ globalThis.RefProScheduleData = (() => {
     }
     return timestamp;
   }
-  return {day, time, url, row, feed, coverage, startAt};
+  function expectedEndAt(game, duration) {
+    if (!time(game.time)) return NaN;
+    const standard=/\bOberliga\b/i.test([game.league,game.officialLeague17].join(' ')) ? 135 : 120;
+    const minutes=Number.isFinite(duration) && duration>0 ? duration : standard;
+    return startAt(game)+minutes*60_000;
+  }
+  function resultPhase(game, now=Date.now(), duration) {
+    const start=time(game.time) ? startAt(game) : NaN;
+    if (!Number.isFinite(start)) {
+      const currentDay=new Intl.DateTimeFormat('sv-SE',{timeZone:'Europe/Berlin',dateStyle:'short'}).format(now);
+      return day(game.date) && game.date<currentDay ? 'awaiting' : 'unknown';
+    }
+    return now<start ? 'before' : now<expectedEndAt(game,duration) ? 'playing' : 'awaiting';
+  }
+  // One shared competition request, never one request per referee or fixture.
+  // Limit accelerated checks to the evening of a match and retain all quota guards.
+  function resultDue(game, last, now) {
+    if (!time(game.time)) return Infinity;
+    const start=startAt(game), end=expectedEndAt(game);
+    if (!Number.isFinite(start) || now> end+3*3600_000 || start>now+6*3600_000) return Infinity;
+    const interval=now>=end ? 30*60_000 : 60*60_000;
+    return Math.max(start,last ? last+interval : start);
+  }
+  return {day, time, url, row, feed, coverage, startAt, expectedEndAt, resultPhase, resultDue};
 })();

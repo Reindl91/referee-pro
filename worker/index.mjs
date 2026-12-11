@@ -373,7 +373,7 @@ async function debFetch(url, mode, target, env, user, context) {
 
 const scheduleCacheName = 'official-schedule-v1';
 const browserScheduleCacheName = 'official-schedule-browser-v1';
-const adapterVersion = 2;
+const adapterVersion = 3;
 const scheduleActivity = 7 * 86400_000;
 const sharedScheduleAccount = 'shared-browser-schedules';
 const scheduleLifetime = 6 * 60 * 60_000;
@@ -458,7 +458,7 @@ async function refreshBrowserSchedule(storage, env, previous, now, settings, pri
   const nowInBerlin = new Intl.DateTimeFormat('sv-SE', {timeZone:'Europe/Berlin',dateStyle:'short'}).format(now);
   const missingFinal = game => !['Abgesagt','Abgebrochen','Verschoben'].includes(game.status) &&
     (game.status !== 'Beendet' || !game.report || !game.complete && game.periods.split(' · ').filter(Boolean).length < 3);
-  const opened = new Set(matchesOpen(stored));
+  const opened = stored;
   const recentFrom = now-(settings.recentDays ?? 3)*legacyDay;
   const upcomingTo = now+(settings.upcomingDays ?? 3)*legacyDay;
   const recent = new Set(), upcoming = new Set();
@@ -468,7 +468,7 @@ async function refreshBrowserSchedule(storage, env, previous, now, settings, pri
     if (start >= recentFrom && start <= now - 2*3600_000 && missingFinal(game)) recent.add(game.scheduleSource);
   }
   function matchesOpen(matches) {
-    return matches.filter(game => game.date <= nowInBerlin && missingFinal(game)).map(game => game.scheduleSource);
+    return matches.filter(game => RefProScheduleData.startAt(game)<=now && missingFinal(game)).map(game => game.scheduleSource);
   }
   const jobs = (sources, matches) => plan.sources.flatMap(source => {
     const url = source.url;
@@ -480,10 +480,13 @@ async function refreshBrowserSchedule(storage, env, previous, now, settings, pri
     const scheduleInterval = priorityWeight(url, 'schedule') ? legacyDay : refreshPeriod;
     const tasks = [{source, mode:'schedule', key:url, due:Math.max((sources[url] ?? 0) + scheduleInterval, failed[url] ?? 0)}];
     const wanted = priorityWeight(url, 'results');
-    if (sources[url] && (!results[url] || wanted || matches.has(url))) {
+    if (sources[url] && (!results[url] || wanted || matchesOpen(matches).includes(url))) {
       const key = 'results:' + url;
       const interval = wanted || recent.has(url) ? 4*3600_000 : legacyDay;
-      tasks.push({source, mode:'results', key, due:Math.max(results[url] ? results[url] + interval : sources[url], failed[key] ?? 0)});
+      const normalDue=results[url] ? results[url]+interval : sources[url];
+      const accelerated=wanted ? Math.min(Infinity,...matches.filter(game=>game.scheduleSource===url && missingFinal(game))
+        .map(game=>RefProScheduleData.resultDue(game,results[url],now))) : Infinity;
+      tasks.push({source, mode:'results', key, due:Math.max(Math.min(normalDue,accelerated), failed[key] ?? 0)});
     }
     return tasks;
   }).sort((a,b) => a.due-b.due);
@@ -492,7 +495,9 @@ async function refreshBrowserSchedule(storage, env, previous, now, settings, pri
   const nextMode = snapshot.lastMode === 'schedule' ? 'results' : 'schedule';
   const ready = pending.filter(job => job.due <= now);
   const weight = job => priorityWeight(job.source.url, job.mode) * 4 +
-    (job.mode === 'schedule' ? (upcoming.has(job.source.url) ? 2 : 0) : (recent.has(job.source.url) ? 3 : 0));
+    (job.mode === 'schedule' ? (upcoming.has(job.source.url) ? 2 : 0) : (recent.has(job.source.url) ? 3 : 0) +
+      (priorityWeight(job.source.url,'results') && stored.some(game=>game.scheduleSource===job.source.url && missingFinal(game) &&
+        RefProScheduleData.startAt(game)<=now && RefProScheduleData.resultDue(game,results[game.scheduleSource],now)<=now) ? 8 : 0));
   const active = ready.filter(job => !job.archived);
   const nextJob = active.filter(job=>(warm || job.mode==='schedule') && weight(job)>0).sort((a,b)=>weight(b)-weight(a)||a.due-b.due)[0] ||
     warm && active.find(job => job.mode === nextMode) || active[0] || ready[0];
@@ -547,12 +552,13 @@ async function refreshBrowserSchedule(storage, env, previous, now, settings, pri
   }
   feed.sourceStates = plan.sources.map(({url, age, archivedBefore}) => ({url, age, archivedBefore, checked:sources[url] ?? 0,
     resultsChecked:results[url] ?? 0, scheduleError:Boolean(failed[url]), resultError:Boolean(failed['results:' + url]),
+    resultErrorAt:failed['results:'+url] ? issues['results:'+url]?.at ?? 0 : 0,
     incomplete:Boolean(issues[url]) || matches.length > feed.games.length, ...windows.get(url)}));
   return storeSchedule(storage, previous, feed, {configured, sources, results, failed, issues, upstream, checked:now, lastMode:mode,
     lastAttempt:now, quotaModel:1, ...settings,
     adapterVersion, activeUntil:snapshot.activeUntil ?? 0,
     loadedGames:new Set(feed.games.map(game => game.key)).size, windowTrimmed:matches.length-feed.games.length,
-    expires:Math.max(now + spacing, jobs(sources,new Set(matchesOpen(matches)))[0]?.due ?? now + legacyDay), availableUntil:now + scheduleRetention});
+    expires:Math.max(now + spacing, jobs(sources,matches)[0]?.due ?? now + legacyDay), availableUntil:now + scheduleRetention});
 }
 
 function legacyWindow(matches, coverage, today) {
@@ -609,11 +615,26 @@ function scheduleReply(state, request) {
   if (!state.payload || Date.now() >= state.availableUntil) {
     return response({message:'Die offiziellen Spielpläne sind momentan nicht verfügbar. RefPro versucht den Abruf später erneut.'}, 503, {'Retry-After':String(retry)});
   }
-  const etag = '"schedule-' + state.checked + '"';
+  // Overlay errors from a failed result attempt onto the last good feed;
+  // never turn a general quota or transport pause into a per-match error.
+  let payload=state.payload;
+  const resultErrors=Object.entries(state.failed ?? {}).filter(([key])=>key.startsWith('results:'));
+  if (resultErrors.length) {
+    const feed=JSON.parse(payload);
+    for(const source of feed.sourceStates ?? []) {
+      const key='results:'+source.url;
+      if(state.failed[key]) {
+        source.resultError=true;
+        source.resultErrorAt=state.issues?.[key]?.at ?? 0;
+      }
+    }
+    payload=JSON.stringify(feed);
+  }
+  const etag = '"schedule-' + state.checked + (resultErrors.length ? '-errors-'+(state.lastAttempt??0) : '') + '"';
   const headers = {'ETag':etag, 'Cache-Control':'private, no-store', 'X-Content-Type-Options':'nosniff',
     'Content-Type':'application/json', 'X-RefPro-Schedule-Refresh':String(retry), 'X-RefPro-Schedule-Stale':state.problem ? '1' : '0',
     'X-RefPro-Schedule-Checked':String(state.checked || 0)};
-  return request.headers.get('If-None-Match') === etag ? new Response(null, {status:304, headers}) : new Response(state.payload, {headers});
+  return request.headers.get('If-None-Match') === etag ? new Response(null, {status:304, headers}) : new Response(payload, {headers});
 }
 
 export class Budget {
@@ -838,6 +859,17 @@ export class Budget {
           }
         }
         await tx.put('schedule:priorities', priorities);
+        const state=await tx.get('schedule:info');
+        // A newly requested result priority may arrive after a long cache expiry.
+        // Replan once without bypassing the minimum interval or a provider pause.
+        if (body.resultUrls?.some(url=>!previous['results:'+url] || previous['results:'+url].until<=now) &&
+            state?.activeUntil>now && !state.problemCode) {
+          const due=Math.max(now+1000,(state.lastAttempt??0)+(state.intervalMinutes??5)*60_000);
+          if(state.expires>due) {
+            await tx.put('schedule:info',{...state,expires:due});
+            await tx.setAlarm(due);
+          }
+        }
       });
       return response({ok:true});
     }
