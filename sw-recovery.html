@@ -22,7 +22,7 @@
       channel.port1.onmessage = event => {
         clearTimeout(timeout);
         channel.port1.close();
-        if (event.data === '0.18.0-rc.4') location.replace(new URL('./', location.href));
+        if (event.data === '0.18.0-rc.5') location.replace(new URL('./', location.href));
       };
       workers.controller.postMessage('REFPRO_BUILD', [channel.port2]);
     }

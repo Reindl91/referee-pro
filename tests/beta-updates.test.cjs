@@ -83,3 +83,14 @@ test('merges attachments added to the same coaching on two devices', () => {
   assert.equal(result.conflicts.length,0);
   assert.deepEqual(result.value.db.coaches[0].documents15.map(x=>x.id),['first','second']);
 });
+
+test('release build agrees across service worker, recovery page, beta metadata and profile header', () => {
+  const {readFileSync}=require('node:fs');
+  const {resolve}=require('node:path');
+  const read=name=>readFileSync(resolve(__dirname,'..',name),'utf8');
+  const {version}=JSON.parse(read('version.json'));
+  assert.equal(read('sw.js').match(/const BUILD = '([^']+)'/)?.[1],version);
+  assert.equal(read('sw-recovery.html').match(/event\.data === '([^']+)'/)?.[1],version);
+  assert.equal(read('assets/beta17.js').match(/const build = '([^']+)'/)?.[1],version);
+  assert.ok(read('assets/profile18.js').includes(" · "+version+"'"));
+});
