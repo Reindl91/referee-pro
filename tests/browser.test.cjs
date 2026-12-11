@@ -1339,12 +1339,30 @@ test('uploads mobile photos, PDFs and legacy local documents while both document
     assert.equal(await fixture.snapshots.get(ids.a).snapshot.db.games[0].documents15.some(item=>item.name==='Dateien.pdf'),false);
 
     await mobile.evaluate(async row => {
+      // Model WebKit's failure to store a Blob directly; byte records must work.
+      const originalPut=IDBObjectStore.prototype.put;
+      IDBObjectStore.prototype.put=function(value,...args) {
+        if (this.name==='pdf' && value instanceof Blob) throw new DOMException('Blob storage unavailable','DataCloneError');
+        return originalPut.call(this,value,...args);
+      };
       db.receipts.push({id:'test-receipt',number:'RP-TEST',g:row,p:db.profile,net:125,vat:0});
       save();
       viewReceipt('test-receipt');
       await saveReceiptPDF('test-receipt');
     },game);
     await visible(mobile.locator('[data-file-sync-key="receipt:test-receipt"]').filter({hasText:'Synchronisiert'}));
+    assert.match(await mobile.evaluate(async () => (await pdfAction('readonly','receipt:test-receipt')).text()),/^%PDF-/);
+    const raw=await mobile.evaluate(async () => {
+      const storage=await RefProSync.open(RP17.uid);
+      try {
+        return await new Promise((resolve,reject)=>{
+          const tx=storage.transaction('pdf'),request=tx.objectStore('pdf').get('receipt:test-receipt');
+          request.onsuccess=()=>resolve(request.result?.__refproBytes===1 && request.result.bytes instanceof ArrayBuffer);
+          request.onerror=()=>reject(request.error);
+        });
+      } finally {storage.close();}
+    });
+    assert.equal(raw,true);
     await pc.evaluate(() => RP17.syncNow());
     assert.match(await pc.evaluate(async () => (await pdfAction('readonly','receipt:test-receipt')).text()),/^%PDF-/);
 

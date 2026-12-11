@@ -17,6 +17,21 @@ globalThis.RefProSync = (() => {
       format: value instanceof Blob ? 'blob' : 'json'}};
   }
 
+  // WebKit can fail to persist Blob objects in IndexedDB. Store a tagged byte
+  // record instead, and retain read compatibility with existing Blob records.
+  const storedBlob = (bytes,type) => ({__refproBytes:1,bytes,type});
+  function decodeFile(value) {
+    return value?.__refproBytes===1 && value.bytes instanceof ArrayBuffer &&
+      typeof value.type==='string' ? new Blob([value.bytes],{type:value.type}) : value;
+  }
+  async function encodeFile(value) {
+    return value instanceof Blob ? storedBlob(await value.arrayBuffer(),value.type) : value;
+  }
+  async function encodeChanges(changes) {
+    return Promise.all(changes.map(async change => change.descriptor ?
+      {...change,stored:await encodeFile(change.value)} : change));
+  }
+
   function open(uid = '') {
     return new Promise((resolve, reject) => {
       const request = indexedDB.open('referee-pro-documents' + (uid ? ':' + uid : ''), uid ? 2 : undefined);
@@ -34,14 +49,23 @@ globalThis.RefProSync = (() => {
     return new Promise((resolve, reject) => {
       const transaction = db.transaction(stores, mode);
       transaction.oncomplete = () => { db.close(); resolve(output?.result); };
-      transaction.onabort = transaction.onerror = () => { db.close(); reject(transaction.error || Error('Dateispeicher nicht verfügbar.')); };
+      let requestError;
+      transaction.onerror = event => { requestError = event.target?.error || transaction.error || requestError; };
+      transaction.onabort = () => {
+        db.close();
+        const error = requestError || transaction.error;
+        reject(Error('Dateispeicher nicht verfügbar.' + (error?.name ? ' (' + error.name + ')' : '')));
+      };
       let output;
       try { output = action(transaction); }
       catch (error) { transaction.abort(); reject(error); }
     });
   }
 
-  const get = (uid, store, key) => transact(uid, [store], 'readonly', tx => tx.objectStore(store).get(key));
+  const get = async (uid, store, key) => {
+    const value = await transact(uid, [store], 'readonly', tx => tx.objectStore(store).get(key));
+    return store==='pdf' ? decodeFile(value) : value;
+  };
   const set = (uid, store, key, value) => transact(uid, [store], 'readwrite', tx => tx.objectStore(store).put(value, key));
   const getManifest = async uid => {
     const db = await open(uid);
@@ -68,7 +92,7 @@ globalThis.RefProSync = (() => {
         pdf.delete(change.key);
         meta.delete('file:' + change.key);
       } else {
-        pdf.put(change.value, change.key);
+        pdf.put(change.stored, change.key);
         meta.put(change.descriptor, 'file:' + change.key);
       }
     }
@@ -81,9 +105,11 @@ globalThis.RefProSync = (() => {
   async function file(uid, mode, key, value) {
     if (mode === 'readonly') return get(uid, 'pdf', key);
     if (!uid) {
-      return transact('', ['pdf'], 'readwrite', tx => value ? tx.objectStore('pdf').put(value, key) : tx.objectStore('pdf').delete(key));
+      const stored = value ? await encodeFile(value) : undefined;
+      return transact('', ['pdf'], 'readwrite', tx => value ? tx.objectStore('pdf').put(stored, key) : tx.objectStore('pdf').delete(key));
     }
-    const change = value ? {key,value,descriptor:(await prepare(key,value)).descriptor} : {key};
+    const change = value ? await prepare(key,value) : {key};
+    if (value) change.stored = value instanceof Blob ? storedBlob(change.bytes,value.type) : value;
     return fileLock(uid, () => transact(uid, ['meta', 'pdf'], 'readwrite', tx => updateDocuments(tx, [change])));
   }
 
@@ -95,7 +121,7 @@ globalThis.RefProSync = (() => {
       request.onsuccess = () => {
         const cursor = request.result;
         if (!cursor) return;
-        result.push([cursor.key, cursor.value]);
+        result.push([cursor.key, decodeFile(cursor.value)]);
         cursor.continue();
       };
       tx.oncomplete = () => { db.close(); resolve(result); };
@@ -190,10 +216,11 @@ globalThis.RefProSync = (() => {
     }
 
     async function apply(data, revision, changes, expected) {
+      const encoded = await encodeChanges(changes);
       return fileLock(uid, async () => {
         if (!RefProData.equal(await getManifest(uid), expected.files)) return false;
         await transact(uid, ['meta', 'pdf'], 'readwrite', tx => {
-          updateDocuments(tx, changes);
+          updateDocuments(tx, encoded);
           tx.objectStore('meta').put({
             pending: true, database: data.db, expected: expected.db, acknowledged: {snapshot: data, revision}
           }, 'database-journal');
@@ -352,12 +379,13 @@ globalThis.RefProSync = (() => {
           changes.push({key,value,descriptor});
         }
       }
+      const encoded = await encodeChanges(changes);
       const execute = () => fileLock(uid, async () => {
         const latest = RefProData.cleanDb(readDb());
         const merged = RefProData.merge({db: expected}, {db: latest}, {db: clean});
         if (merged.conflicts.length) throw Error('Das Konto wurde in einem anderen Tab geändert. Lade die Daten neu und prüfe den Import erneut.');
         await transact(uid, ['meta', 'pdf'], 'readwrite', tx => {
-          updateDocuments(tx, changes);
+          updateDocuments(tx, encoded);
           tx.objectStore('meta').put({pending: true, database: merged.value.db, expected: latest}, 'database-journal');
         });
         if (!(await recover())) throw Error('Eine gleichzeitige lokale Änderung benötigt eine erneute Prüfung des Imports.');
