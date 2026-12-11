@@ -9,6 +9,8 @@ const {version} = JSON.parse(await readFile(new URL('../../version.json', import
 const configSource = await readFile(new URL('../../assets/config17.js', import.meta.url), 'utf8');
 const privacyClient = await readFile(new URL('../../assets/beta17.js', import.meta.url), 'utf8');
 const invitationClient = await readFile(new URL('../../assets/beta-admin17.js', import.meta.url), 'utf8');
+const releasePaths = ['sw.js','assets/time19.js','assets/coaching-files19.js'];
+const releaseSources = await Promise.all(releasePaths.map(path => readFile(new URL('../../' + path, import.meta.url), 'utf8')));
 const mailLogo = await readFile(new URL('../../icon-192.png', import.meta.url));
 const context = {};
 runInNewContext(configSource, context);
@@ -28,7 +30,7 @@ for (let attempt = 0; attempt < 10; attempt += 1) {
       fetchJSON(`${preview}/version.json`),
       fetchJSON(`${preview}/api/refpro/health`),
       fetch(`${preview}/assets/config17.js?v=isolated-test-1`, {redirect: 'error', signal: AbortSignal.timeout(12_000)}),
-      fetch(`${preview}/assets/beta17.js?v=018rc3-beta1`, {redirect: 'error', signal: AbortSignal.timeout(12_000)}),
+      fetch(`${preview}/assets/beta17.js?v=${version}`, {redirect: 'error', signal: AbortSignal.timeout(12_000)}),
       fetch(`${preview}/assets/beta-admin17.js?v=018rc3-invite-mail1`, {redirect: 'error', signal: AbortSignal.timeout(12_000)})
     ]);
     ready = deployed.status === 200 && deployed.data?.version === version && health.status === 401 &&
@@ -43,6 +45,13 @@ for (let attempt = 0; attempt < 10; attempt += 1) {
 }
 assert.ok(ready, 'Pages did not route the preview to the Worker.');
 console.log(`Live branch preview: ${version}, isolated client configuration, Worker route and unauthenticated access checked.`);
+const releaseResults = await Promise.all(releasePaths.map(async (path,index) => {
+  const url = path === 'sw.js' ? path : path + '?v=' + version;
+  const response = await fetch(`${preview}/${url}`,{redirect:'error',cache:'no-store',signal:AbortSignal.timeout(12_000)});
+  return response.ok && await response.text() === releaseSources[index];
+}));
+assert.ok(releaseResults.every(Boolean),'The new service worker and RP-004/RP-005 assets must match the released revision.');
+console.log('Live service worker and new app assets match the release revision.');
 
 const inviteMail = await fetchJSON(`${preview}/api/refpro/beta/invite-mail`);
 assert.equal(inviteMail.status,401,'Invitation mail configuration must not be public.');

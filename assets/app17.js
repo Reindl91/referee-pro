@@ -15,6 +15,9 @@ const RP17 = (() => {
   const scope = () => key + ':' + uid;
   const active = () => unlocked && !!uid;
   const viewReady = () => unlocked && !dirty && !$('#modal').open;
+  const canUpdate = () => !dirty && !$('#modal').open && !authLink && !recovery &&
+    ![...document.querySelectorAll('#rp17-auth-form input[type=email], #rp17-auth-form input[type=password]')]
+      .some(input => input.value || input === document.activeElement);
   const canAssign = () => viewReady() || unlocked && !dirty && $('#modal').open && Boolean($('#modal .rp17-task-list'));
   const canSync = () => canAssign() || unlocked && !dirty && $('#modal').open &&
     Boolean($('#modal [data-document-sync-view]')) && !$('#modal [aria-busy=true]');
@@ -213,8 +216,8 @@ const RP17 = (() => {
       RefProAssignments.profilePanel() + personalRatesPanel15() + legacyRates) +
       settingsGroup('routes', 'Persönliche Strecken', 'Gespeicherte Entfernungen zu Eishallen', RP17Trips.profilePanel()) +
       settingsGroup('app', 'App und Updates', 'Einrichtung und installierte Version',
-        '<p class="muted">RefPro ' + RP17Beta.build + '</p><div class="row"><button onclick="update12()">Auf Aktualisierungen prüfen</button>' +
-        (active() ? '<button class="secondary" onclick="if(RP17.mayNavigate())RP17Setup.open()">Einrichtungsassistent öffnen</button>' : '') + '</div>' +
+        '<p class="muted">RefPro ' + RP17Beta.build + '</p><div class="row"><button type="button" onclick="RP17Beta.checkUpdate(true)">Auf Aktualisierungen prüfen</button>' +
+        (active() ? '<button class="secondary" onclick="if(RP17.mayNavigate())RP17Setup.open()">Einrichtungsassistent öffnen</button>' : '') + '</div><div class="rp18-update-check" data-update-manual aria-live="polite"></div>' +
         '<p class="muted">Zentrale Inhalte · ' + esc(central15?.version || 'Version nicht verfügbar') + '</p>' +
         '<button class="secondary" onclick="sync15(true)">Inhalte aktualisieren</button>') +
       settingsGroup('account', 'Konto und Datenschutz', 'Anmeldung, Synchronisation, Sicherungen und Hilfe',
@@ -456,6 +459,7 @@ const RP17 = (() => {
       '<p id="rp17-conflict-banner" class="card rp14-warning" ' + (syncState !== 'conflict' ? 'hidden' : '') +
       '>Gleichzeitige Änderungen benötigen deine Auswahl. <button class="secondary" onclick="RP17.review()">Konflikte prüfen</button></p>');
     if (!uid && tab === 'Home') $('#main').insertAdjacentHTML('afterbegin', '<div class="card rp17-login-call"><b>Lokal auf diesem Gerät</b> <button class="secondary" onclick="RP17.openAuth()">Anmelden</button></div>');
+    RP17Beta.renderUpdate();
   }
 
   function setAuthMessage(text) {
@@ -1009,7 +1013,7 @@ const RP17 = (() => {
       const profileForm = event.target.closest('#rp17-profile-form');
       if (profileForm && !event.target.matches('[name], [data-profile-field] textarea')) return;
       if (profileForm) profileForm.dataset.dirty = 'true';
-      if (profileForm || active() && event.target.closest('#main form')) dirty = true;
+      if (profileForm || unlocked && event.target.closest('#main form')) dirty = true;
     });
     document.addEventListener('invalid', event => {
       const row = event.target.closest('#rp17-profile-form [data-settings-group]');
@@ -1047,7 +1051,7 @@ const RP17 = (() => {
 
   return {
     active, boot, mayNavigate, authSubmit, openAuth, registrationLoaded, useLocal, verifyLink, cancelLink, changePassword, accountAction, checkAccount, signOut,
-    passkeyLogin, registerPasskey, calendarLink, saveCalendar, sensitiveField, editSensitive, readSensitive, profileSettings, saveProfile, storeProfile, viewReady, canAssign, fileStatus, refreshFileStatuses, importLocal, review, resolve, backupReview, useBackupItem, exportFile, removeFiles, savePrivateFiles,
+    passkeyLogin, registerPasskey, calendarLink, saveCalendar, sensitiveField, editSensitive, readSensitive, profileSettings, saveProfile, storeProfile, viewReady, canUpdate, canAssign, fileStatus, refreshFileStatuses, importLocal, review, resolve, backupReview, useBackupItem, exportFile, removeFiles, savePrivateFiles,
     queueSync: () => engine?.schedule(), syncNow: () => engine?.run(undefined, true), showSync, get nowActive() { return unlocked; }, get uid() { return uid; }
   };
 })();

@@ -506,7 +506,7 @@
       entries.push(box);
     };
     try {
-      add('Geladene App-Version','0.18.0-rc.3');
+      add('Geladene App-Version','0.18.0-rc.4');
       const [db, worker, account, beta] = await Promise.allSettled([
         call('rp17_admin_status'), RefProAuth.service('health'), call('rp17_pull'), call('rp17_beta_overview')
       ]);

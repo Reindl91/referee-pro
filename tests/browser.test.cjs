@@ -1608,7 +1608,7 @@ test('handles Pages redirects and the auth lifecycle after the first service wor
     });
     await page.goto(url + '/index.html');
     assert.equal(page.url(), url + '/');
-    await visible(page.getByText('EISHOCKEY · 0.18.0-rc.3', {exact:true}));
+    await visible(page.getByText('EISHOCKEY · 0.18.0-rc.4', {exact:true}));
     const installedApp = await page.evaluate(async () => {
       const manifestURL = document.querySelector('link[rel=manifest]').href;
       const manifest = await (await fetch(manifestURL)).json();
@@ -1650,7 +1650,7 @@ test('handles Pages redirects and the auth lifecycle after the first service wor
     assert.equal(page.url(),url + '/');
     assert.deepEqual(unexpected,[]);
     const sheets = await page.evaluate(async () => {
-      const cache = await caches.open('refpro-shell-0.18.0-rc.3-9');
+      const cache = await caches.open('refpro-shell-0.18.0-rc.4-10');
       return Promise.all(['/','/admin/','/index.html','/admin/index.html'].map(async path => {
         const response = await cache.match(path);
         return response ? [response.status,response.redirected] : null;
@@ -1747,41 +1747,81 @@ test('replaces a worker with cached redirected HTML and retains local data', {ti
   } finally { await browser.close(); instance.close(); }
 });
 
-test('offers a service worker update, protects a draft and keeps local files after activation', {timeout: 30_000}, async () => {
-  const original=await fs.readFile(path.join(root,'sw.js'),'utf8');
-  let update=false;
-  const {instance,url}=await server((target,response)=>{
-    if (target.pathname!=='/sw.js') return false;
+test('automatically checks on launch and resume, defers and safely installs an update', {timeout: 45_000}, async () => {
+  const sources = new Map(await Promise.all(['sw.js','assets/beta17.js','assets/profile18.js'].map(async name =>
+    ['/' + name,await fs.readFile(path.join(root,name),'utf8')])));
+  let newWorker = false, newApp = false;
+  const {instance,url} = await server((target,response) => {
+    const source = sources.get(target.pathname);
+    if (!source) return false;
+    const updated = target.pathname === '/sw.js' ? newWorker : newApp;
     response.writeHead(200,{'Content-Type':'application/javascript','Cache-Control':'no-cache'});
-    response.end(update ? original.replace(/const BUILD = '[^']+';/, "const BUILD = '0.18.0-rc.4';") : original);
+    response.end(updated ? source.replaceAll('0.18.0-rc.4','0.18.0-rc.5') : source);
     return true;
   });
-  const executablePath=process.env.REFPRO_CHROMIUM || (existsSync('/usr/bin/chromium') ? '/usr/bin/chromium' : undefined);
-  const browser=await chromium.launch({executablePath,headless:true,args:['--no-sandbox']});
-  const fixture=mocks();
+  const executablePath = process.env.REFPRO_CHROMIUM || (existsSync('/usr/bin/chromium') ? '/usr/bin/chromium' : undefined);
+  const browser = await chromium.launch({executablePath,headless:true,args:['--no-sandbox']});
+  const fixture = mocks();
+  const profile = {season:'2026/27',name:'Fiktive Testperson',setup17:{done:true}};
+  fixture.snapshots.set(ids.a,{revision:1,snapshot:{db:{profile,games:[],coaches:[],rules:[],receipts:[],rates:{}},files:{}}});
   try {
-    const context=await browser.newContext();
+    const context = await browser.newContext({...devices['iPhone 13'],defaultBrowserType:'chromium'});
     await context.route('https://ltvfbktnretrccmqotbv.supabase.co/**',fixture.intercept);
-    const page=await context.newPage();
-    page.setDefaultTimeout(7000);
-    await page.goto(url);
-    await page.getByRole('button',{name:'Lokal verwenden'}).click();
-    await page.waitForFunction(()=>navigator.serviceWorker.controller,null,{timeout:8000});
-    await page.evaluate(async () => pdfAction('readwrite','game15:update-fixture',new Blob(['local document'],{type:'application/pdf'})));
-    update=true;
-    await page.evaluate(async ()=> (await navigator.serviceWorker.getRegistration()).update());
-    const apply=page.getByRole('button',{name:'Jetzt aktualisieren'});
-    await apply.waitFor({state:'visible',timeout:8500});
-    await page.evaluate(()=>show('<h2>Entwurf</h2><form><input name="draft"></form>'));
-    await page.locator('#modal input').fill('Entwurf mit Eingaben');
-    const decline=page.waitForEvent('dialog').then(dialog=>dialog.accept());
-    await page.evaluate(()=>RP17Beta.applyUpdate());
-    await decline;
-    assert.equal(await page.locator('#modal input').inputValue(),'Entwurf mit Eingaben');
-    await page.evaluate(()=>closeModal());
-    await Promise.all([page.waitForEvent('framenavigated',{timeout:8500}),apply.click()]);
+    const page = await context.newPage();
+    await page.addInitScript(() => {
+      const originalUpdate = ServiceWorkerRegistration.prototype.update;
+      window.refproUpdateChecks = 0;
+      window.refproCompletedChecks = 0;
+      ServiceWorkerRegistration.prototype.update = function() {
+        window.refproUpdateChecks++;
+        return originalUpdate.call(this).finally(() => window.refproCompletedChecks++);
+      };
+    });
+    page.setDefaultTimeout(9000);
+    await login(page,url,'a',true);
     await visible(page.locator('#nav button').first());
-    assert.equal(await page.evaluate(async ()=>(await pdfAction('readonly','game15:update-fixture')).text()),'local document');
+    await page.waitForFunction(()=>navigator.serviceWorker.controller);
+    // Initial installation itself fetches the worker. Verify a warm launch explicitly checks it too.
+    await page.reload();
+    await visible(page.locator('#nav button').first());
+    await page.waitForFunction(()=>window.refproCompletedChecks >= 1);
+    await page.evaluate(async () => pdfAction('readwrite','game15:update-fixture',new Blob(['local document'],{type:'application/pdf'})));
+    const checksBefore = await page.evaluate(() => window.refproUpdateChecks);
+    await page.clock.setFixedTime(new Date(Date.now()+60_000));
+    newWorker = true;
+    await page.evaluate(() => {
+      document.dispatchEvent(new Event('visibilitychange'));
+      window.dispatchEvent(new PageTransitionEvent('pageshow',{persisted:true}));
+    });
+    const notice = page.getByRole('region',{name:'RefPro-Update'});
+    await visible(notice);
+    await visible(notice.getByText('0.18.0-rc.4',{exact:true}));
+    await visible(notice.getByText('0.18.0-rc.5',{exact:true}));
+    assert.equal(await page.evaluate(() => window.refproUpdateChecks),checksBefore+1);
+    await notice.getByRole('button',{name:'Später'}).click();
+    await notice.waitFor({state:'hidden'});
+
+    await nav(page,'Profil');
+    const check = page.getByRole('button',{name:'Auf Aktualisierungen prüfen'});
+    await check.click();
+    const apply = page.getByRole('button',{name:'Jetzt aktualisieren'});
+    await visible(apply);
+    await page.getByLabel('Name',{exact:true}).fill('Ungespeicherte Änderung');
+    const blocked = page.waitForEvent('dialog').then(dialog => dialog.accept());
+    await apply.click();
+    await blocked;
+    assert.equal(await page.getByLabel('Name',{exact:true}).inputValue(),'Ungespeicherte Änderung');
+    await page.locator('#rp17-profile-form').getByRole('button',{name:'Speichern',exact:true}).click();
+    await visible(page.getByText('Profil gespeichert.',{exact:true}));
+    await visible(apply);
+    newApp = true;
+    await Promise.all([page.waitForEvent('framenavigated',{timeout:10_000}),apply.click()]);
+    await visible(page.locator('#nav button').first());
+    await page.waitForFunction(()=>RP17Beta.build === '0.18.0-rc.5' && RP17.active());
+    assert.equal(await notice.count(),0);
+    assert.deepEqual(await page.evaluate(async () => ({
+      name:db.profile.name,file:await (await pdfAction('readonly','game15:update-fixture')).text()
+    })),{name:'Ungespeicherte Änderung',file:'local document'});
   } finally { await browser.close(); instance.close(); }
 });
 
@@ -1834,7 +1874,7 @@ test('keeps the RefPro home header, private profile photo and statistics usable 
     await modal.getByRole('button',{name:'Schließen',exact:true}).click();
     await page.waitForFunction(()=>!!navigator.serviceWorker.controller);
     assert.deepEqual(await page.evaluate(async () => {
-      const cache = await caches.open('refpro-shell-0.18.0-rc.3-9');
+      const cache = await caches.open('refpro-shell-0.18.0-rc.4-10');
       return [Boolean(await cache.match('/')),Boolean(await cache.match('/assets/profile18.js')),!!await cache.match('/api/refpro/health')];
     }),[true,true,false]);
     await mobile.setOffline(true);

@@ -8,6 +8,9 @@
 /sw.js
   Cache-Control: no-store
 
+/version.json
+  Cache-Control: no-cache
+
 /manifest.json
   Cache-Control: no-cache
 

@@ -94,3 +94,8 @@ body > .rp18-header .rp18-brand small { overflow: hidden; white-space: nowrap; t
 .rp18-settings-save button { min-height:44px; }
 .rp18-settings-form:not([data-dirty]):not(:has(> details[open])) .rp18-settings-save:not(:focus-within) button { display:none; }
 .rp18-settings-form:not([data-dirty]):not(:has(> details[open])) .rp18-settings-save:has(p:empty) { margin:0; }
+
+.rp18-update { border-inline-start: 4px solid var(--accent); }
+.rp18-update h2 { margin: 0; font-size: 1.15rem; }
+.rp18-update p, .rp18-update-check p { margin: .45rem 0 .65rem; }
+.rp18-update-check:not(:empty) { margin-top: .65rem; }

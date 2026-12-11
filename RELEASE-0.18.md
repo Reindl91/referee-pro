@@ -1,8 +1,20 @@
-# RefPro 0.18.0-rc.1
+# RefPro 0.18
 
 Isolierter Release Candidate auf `test/refpro-0.17-isolated`. Produktivfreigabe und Kontoübernahme erfordern eine separate Freigabe. Die [Testvorschau](https://test-refpro-0-17-isolated.ref-pro-7k9.pages.dev/) nutzt das Supabase-Testprojekt `ltvfbktnretrccmqotbv`, `REFPRO_API_TEST → refpro-api-test` und `referee-pro-deb-test`.
 
-## Versionshinweise
+## 0.18.0-rc.4
+
+- Anrede und Titel lassen sich unabhängig und freiwillig hinterlegen. Neue Abrechnungen übernehmen die Angaben. Archivierte Abrechnungen behalten ihren bisherigen Stand.
+- EasyRef berücksichtigt Einteilungen, die während eines laufenden Abgleichs gespeichert werden, automatisch im nächsten Durchlauf.
+- Persönliche Standardstrecken speichern Hin- und Rückfahrt mit Kilometern und Fahrzeiten. Änderungen der Startadresse markieren betroffene Strecken zur Prüfung.
+- Spielplanung und Statistik zeigen den Zeitaufwand, getrennt nach erfassten und geplanten Zeiten. Gemeinsame Fahrten zählen einmal.
+- Coachingbögen lassen sich als Fotos und PDFs privat speichern und zwischen den eigenen Geräten synchronisieren.
+
+RefPro prüft beim Öffnen und bei der Rückkehr zur App auf Aktualisierungen. Auf der Startseite kannst du die installierte und die neue Version vergleichen und die Aktualisierung starten oder verschieben. Die manuelle Suche bleibt unter „Profil → App und Updates“.
+
+Dieser Release verwendet die bestehenden Testkonten, Einladungen und privaten Speicherpfade. Der Update-Hinweis in der App lädt die neue Version. [Vollständiger Bericht und Hinweise für die Abnahme](docs/BETA-UPDATE-RP-001-005.md)
+
+## Versionshinweise für 0.18.0-rc.1
 
 - Offene EasyRef-Zuordnungen bis 72 Stunden vor dem Spiel und Ergebnisse kürzlich beendeter Einsätze priorisieren. Die Prioritätsmeldung enthält ausschließlich bekannte öffentliche Wettbewerbsadressen. Der gemeinsame Cache, die Zeitfenster und der bestehende Browser-Run-Schutz gelten weiter.
 - Am Spiel zwischen ausstehendem Abruf, fehlender Begegnung, mehrdeutiger Zuordnung und Abrufstörung unterscheiden. Offizielle IDs helfen beim direkten Ergebnisabgleich. Vollständige historische Ergebnisse, bestätigte Honorare, Notizen und Abrechnungen bleiben erhalten.

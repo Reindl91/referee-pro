@@ -1,6 +1,6 @@
 # RefPro Beta-Update RP-001 bis RP-005
 
-Entwicklung auf `feature/rp-001-005` auf Basis des isolierten Beta-Zweigs `test/refpro-0.17-isolated` bei `810fc67`. Empfohlene Release-Version nach Abnahme ist **0.18.0-rc.4**. Die Versionsdatei bleibt für diesen Entwicklungsstand bei `0.18.0-rc.3`. Die neue Service-Worker-Cachegeneration lädt die zusätzlichen App-Dateien.
+**Release 0.18.0-rc.4** für den isolierten Beta-Zweig `test/refpro-0.17-isolated`. Grundlage ist der geprüfte Stand `06dce33` aus `feature/rp-001-005`. Der Service Worker lädt den neuen App-Stand unter `refpro-shell-0.18.0-rc.4-10`. [Cloudflare-Beta](https://test-refpro-0-17-isolated.ref-pro-7k9.pages.dev/)
 
 ## Umsetzung und Prüfgrenzen
 
@@ -26,7 +26,7 @@ Im privaten Konto können zusätzlich die Ladezeit des relevanten DEB-/BEV-Spiel
 - Bestehende Schutzregeln für abgeschlossene, abgerechnete und manuell abweichende Fahrten bleiben wirksam. Für den Zeitplan gelten 60 + 120 Minuten für Nachwuchs und 90 + 135 Minuten für Oberliga. Weitere Klassen können individuell konfiguriert werden. Fehlende Zeiten erscheinen als offen.
 - Die Storage- und Kontotrennung wurde mit den bestehenden lokalen SQL-/Worker-Tests und mit fiktiven Browsersitzungen überprüft. Die isolierte Supabase-Instanz meldete einen privaten Dokumentenbucket. Die laufende Beta blieb während der Tests in Einladungsbetrieb. Es wurden dort keine Testkonten oder Dokumente angelegt.
 - Es entstehen keine neuen Dienste, laufenden Gebühren oder zusätzlichen Browser-Run-Abrufe. Coachingdateien beanspruchen das bisherige private Speicherkontingent. Zu den Kartenanbietern gehen Adressen nur beim ausdrücklich ausgeführten Öffnen einer Route.
-- Im Test gab es keine Veröffentlichung auf dem laufenden Beta-Zweig oder auf ref-pro.de. Eine Freigabe und die Abnahme auf einem echten iPhone bleiben getrennte Schritte.
+- Der Release ist für die isolierte Cloudflare-Beta vorgesehen. Die Freigabe ändert keine Registrierungseinstellungen und benötigt keine Migration. Die Abnahme auf einem echten iPhone steht weiterhin aus.
 
 ### Funktionstest-Abdeckung
 
