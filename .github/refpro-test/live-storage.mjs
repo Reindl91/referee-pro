@@ -33,15 +33,19 @@ const supHeaders = (token,key=publicKey) => ({apikey:key,Authorization:'Bearer '
 const managementHeaders = {Authorization:'Bearer '+management};
 const cloudHeaders = {Authorization:'Bearer '+cloudflare};
 
-async function serviceKey() {
-  const response = await request(`https://api.supabase.com/v1/projects/${project}/api-keys?reveal=true`,managementHeaders,'Isolated API key access');
-  const keys = await response.json();
-  const key = Array.isArray(keys) ? keys.find(item=>item.name==='service_role')?.api_key : null;
+function verifyServiceKey(key) {
   try {
     const claims=JSON.parse(Buffer.from(key.split('.')[1],'base64url'));
     if (claims.ref===project && claims.role==='service_role') return key;
-  } catch { /* Fail closed if management access cannot provide a project-scoped legacy key. */ }
+  } catch { /* Reject missing, masked and cross-project keys. */ }
   throw Error('A server key scoped to the isolated project is unavailable.');
+}
+
+async function serviceKey() {
+  if (process.env.SUPABASE_BETA_STORAGE_KEY) return verifyServiceKey(process.env.SUPABASE_BETA_STORAGE_KEY);
+  const response = await request(`https://api.supabase.com/v1/projects/${project}/api-keys?reveal=true`,managementHeaders,'Isolated API key access');
+  const keys = await response.json();
+  return verifyServiceKey(Array.isArray(keys) ? keys.find(item=>item.name==='service_role')?.api_key : null);
 }
 
 async function ensureWorkerKey(key) {

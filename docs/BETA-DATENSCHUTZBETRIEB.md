@@ -22,4 +22,6 @@ Die in der App verwendeten lokalen Speicher, IndexedDB und Service Worker dienen
 
 ## Freigabestatus
 
+Wenn die Management API den Zugriff auf API-Schlüssel verweigert, kann das GitHub-Environment `refpro-test` den bestehenden `service_role`-Schlüssel ausschließlich des Testprojekts als `SUPABASE_BETA_STORAGE_KEY` bereitstellen. Der Workflow prüft die Projektbindung und übernimmt den Schlüssel nur bei fehlendem gleichnamigen Secret im Test-Worker. Für die automatisierte Prüfung der Resend-Flags kann in demselben GitHub-Environment optional `RESEND_DOMAIN_READ_KEY` hinterlegt werden. Eine Bestätigung aus der Resend-Domänenverwaltung ist ebenfalls möglich.
+
 In den vier Feldern der Beta-Verwaltung nur inhaltlich geprüfte und für den konkreten Betrieb bestätigte Angaben öffentlich machen. Voraussetzung für den Einladungsmodus sind insbesondere bestätigte Vertragsgrundlagen, deaktiviertes Versandtracking, funktionsfähige Auth- und Löschabläufe im echten Testsystem und eine Betreiberabnahme. Die Registrierung prüft Rechtstexte, Betreiberfreigabe und persönliche Einladung serverseitig. Admins müssen zusätzlich nach E-Mail-Bestätigung freischalten. Die Entscheidungen zur Konfiguration und die Freigabe zur Produktion sind getrennt.
