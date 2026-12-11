@@ -115,7 +115,7 @@ globalThis.RP17Trips = (() => {
       const canEnrich = game.trip17Auto17 && game.trip17Origin === origin &&
         nonnegative(game.km) === nonnegative(trip.totalKm) &&
         (!game.route17?.destination || game.route17.destination === format(destination.address));
-      if (existing && !game.trip17NeedsReview && !canEnrich) return game;
+      if (existing && (game.trip17NeedsReview ? !game.trip17Auto17 : !canEnrich)) return game;
       const old = canEnrich && !game.trip17NeedsReview ? game.route17 || {} : {};
       const route = {...old, destination:format(destination.address),
         source:trip.source ?? old.source ?? 'manual'};

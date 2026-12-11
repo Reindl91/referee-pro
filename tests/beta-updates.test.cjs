@@ -36,6 +36,12 @@ test('applies saved asymmetric distances and durations to new and already import
   assert.equal(changed.games[0].trip17NeedsReview,true);
   assert.equal(RefProTime.plan(changed.games[0],changed.profile).travel,null);
   assert.equal(RP17Trips.applyRoutes(changed,[],'2026-12-11')[0].trip17NeedsReview,true);
+  const pinned = {...known,km:88,trip17Origin:originKey};
+  const revised = {...changed,games:[pinned],personalRoutes17:[{...database.personalRoutes17[0],
+    originKey:RP17Trips.homeKey(changed.profile)}]};
+  revised.games = RP17Trips.reviewOrigin(revised,'2026-12-11');
+  assert.equal(revised.games[0].trip17NeedsReview,true);
+  assert.equal(RP17Trips.applyRoutes(revised,[],'2026-12-11')[0].km,88);
 });
 
 test('calculates youth and Oberliga plans, midnight, per-game/league overrides and unknown routes', () => {
