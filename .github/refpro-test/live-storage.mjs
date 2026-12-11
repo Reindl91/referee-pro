@@ -2,6 +2,8 @@ import {createHash, randomUUID} from 'node:crypto';
 import {readFile} from 'node:fs/promises';
 import {runInNewContext} from 'node:vm';
 
+// Only fixed operation labels/statuses are safe to print in CI; never print response bodies.
+
 const project = 'ltvfbktnretrccmqotbv';
 const supabase = `https://${project}.supabase.co`;
 const preview = 'https://test-refpro-0-17-isolated.ref-pro-7k9.pages.dev';
@@ -16,7 +18,9 @@ const ctx={};
 runInNewContext(await readFile(new URL('../../assets/config17.js',import.meta.url),'utf8'),ctx);
 const publicKey=ctx.RefProConfig.publishableKey;
 
+let lastOperation = 'initialization';
 async function request(url, headers, label, {body,method=body===undefined?'GET':'POST',allow=[]}={}) {
+  lastOperation = label;
   const payload = typeof body==='object' && !ArrayBuffer.isView(body);
   const response = await fetch(url,{
     method,headers:{...(payload && {'Content-Type':'application/json'}),...headers},
@@ -82,8 +86,17 @@ async function createFixtures() {
         code:=replace(gen_random_uuid()::text||gen_random_uuid()::text,'-','');
         insert into rp17_private.beta_invites(token_hash,email,expires)
           values(sha256(convert_to(code,'UTF8')),email_address,now()+interval '20 minutes');
-        insert into auth.users(id,aud,role,email,encrypted_password,email_confirmed_at,raw_user_meta_data)
-          values(identifier,'authenticated','authenticated',email_address,extensions.crypt(login,extensions.gen_salt('bf')),now(),jsonb_build_object('refpro_invite',code));
+        -- Match a real GoTrue email account without opening registration outside this transaction.
+        insert into auth.users(instance_id,id,aud,role,email,encrypted_password,email_confirmed_at,
+          confirmation_token,recovery_token,email_change_token_new,email_change,email_change_token_current,
+          reauthentication_token,phone_change,phone_change_token,raw_app_meta_data,raw_user_meta_data,created_at,updated_at)
+          values('00000000-0000-0000-0000-000000000000',identifier,'authenticated','authenticated',
+            email_address,extensions.crypt(login,extensions.gen_salt('bf')),now(),
+            '','','','','','','','',jsonb_build_object('provider','email','providers',jsonb_build_array('email')),
+            jsonb_build_object('refpro_invite',code),now(),now());
+        insert into auth.identities(provider_id,user_id,identity_data,provider,created_at,updated_at,last_sign_in_at)
+          values(identifier::text,identifier,jsonb_build_object('sub',identifier::text,'email',email_address,
+            'email_verified',true,'phone_verified',false),'email',now(),now(),now());
         update public.rp_users set status='active' where id=identifier;
         insert into storage_smoke_login values(identifier,email_address,login);
       end loop;
@@ -93,12 +106,14 @@ async function createFixtures() {
     select id,email,password from storage_smoke_login;
   `);
   if (!Array.isArray(test) || test.length!==2) throw Error('Isolated SQL did not return both fixture sessions.');
+  console.log('Isolated synthetic accounts and email identities created.');
   for (const fixture of fixtures) {
     const login = test.find(item=>item.id===fixture.id && item.email===fixture.email);
     if (!login || typeof login.password!=='string') throw Error('Fixture identity mismatch.');
     const {access_token:token} = await post(supabase+'/auth/v1/token?grant_type=password',{apikey:publicKey},
       'Isolated synthetic sign-in',{email:fixture.email,password:login.password});
     if (typeof token!=='string') throw Error('No isolated synthetic access token.');
+    console.log('Isolated synthetic sign-in verified.');
     fixture.headers=supHeaders(token);
     fixture.call=(name,body={})=>post(supabase+rpc+name,fixture.headers,'Isolated RPC '+name,body);
   }
@@ -111,7 +126,8 @@ async function phase() {
   const hash = createHash('sha256').update(bytes).digest('hex');
   const file={hash,type:'application/pdf',size:bytes.length,format:'blob'};
   for (const item of fixtures) item.path=item.id+'/v17/'+hash;
-  let key, fixtureStarted = false;
+  let key, fixtureStarted = false, primaryFailure;
+  let primaryOperation;
   try {
     key=await serviceKey();
     await ensureWorkerKey(key);
@@ -148,8 +164,13 @@ async function phase() {
     const profile = await request(supabase+rpc+'rp17_profile',pilot.headers,'Isolated removed account probe',{body:{},allow:[401,403]});
     if (profile.ok && await profile.json()) throw Error('Removed account profile still exists.');
     console.log('Live account deletion and the private EasyRef cache removal step verified; the other account and its file were preserved.');
+  } catch (error) {
+    primaryFailure = error;
+    primaryOperation = lastOperation;
+    throw error;
   } finally {
     if (fixtureStarted) {
+      try {
       // Only generated fixture paths and both generated identities are eligible for cleanup.
       await request(supabase+storage+'rp-documents',supHeaders(key,key),'Synthetic fixture Storage cleanup',
         {method:'DELETE',body:{prefixes:fixtures.map(item=>item.path)}});
@@ -165,6 +186,12 @@ async function phase() {
           commit;
         `);
       }
+      } catch (cleanupError) {
+        console.error('Synthetic fixture cleanup failed; inspect isolated test data.');
+        if (!primaryFailure) throw cleanupError;
+      } finally {
+        if (primaryFailure) lastOperation = primaryOperation;
+      }
     }
   }
 }
@@ -178,6 +205,7 @@ catch (error) {
   // Errors from JSON/network parsers may include response payloads. Print only our fixed diagnostic labels.
   const message = String(error?.message ?? '');
   const fixed = /^(?:(?:Isolated|Synthetic fixture|Pages Storage cleanup)[A-Za-z0-9 _]+: HTTP [0-9]+\.|(?:A server key|Unexpected isolated|Fixture identity|No isolated|Live Storage ownership|A remaining reference|Last reference|Account deletion|Removed account)[A-Za-z0-9 .'-]+)$/;
-  console.error('TEST_GATE_LIVE_STORAGE: '+(fixed.test(message)?message:'The isolated Storage test could not be completed.'));
+  const safeOperation = /^(?:initialization|(?:Isolated|Synthetic fixture|Pages Storage cleanup)[A-Za-z0-9 _]+)$/.test(lastOperation) ? lastOperation : 'unknown operation';
+  console.error('TEST_GATE_LIVE_STORAGE: '+(fixed.test(message)?message:'The isolated Storage test could not be completed.')+' [last operation: '+safeOperation+']');
   process.exitCode = 1;
 }
