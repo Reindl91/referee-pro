@@ -94,8 +94,10 @@ globalThis.RP17Trips = (() => {
   function reviewOrigin(database, currentDay) {
     const archived = new Set((database.receipts ?? []).map(row => row.g?.id));
     const origin = homeKey(database.profile);
-    return database.games.map(game => game.trip17Auto17 && game.trip17Origin !== origin && !protectedMileage(game,archived,currentDay) ?
-      {...game,trip17NeedsReview:true} : game);
+    return database.games.map(game =>
+      (game.trip17Auto17 || game.trip17Origin && savedMileage(game)) &&
+      game.trip17Origin !== origin && !game.trip17NeedsReview && !protectedMileage(game,archived,currentDay) ?
+        {...game,trip17NeedsReview:true} : game);
   }
 
   function applyRoutes(database, venues, currentDay) {

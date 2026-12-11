@@ -34,9 +34,9 @@ globalThis.RefProCoachFiles = (() => {
     }
     RP17.refreshFileStatuses();
   }
-  function open(id, choose = false) {
+  function open(id) {
     const coach = get(id);
-    if (!coach) return;
+    if (!coach || !RP17Dialog.confirmDiscard()) return;
     const linked = db.games.find(game => game.id === coach.gameId19);
     const gameOptions = db.games.slice().sort((a,b) => String(b.date).localeCompare(String(a.date)))
       .map(game => '<option value="' + esc(game.id) + '"' + (linked?.id === game.id ? ' selected' : '') + '>' +
@@ -49,7 +49,6 @@ globalThis.RefProCoachFiles = (() => {
       '<button>Coachingbogen hinzufügen</button><p role="status" data-upload-status></p></form><div data-coaching-list></div>' +
       '<button type="button" class="secondary" onclick="RP17Dialog.dismiss()">Schließen</button></section>');
     refresh();
-    if (choose) $('#modal input[type=file]')?.focus();
   }
   async function upload(event, coachId) {
     event.preventDefault();
@@ -103,6 +102,7 @@ globalThis.RefProCoachFiles = (() => {
     return {doc,blob};
   }
   async function preview(coachId, docId) {
+    if (!RP17Dialog.confirmDiscard()) return;
     const result = await read(coachId, docId);
     if (!result) return;
     closeModal();
