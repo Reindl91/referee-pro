@@ -1,0 +1,179 @@
+import {createHash, randomUUID} from 'node:crypto';
+import {readFile} from 'node:fs/promises';
+import {runInNewContext} from 'node:vm';
+
+const project = 'ltvfbktnretrccmqotbv';
+const supabase = `https://${project}.supabase.co`;
+const preview = 'https://test-refpro-0-17-isolated.ref-pro-7k9.pages.dev';
+const {GITHUB_REF:ref,GITHUB_REPOSITORY:repo,SUPABASE_ACCESS_TOKEN:management,CLOUDFLARE_API_TOKEN:cloudflare} = process.env;
+const workerSettings = 'https://api.cloudflare.com/client/v4/accounts/592509232ed4ce691b426ea1194d67bf/workers/scripts/refpro-api-test';
+const rpc = '/rest/v1/rpc/';
+const storage = '/storage/v1/object/';
+const bucket = 'rp-documents/';
+const workspace = fileList=>({db:{},files:fileList});
+const fixtures = [randomUUID(),randomUUID()].map(id=>({id,email:`refpro-storage-${id}@example.invalid`}));
+const ctx={};
+runInNewContext(await readFile(new URL('../../assets/config17.js',import.meta.url),'utf8'),ctx);
+const publicKey=ctx.RefProConfig.publishableKey;
+
+async function request(url, headers, label, {body,method=body===undefined?'GET':'POST',allow=[]}={}) {
+  const payload = typeof body==='object' && !ArrayBuffer.isView(body);
+  const response = await fetch(url,{
+    method,headers:{...(payload && {'Content-Type':'application/json'}),...headers},
+    body:payload?JSON.stringify(body):body,redirect:'error',signal:AbortSignal.timeout(20_000)
+  });
+  if (!response.ok && !allow.includes(response.status)) {
+    await response.body?.cancel();
+    throw Error(`${label}: HTTP ${response.status}.`);
+  }
+  return response;
+}
+const post = (url,headers,label,body) => request(url,headers,label,{body}).then(r=>r.json());
+const supHeaders = (token,key=publicKey) => ({apikey:key,Authorization:'Bearer '+token});
+const managementHeaders = {Authorization:'Bearer '+management};
+const cloudHeaders = {Authorization:'Bearer '+cloudflare};
+
+async function serviceKey() {
+  const response = await request(`https://api.supabase.com/v1/projects/${project}/api-keys?reveal=true`,managementHeaders,'Isolated API key access');
+  const keys = await response.json();
+  const key = Array.isArray(keys) ? keys.find(item=>item.name==='service_role')?.api_key : null;
+  try {
+    const claims=JSON.parse(Buffer.from(key.split('.')[1],'base64url'));
+    if (claims.ref===project && claims.role==='service_role') return key;
+  } catch { /* Fail closed if management access cannot provide a project-scoped legacy key. */ }
+  throw Error('A server key scoped to the isolated project is unavailable.');
+}
+
+async function ensureWorkerKey(key) {
+  const settings = () => request(workerSettings+'/settings',cloudHeaders,'Isolated Worker settings').then(r=>r.json()).then(data=>data.result.bindings);
+  const before = await settings();
+  if (!before.some(binding=>binding.name==='SUPABASE_URL' && binding.text===supabase)) throw Error('Unexpected isolated Worker project.');
+  if (!before.some(binding=>binding.name==='SUPABASE_BETA_STORAGE_KEY' && binding.type==='secret_text')) {
+    const result = await request(workerSettings+'/secrets',cloudHeaders,'Isolated Worker Storage binding',
+      {method:'PUT',body:{name:'SUPABASE_BETA_STORAGE_KEY',type:'secret_text',text:key}});
+    await result.body?.cancel();
+  }
+  if (!(await settings()).some(binding=>binding.name==='SUPABASE_BETA_STORAGE_KEY' && binding.type==='secret_text'))
+    throw Error('Isolated Worker Storage binding was not confirmed.');
+}
+
+const sql = query=>post(`https://api.supabase.com/v1/projects/${project}/database/query`,managementHeaders,'Isolated SQL fixture',{query});
+const ids = fixtures.map(({id})=>`'${id}'`).join(',');
+async function createFixtures() {
+  // The settings update, synthetic inserts and restoration form one atomic SQL block.
+  const test = await sql(`
+    create temporary table storage_smoke_login(id uuid,email text,password text) on commit drop;
+    do $$ declare login text; email_address text; identifier uuid; code text;
+    declare saved rp17_private.beta_settings%rowtype;
+    begin
+      select * into saved from rp17_private.beta_settings where singleton for update;
+      if public.rp17_beta_public()->>'registration' <> 'closed' then
+        raise exception 'Fixture smoke runs only while external registration is closed.';
+      end if;
+      update rp17_private.beta_settings set registration='invite',operator_ready=true,
+        legal='{"privacy":"Synthetic fixture privacy","imprint":"Synthetic fixture imprint","contact":"Synthetic fixture contact","beta":"Synthetic fixture rules"}' where singleton;
+      for identifier in select unnest(array[${ids}]::uuid[]) loop
+        email_address:='refpro-storage-'||identifier::text||'@example.invalid';
+        login:='Rp7!a'||encode(extensions.gen_random_bytes(18),'hex');
+        code:=replace(gen_random_uuid()::text||gen_random_uuid()::text,'-','');
+        insert into rp17_private.beta_invites(token_hash,email,expires)
+          values(sha256(convert_to(code,'UTF8')),email_address,now()+interval '20 minutes');
+        insert into auth.users(id,aud,role,email,encrypted_password,email_confirmed_at,raw_user_meta_data)
+          values(identifier,'authenticated','authenticated',email_address,extensions.crypt(login,extensions.gen_salt('bf')),now(),jsonb_build_object('refpro_invite',code));
+        update public.rp_users set status='active' where id=identifier;
+        insert into storage_smoke_login values(identifier,email_address,login);
+      end loop;
+      update public.rp_users set role='admin' where id='${fixtures[1].id}';
+      update rp17_private.beta_settings set registration=saved.registration,operator_ready=saved.operator_ready,legal=saved.legal where singleton;
+    end $$;
+    select id,email,password from storage_smoke_login;
+  `);
+  if (!Array.isArray(test) || test.length!==2) throw Error('Isolated SQL did not return both fixture sessions.');
+  for (const fixture of fixtures) {
+    const login = test.find(item=>item.id===fixture.id && item.email===fixture.email);
+    if (!login || typeof login.password!=='string') throw Error('Fixture identity mismatch.');
+    const {access_token:token} = await post(supabase+'/auth/v1/token?grant_type=password',{apikey:publicKey},
+      'Isolated synthetic sign-in',{email:fixture.email,password:login.password});
+    if (typeof token!=='string') throw Error('No isolated synthetic access token.');
+    fixture.headers=supHeaders(token);
+    fixture.call=(name,body={})=>post(supabase+rpc+name,fixture.headers,'Isolated RPC '+name,body);
+  }
+  if ((await fixtures[0].call('rp17_profile')).role!=='beta' || (await fixtures[1].call('rp17_profile')).role!=='admin')
+    throw Error('Fixture roles were not isolated.');
+}
+
+async function phase() {
+  const bytes = Buffer.from('%PDF-1.4\n% Synthetic RefPro Storage probe\n%%EOF','utf8');
+  const hash = createHash('sha256').update(bytes).digest('hex');
+  const file={hash,type:'application/pdf',size:bytes.length,format:'blob'};
+  for (const item of fixtures) item.path=item.id+'/v17/'+hash;
+  let key, fixtureStarted = false;
+  try {
+    key=await serviceKey();
+    await ensureWorkerKey(key);
+    console.log('Isolated Storage service binding verified.');
+    fixtureStarted = true;
+    await createFixtures();
+    const [pilot,admin] = fixtures;
+    const upload = item=>request(supabase+storage+bucket+item.path,{...item.headers,'Content-Type':'application/pdf'},
+      'Isolated authenticated PDF upload',{method:'POST',body:bytes});
+    const stored = (item,path=item.path)=>request(supabase+storage+'authenticated/'+bucket+path,item.headers,'Isolated authenticated file read',
+      {allow:[400,401,403,404]}).then(r=>r.ok);
+    const push = (item,revision,files) => item.call('rp17_push',{p_revision:revision,p_snapshot:workspace(files)}).then(data=>{
+      if (data.conflict || data.revision!==revision+1) throw Error('Unexpected synthetic workspace revision.');
+    });
+    const prune = ()=>post(preview+'/api/refpro/documents/cleanup',{Authorization:pilot.headers.Authorization},'Pages Storage cleanup',{});
+    await upload(pilot);
+    await upload(admin);
+    await push(pilot,0,{first:file,second:file});
+    await push(admin,0,{keep:file});
+    if (await stored(pilot,admin.path) || !await stored(pilot)) throw Error('Live Storage ownership check failed.');
+    await push(pilot,1,{second:file});
+    await prune();
+    if (!await stored(pilot)) throw Error('A remaining reference did not protect the file.');
+    await push(pilot,2,{});
+    await prune();
+    if (await stored(pilot) || !await stored(admin)) throw Error('Last reference was not removed without affecting another account.');
+    console.log('Live Storage verified: upload, ownership, shared references and deletion.');
+    await upload(pilot);
+    await push(pilot,3,{one:file});
+    await pilot.call('rp17_beta_deletion');
+    const deletion = await post(preview+'/api/refpro/beta/deletion',{Authorization:admin.headers.Authorization},
+      'Isolated account deletion',{account:pilot.id,confirmation:'LÖSCHEN'});
+    if (deletion.done!==true || await stored(pilot) || !await stored(admin)) throw Error('Account deletion or separation was not verified.');
+    const profile = await request(supabase+rpc+'rp17_profile',pilot.headers,'Isolated removed account probe',{body:{},allow:[401,403]});
+    if (profile.ok && await profile.json()) throw Error('Removed account profile still exists.');
+    console.log('Live account deletion and the private EasyRef cache removal step verified; the other account and its file were preserved.');
+  } finally {
+    if (fixtureStarted) {
+      // Only generated fixture paths and both generated identities are eligible for cleanup.
+      await request(supabase+storage+'rp-documents',supHeaders(key,key),'Synthetic fixture Storage cleanup',
+        {method:'DELETE',body:{prefixes:fixtures.map(item=>item.path)}});
+      for (const {id,email} of fixtures) {
+        const exists = await sql(`select id from auth.users where id='${id}' and email='${email}'`);
+        if (!exists.length) continue;
+        await sql(`
+          begin;
+          delete from rp17_private.beta_audit where actor='${id}' or subject='${id}';
+          delete from rp17_private.beta_invites where email='${email}';
+          delete from public.rp_users where id='${id}' and exists(select 1 from auth.users where id='${id}' and email='${email}');
+          delete from auth.users where id='${id}' and email='${email}';
+          commit;
+        `);
+      }
+    }
+  }
+}
+
+if (repo !== 'Reindl91/referee-pro' || ref !== 'refs/heads/test/refpro-0.17-isolated' || ctx.RefProConfig.supabase!==supabase) {
+  throw Error('Live Storage fixtures are restricted to the isolated RefPro test branch.');
+}
+if (!management || !cloudflare) throw Error('Isolated provider credentials are unavailable.');
+try { await phase(); }
+catch (error) {
+  // Errors from JSON/network parsers may include response payloads. Print only our fixed diagnostic labels.
+  const message = String(error?.message ?? '');
+  const fixed = /^(?:(?:Isolated|Synthetic fixture|Pages Storage cleanup)[A-Za-z0-9 _]+: HTTP [0-9]+\.|(?:A server key|Unexpected isolated|Fixture identity|No isolated|Live Storage ownership|A remaining reference|Last reference|Account deletion|Removed account)[A-Za-z0-9 .'-]+)$/;
+  console.error('TEST_GATE_LIVE_STORAGE: '+(fixed.test(message)?message:'The isolated Storage test could not be completed.'));
+  process.exitCode = 1;
+}
