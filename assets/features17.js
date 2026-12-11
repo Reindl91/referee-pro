@@ -1,7 +1,7 @@
 const RP17Features = (() => {
   const msHour = 3_600_000;
   const settings = () => db.ui17 ??= {};
-  let calendarBusy = false, calendarSummary = '', debTask, debMessage = '';
+  let calendarBusy = false, calendarSummary = '', debTask, debQueued = false, debMessage = '';
   let addressMessage = '';
   let nextCalendar = 0, nextDeb = 0;
   const quote = value => esc(JSON.stringify(value));
@@ -83,15 +83,16 @@ const RP17Features = (() => {
       await RefProOfficial.load();
       if (RP17.calendarLink() !== link || !RP17.active()) return;
       RefProEasyRef.sync(incoming.filter(item => item.date >= today()));
-      await debSync(true);
+      await debSync(true, null, false, true);
       if (['Home','Spiele'].includes(tab) && RP17.viewReady()) render();
     } catch (error) { nextCalendar = Date.now() + Math.max(msHour, (error.retryAfter || 0) * 1000); }
     finally { calendarBusy = false; }
   }
 
-  async function debSync(manual = false, specificId, assignments = false) {
+  async function debSync(manual = false, specificId, assignments = false, followUp = false) {
     if (!RP17.active()) return debMessage;
     if (debTask) {
+      if (followUp) debQueued = true;
       if (!assignments) return debTask;
       await debTask;
       return debSync(manual, specificId, assignments);
@@ -106,10 +107,16 @@ const RP17Features = (() => {
       } catch { debMessage = 'Der Spielplanabgleich wird später erneut versucht.'; }
       finally {
         debTask = null;
+        if (debQueued) {
+          debQueued = false;
+          const account = RP17.uid;
+          setTimeout(() => { if (account === RP17.uid) debSync(true, null, false, true); }, 0);
+        }
         if (['Home','Spiele'].includes(tab) && RP17.viewReady()) render();
       }
       return debMessage;
     })();
+    if (['Spiele','Home'].includes(tab) && RP17.viewReady()) render();
     return debTask;
   }
 
@@ -163,6 +170,10 @@ const RP17Features = (() => {
       (RP17.active() ? '<button class="secondary" onclick="RP17Features.manualDeb(this)">Mit DEB LIVE abgleichen</button> <button class="secondary" onclick="RP17Features.manualDeb(this,true)">Liga und Honorar neu prüfen</button>' :
         '<p>Melde dich für den automatischen Ergebnisabgleich an.</p>') +
       (calendarSummary ? '<p role="status">EasyRef · ' + esc(calendarSummary) + '</p>' : '') +
+      (RP17.active() && db.games.some(game => game.calendarUid) ? '<p class="muted" role="status">' +
+        esc(db.games.filter(game => game.calendarUid && game.officialId15).length + ' EasyRef-Spiele offiziell zugeordnet' +
+          (debTask ? ' · Spielklassenerkennung läuft' : db.officialAssignmentChecked17 ?
+            ' · Letzter erfolgreicher Abgleich: ' + new Date(db.officialAssignmentChecked17).toLocaleString('de-DE') : '')) + '</p>' : '') +
       (repairAvailable ? '<p><button class="secondary" onclick="RP17Features.repairCalendarAddresses()">EasyRef-Stadionadressen korrigieren</button></p>' : '') +
       (addressMessage ? '<p role="status">' + esc(addressMessage) + '</p>' : '') +
       (db.calendar17Conflicts?.length ? '<p>' + db.calendar17Conflicts.length +
@@ -215,7 +226,7 @@ const RP17Features = (() => {
       '<div><dt>' + label + '</dt><dd>' + esc(value || 'Offen') + '</dd></div>').join('') + '</dl>' +
       '<div class="row"><button onclick="editGame(' + key + ')">Bearbeiten</button>' +
       '<button class="secondary" onclick="receipt(' + key + ')">Abrechnung erstellen</button>' + (!result ? reportLink(game) : '') + '</div>' +
-      RefProNavigation.panel(game) + RefProOfficial.details(game) + '<details class="rp17-secondary-actions"><summary>Fahrt und Ausgaben</summary>' +
+      RefProNavigation.panel(game) + RefProOfficial.details(game) + RefProTime.panel(game) + '<details class="rp17-secondary-actions"><summary>Fahrt und Ausgaben</summary>' +
       RP17Reports.perGame(game) + '</details><details class="rp17-secondary-actions"><summary>Weitere Aktionen</summary><div class="row">' +
       '<button class="secondary" onclick="result15(' + key + ')">Ergebnis bearbeiten</button>' +
       '<button class="secondary" onclick="docs15(' + key + ')">Dokumente</button>' +
@@ -295,7 +306,7 @@ const RP17Features = (() => {
   return {calendarSettings, changeSetting, setCalendarSummary, fetchCalendarForm, background,
     manualDeb, feeLookup, gamesPanel, repairCalendarAddresses, officialCard, reportLink, resultLines, gameDetails, notes, saveNotes,
     archivedReceipts, expenses, pickSeason, pickView, refreshResult,
-    syncOfficial: () => debSync(true)};
+    syncOfficial: () => debSync(true, null, false, true)};
 })();
 
 const render17Base = render;

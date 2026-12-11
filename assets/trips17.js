@@ -88,7 +88,7 @@ globalThis.RP17Trips = (() => {
   function protectedMileage(game, archived, currentDay) {
     return game.historyImport17 || game.excelId || game.paid === true || archived.has(game.id) ||
       game.trip17Confirmed || game.trip17Variant || game.actualTravel17 != null || game.routeGroup ||
-      game.date < currentDay && (game.status === 'Absolviert' || game.result15?.status === 'Beendet');
+      Boolean(game.date && game.date < currentDay) || game.status === 'Absolviert' || game.result15?.status === 'Beendet';
   }
 
   function reviewOrigin(database, currentDay) {
@@ -105,15 +105,27 @@ globalThis.RP17Trips = (() => {
     const departure = format(startAddress(database.profile));
     const emptyHistory = new Map();
     return database.games.map(game => {
-      if (savedMileage(game) && !game.trip17NeedsReview || protectedMileage(game,archived,currentDay) || ['Abgesagt','Abgelehnt'].includes(game.status)) return game;
+      if (protectedMileage(game,archived,currentDay) || ['Abgesagt','Abgelehnt'].includes(game.status)) return game;
       const destination = identify(game,venues);
       const trip = knownRoute(database,destination,emptyHistory);
       if (!trip || trip.review || nonnegative(trip.totalKm) === null) return game;
-      return {...game, km:trip.totalKm, cost:game.cost ?? nonnegative(database.profile.cost) ?? .30,
-        departure:game.trip17NeedsReview ? departure : game.departure || departure,
-        ...(game.travelTime || trip.minutes == null ? {} : {travelTime:trip.minutes + ' Minuten'}),
-        route17:{...game.route17,outboundKm:trip.outboundKm,inboundKm:trip.inboundKm,destination:format(destination.address)},
+      const existing = savedMileage(game);
+      const canEnrich = game.trip17Auto17 && game.trip17Origin === origin &&
+        nonnegative(game.km) === nonnegative(trip.totalKm) &&
+        (!game.route17?.destination || game.route17.destination === format(destination.address));
+      if (existing && !game.trip17NeedsReview && !canEnrich) return game;
+      const old = canEnrich && !game.trip17NeedsReview ? game.route17 || {} : {};
+      const route = {...old, destination:format(destination.address),
+        source:trip.source ?? old.source ?? 'manual'};
+      if (trip.updatedAt) route.updatedAt = trip.updatedAt;
+      for (const key of legKeys) route[key] = nonnegative(old[key]) ?? nonnegative(trip[key]);
+      route.totalKm = nonnegative(trip.totalKm);
+      route.minutes = sum(route.outboundMinutes,route.inboundMinutes) ?? nonnegative(old.minutes) ?? nonnegative(trip.minutes);
+      const travelTime = (game.trip17NeedsReview ? '' : game.travelTime) || minutesText(route.minutes);
+      const updated = {...game, km:route.totalKm, cost:game.cost ?? nonnegative(database.profile.cost) ?? .30,
+        departure:game.trip17NeedsReview ? departure : game.departure || departure, travelTime, route17:route,
         trip17Origin:origin, trip17Auto17:true, trip17NeedsReview:false, routeSource:'Persönliche Strecke'};
+      return RefProData.equal(updated,game) ? game : updated;
     });
   }
 
@@ -123,6 +135,8 @@ globalThis.RP17Trips = (() => {
     return mode === 'oneway' ? {outboundKm:km,inboundKm:km,totalKm:round(2 * km)} :
       {outboundKm:null,inboundKm:null,totalKm:km};
   }
+
+  const minutesText = minutes => minutes === null ? '' : minutes + ' Minuten';
 
   const api = {homeKey, identify, historicalRoutes, knownRoute, mapsUrl, savedMileage, applyRoutes, reviewOrigin, routeDistance};
   if (typeof document === 'undefined') return api;
@@ -139,7 +153,6 @@ globalThis.RP17Trips = (() => {
     draft.timeFromLegs = entries.slice(2, 4).every(value => nonnegative(value) !== null);
   }
   const same = (left, right) => left.every((value, index) => value === right[index]);
-  const minutesText = minutes => minutes === null ? '' : minutes + ' Minuten';
 
   function legFields(route) {
     return '<div class="rp17-fields">' + legKeys.map(key =>
@@ -301,7 +314,8 @@ globalThis.RP17Trips = (() => {
 
   function replaceRoute(route) {
     const rows = db.personalRoutes17 ?? [];
-    db.personalRoutes17 = [...rows.filter(row => row.id !== route.id && (!route.arenaId || row.arenaId !== route.arenaId)), route];
+    const saved = route.ignored ? route : {...route, source:route.source || 'manual', updatedAt:new Date().toISOString()};
+    db.personalRoutes17 = [...rows.filter(row => row.id !== route.id && (!route.arenaId || row.arenaId !== route.arenaId)), saved];
   }
 
   function saveRoute(route) {
@@ -332,7 +346,10 @@ globalThis.RP17Trips = (() => {
         const differing = [history, ...(history?.alternatives ?? [])].filter(row => row &&
           row.originKey === route.originKey && round(row.totalKm) !== round(route.totalKm) && (row.fromImport || history.fromImport));
         return '<article class="rp17-personal-route"><h3>' + esc(route.name) + '</h3><p>' + esc(format(route.address)) + '</p><p>' +
-          esc(route.totalKm.toLocaleString('de-DE') + ' km' + (route.minutes === null ? '' : ' · ' + minutesText(route.minutes))) + '</p>' +
+          esc(route.totalKm.toLocaleString('de-DE') + ' km' + (route.minutes == null ? '' : ' · ' + minutesText(route.minutes))) + '</p>' +
+          ([route.outboundMinutes,route.inboundMinutes].some(value => value != null) ? '<p class="muted">Hinfahrt · ' +
+            esc(route.outboundMinutes == null ? 'offen' : minutesText(route.outboundMinutes)) + ' · Rückfahrt · ' +
+            esc(route.inboundMinutes == null ? 'offen' : minutesText(route.inboundMinutes)) + '</p>' : '') +
           (review ? '<p><strong>Überprüfen · Heimatadresse geändert</strong></p>' :
             route.fromHistory ? '<p class="muted">Vorschlag aus einem früheren Spiel</p>' : '') +
           (differing.length ? '<details><summary>Abweichende historische Strecken prüfen</summary>' + differing.map(row =>
@@ -412,6 +429,8 @@ globalThis.RP17Trips = (() => {
           '<form oninput="RP17Trips.previewDistance(this)" onsubmit="RP17Trips.storeDistance(event,' + quote(row.id) + ')">' +
           '<div class="rp17-fields"><label>Streckenangabe<select name="mode"><option value="oneway">Einfache Strecke</option>' +
           '<option value="return">Hin- und Rückfahrt</option></select></label>' + field('Kilometer', 'distance', '', 'number', 'min="0" step="0.01" required') +
+          field('Fahrzeit hin (Minuten, optional)', 'trip_outboundMinutes', '', 'number', 'min="0" step="1"') +
+          field('Fahrzeit zurück (Minuten, optional)', 'trip_inboundMinutes', '', 'number', 'min="0" step="1"') +
           '</div><p data-distance-preview aria-live="polite"></p><button>Speichern und für weitere Spiele übernehmen</button></form></article>';
       }).join('') + '</div><button class="secondary" onclick="closeModal()">Später erledigen</button>');
   }
@@ -428,6 +447,9 @@ globalThis.RP17Trips = (() => {
     const form = event.currentTarget;
     const trip = routeDistance(form.elements.distance.value, form.elements.mode.value);
     if (!destination || !trip) return;
+    trip.outboundMinutes = nonnegative(form.elements.trip_outboundMinutes.value);
+    trip.inboundMinutes = nonnegative(form.elements.trip_inboundMinutes.value);
+    trip.minutes = sum(trip.outboundMinutes,trip.inboundMinutes);
     const {name,address,arenaId} = destination;
     saveRoute({id,name,address,...(arenaId ? {arenaId} : {}),...values(trip),originKey:homeKey(db.profile)});
   }

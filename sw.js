@@ -1,5 +1,5 @@
 const BUILD = '0.18.0-rc.3';
-const SHELL_CACHE = `refpro-shell-${BUILD}-8`;
+const SHELL_CACHE = `refpro-shell-${BUILD}-9`;
 const SHELL_PATHS = [
   './', './admin/', './manifest.json',
   './icon-192.png', './icon-512.png', './apple-touch-icon.png',
@@ -9,7 +9,7 @@ const SHELL_PATHS = [
   './assets/assignments17.js', './assets/auth17.js', './assets/sync17.js',
   './assets/app17.js', './assets/reports17.js', './assets/address17.js',
   './assets/arenas17.js', './assets/clubs17-data.js', './assets/catalog17-data.js',
-  './assets/logo-data17.js', './assets/deb-logo-sources17.js', './assets/clubs17.js',
+  './assets/time19.js', './assets/coaching-files19.js', './assets/logo-data17.js', './assets/deb-logo-sources17.js', './assets/clubs17.js',
   './assets/navigation17.js', './assets/schedule-data17.js', './assets/schedule17.js',
   './assets/official17.js', './assets/import-core17.js', './assets/import-workbook17.js',
   './assets/import17.js', './assets/trips17.js', './assets/easyref17.js',

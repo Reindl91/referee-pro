@@ -1,8 +1,9 @@
-name: RefPro invitation mail isolated CI
+name: RefPro isolated branch CI
 on:
   push:
     branches:
       - feature/refpro-beta-invite-email
+      - feature/rp-001-005
 permissions:
   contents: read
 jobs:
@@ -18,3 +19,8 @@ jobs:
           node-version: '24.22.3'
       - run: npm --prefix tests ci --ignore-scripts --no-audit --no-fund
       - run: npm --prefix tests test
+      - name: Verify the beta update on desktop and a mobile viewport
+        if: github.ref == 'refs/heads/feature/rp-001-005'
+        run: |
+          export REFPRO_CHROMIUM="$(command -v google-chrome || command -v chromium)"
+          npm --prefix tests run browser

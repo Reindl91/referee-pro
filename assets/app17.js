@@ -64,7 +64,10 @@ const RP17 = (() => {
     const oldSeason = db.profile.season;
     db = clean;
     if (season === oldSeason || !openedApp || !season) season = clean.ui17?.viewSeason || clean.profile.season;
-    if ($('#modal').open) refreshDocumentList15();
+    if ($('#modal').open) {
+      refreshDocumentList15();
+      RefProCoachFiles.refresh();
+    }
     if (viewReady() && openedApp) {
       if (central15) refreshFees15();
       render();
@@ -189,7 +192,7 @@ const RP17 = (() => {
         RP17.sensitiveField('calendar') + RP17Features.calendarSettings()) +
       settingsGroup('travel', 'Fahrten', 'Startadresse, Karten-App und Kilometersatz',
         '<p class="muted">Ohne abweichende Startadresse verwendet RefPro deine Anschrift, sofern du eine hinterlegt hast.</p>' +
-        RP17Setup.startFields(p) + '<label>Bevorzugte Karten-App<select name="mapsPreference17">' +
+        RP17Setup.startFields(p) + RefProTime.profileFields(p,db.games,RefProFees.classes(central15?.fees ?? RefProSeasonFees.rows)) + '<label>Bevorzugte Karten-App<select name="mapsPreference17">' +
         maps.map(([key, title]) => '<option value="' + key + '"' + ((p.mapsPreference17 || 'auto') === key ? ' selected' : '') + '>' + title + '</option>').join('') +
         '</select></label>' + field('Eigene Kosten €/km', 'cost', p.cost, 'number', euro)) +
       settingsGroup('billing', 'Abrechnungsdaten', 'Freiwillige Bank- und Steuerangaben',
@@ -240,6 +243,7 @@ const RP17 = (() => {
     const values = Object.fromEntries(new FormData(form));
     RefProAddress.applyFields(form, values);
     Object.assign(values,RP17Setup.readHonorifics(form));
+    RefProTime.saveProfile(values);
     values.email = values.contactEmail.trim();
     values.pass = values.licenseNumber.trim();
     delete values.contactEmail;
@@ -773,6 +777,13 @@ const RP17 = (() => {
     } catch (error) { alert('Übernahme fehlgeschlagen. ' + error.message); }
   }
 
+  async function savePrivateFiles(files, addReferences) {
+    if (!active() || !engine) throw Error('Bitte melde dich erneut an.');
+    const previous = structuredClone(db), next = structuredClone(db);
+    addReferences(next);
+    await engine.importData(next,files,previous);
+  }
+
   async function removeFiles(keys, removeReferences) {
     const previous = structuredClone(db), next = structuredClone(db);
     removeReferences(next);
@@ -1036,7 +1047,7 @@ const RP17 = (() => {
 
   return {
     active, boot, mayNavigate, authSubmit, openAuth, registrationLoaded, useLocal, verifyLink, cancelLink, changePassword, accountAction, checkAccount, signOut,
-    passkeyLogin, registerPasskey, calendarLink, saveCalendar, sensitiveField, editSensitive, readSensitive, profileSettings, saveProfile, storeProfile, viewReady, canAssign, fileStatus, refreshFileStatuses, importLocal, review, resolve, backupReview, useBackupItem, exportFile, removeFiles,
+    passkeyLogin, registerPasskey, calendarLink, saveCalendar, sensitiveField, editSensitive, readSensitive, profileSettings, saveProfile, storeProfile, viewReady, canAssign, fileStatus, refreshFileStatuses, importLocal, review, resolve, backupReview, useBackupItem, exportFile, removeFiles, savePrivateFiles,
     queueSync: () => engine?.schedule(), syncNow: () => engine?.run(undefined, true), showSync, get nowActive() { return unlocked; }, get uid() { return uid; }
   };
 })();

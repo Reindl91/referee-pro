@@ -1650,7 +1650,7 @@ test('handles Pages redirects and the auth lifecycle after the first service wor
     assert.equal(page.url(),url + '/');
     assert.deepEqual(unexpected,[]);
     const sheets = await page.evaluate(async () => {
-      const cache = await caches.open('refpro-shell-0.18.0-rc.3-4');
+      const cache = await caches.open('refpro-shell-0.18.0-rc.3-9');
       return Promise.all(['/','/admin/','/index.html','/admin/index.html'].map(async path => {
         const response = await cache.match(path);
         return response ? [response.status,response.redirected] : null;
@@ -1834,7 +1834,7 @@ test('keeps the RefPro home header, private profile photo and statistics usable 
     await modal.getByRole('button',{name:'Schließen',exact:true}).click();
     await page.waitForFunction(()=>!!navigator.serviceWorker.controller);
     assert.deepEqual(await page.evaluate(async () => {
-      const cache = await caches.open('refpro-shell-0.18.0-rc.3-4');
+      const cache = await caches.open('refpro-shell-0.18.0-rc.3-9');
       return [Boolean(await cache.match('/')),Boolean(await cache.match('/assets/profile18.js')),!!await cache.match('/api/refpro/health')];
     }),[true,true,false]);
     await mobile.setOffline(true);
@@ -2057,5 +2057,140 @@ test('admin dashboard filters by name, protects critical actions and hides priva
     await visible(row.getByText('Freigeschaltet',{exact:true}));
     assert.equal(updates,1);
     assert.equal(await page.evaluate(()=>document.documentElement.scrollWidth <= innerWidth),true);
+  } finally { await browser.close(); instance.close(); }
+});
+
+test('keeps new profile names and coaching attachments private and synchronizes them across devices', {timeout: 65_000}, async () => {
+  const {instance,url} = await server();
+  const executablePath = process.env.REFPRO_CHROMIUM || (existsSync('/usr/bin/chromium') ? '/usr/bin/chromium' : undefined);
+  const browser = await chromium.launch({executablePath,headless:true,args:['--no-sandbox']});
+  const fixture = mocks(), png = await fs.readFile(path.join(root,'icon-192.png'));
+  const pdf = Buffer.from('%PDF-1.4\n% Fictional coaching fixture\n%%EOF');
+  const id = 'fictional-coaching';
+  const game = {id:'practice-game',date:'2027-01-03',time:'19:30',league:'DEB Oberliga',status:'Zugesagt',
+    season:'2026/27',home:'Test Heim',away:'Test Gast',fee:125,feeConfirmed:true,km:82,route17:{outboundMinutes:60,inboundMinutes:60}};
+  for (const [label,name] of [['a','Mara Beispiel'],['b','Alex Beispiel']]) fixture.snapshots.set(ids[label],{
+    revision:1,snapshot:{db:{profile:{name,season:'2026/27',address17:{street:'Testweg',houseNumber:'1',postalCode:'12345',city:'Musterstadt',country:'Deutschland'},setup17:{done:true}},
+      games:[game],coaches:label === 'a' ? [{date:'2027-01-03',id,match:'Fiktives Spiel',person:'Fiktive Person',notes:[]}] : [],
+      rates:{},rules:[],receipts:label === 'a' ? [{id:'archived',p:{name},g:game,number:'TEST-ARCHIV',net:125}] : []},files:{}}
+  });
+  async function connect(device,label) {
+    const context = await browser.newContext(device);
+    await context.route('https://ltvfbktnretrccmqotbv.supabase.co/**',fixture.intercept);
+    await context.route('**/api/refpro/**',route => route.fulfill({json:{games:[],venues:[],logos:[]}}));
+    const page = await context.newPage();
+    const errors = [];
+    page.on('pageerror',error=>errors.push(error.message));
+    await login(page,url,label,true);
+    try { await nav(page,'Profil'); await waitSynced(page); }
+    catch (error) { throw Error('Fixture login: ' + errors.join(' · ') + ' · ' + await page.locator('#main').innerText(),{cause:error}); }
+    return page;
+  }
+  try {
+    const phone = await connect({...devices['iPhone 13'],colorScheme:'dark'},'a');
+    await nav(phone,'Profil');
+    await phone.getByLabel('Anrede (optional)').selectOption('Frau');
+    await phone.getByLabel('Titel (optional)').selectOption('custom');
+    await phone.getByLabel('Individueller Titel').fill('Dr. rer. pol.');
+    await phone.locator('#rp17-profile-form').getByRole('button',{name:'Speichern',exact:true}).click();
+    await visible(phone.getByText('Profil gespeichert.',{exact:true}));
+    await phone.evaluate(async () => {
+      if (RefProData.billingName(db.profile) !== 'Frau Dr. rer. pol. Mara Beispiel' ||
+          RefProData.titledName(db.receipts[0].p) !== 'Mara Beispiel') throw Error('Billing names changed unexpectedly');
+      const old = await receiptPDF(db.receipts[0]).text();
+      if (!old.includes('Mara Beispiel') || old.includes('Frau Dr. rer. pol.')) throw Error('Archived billing PDF changed');
+      receiptForm06('practice-game');
+      const row = db.receipts.find(item=>item.id!=='archived');
+      if (!row || !(await receiptPDF(row).text()).includes('Frau Dr. rer. pol. Mara Beispiel')) throw Error('New billing PDF name missing');
+      closeModal();
+    });
+    await phone.evaluate(() => RP17Features.gameDetails('practice-game'));
+    await visible(phone.getByText('Zeitplanung · 5 Std. 45 Min.'));
+    await phone.getByText('Zeitplanung · 5 Std. 45 Min.').click();
+    await visible(phone.getByText('22:45',{exact:true}));
+    await phone.evaluate(() => closeModal());
+    await nav(phone,'Coaching');
+    await phone.getByRole('button',{name:'Coachingbogen hinzufügen'}).click();
+    const picker = phone.getByLabel('Coachingbögen auswählen');
+    const submit = phone.locator('#modal').getByRole('button',{name:'Coachingbogen hinzufügen'});
+    await picker.setInputFiles({name:'invalid.pdf',mimeType:'application/pdf',buffer:Buffer.from('not a PDF')});
+    await submit.click();
+    await visible(phone.getByText('Der Coachingbogen muss eine gültige JPEG-, PNG-, HEIC- oder PDF-Datei sein.'));
+    await picker.setInputFiles([{name:'Bewertung.png',mimeType:'',buffer:png},
+      {name:'Anlage.pdf',mimeType:'application/octet-stream',buffer:pdf},
+      {name:'Kopie.pdf',mimeType:'application/pdf',buffer:pdf}]);
+    await submit.click();
+    await visible(phone.locator('[data-coaching-list] .card').filter({hasText:'Bewertung.png'}).getByText('Synchronisiert',{exact:true}));
+    await phone.waitForFunction(() => [...document.querySelectorAll('[data-coaching-list] [data-file-status-text]')].every(e=>e.textContent==='Synchronisiert'));
+    const references = fixture.snapshots.get(ids.a).snapshot.files;
+    const names = Object.keys(references).filter(key=>key.startsWith('coach15:'));
+    assert.equal(names.length,3);
+    assert.equal(new Set(names.map(key=>references[key].hash)).size,2);
+    const desktop = await connect({viewport:{width:1250,height:850},colorScheme:'light'},'a');
+    await nav(desktop,'Coaching');
+    await desktop.getByRole('button',{name:'Coachingbogen hinzufügen'}).click();
+    const card = name => desktop.locator('[data-coaching-list] .card').filter({hasText:name});
+    await card('Anlage.pdf').getByRole('button',{name:'Vorschau'}).click();
+    await visible(desktop.locator('iframe[title="PDF-Vorschau"]'));
+    await desktop.getByRole('button',{name:'Zurück',exact:true}).click();
+    await card('Bewertung.png').getByRole('button',{name:'Vorschau'}).click();
+    await desktop.getByRole('button',{name:'Vergrößern'}).click();
+    await visible(desktop.getByRole('button',{name:'Verkleinern'}));
+    await desktop.getByRole('button',{name:'Zurück',exact:true}).click();
+    clickConfirm(desktop);
+    await card('Kopie.pdf').getByRole('button',{name:'Löschen'}).click();
+    await card('Kopie.pdf').waitFor({state:'hidden'});
+    await desktop.evaluate(() => RP17.syncNow());
+    await phone.evaluate(() => RP17.syncNow());
+    await phone.locator('[data-coaching-list] .card').filter({hasText:'Kopie.pdf'}).waitFor({state:'hidden'});
+    await visible(card('Anlage.pdf'));
+    const other = await connect({viewport:{width:900,height:800}},'b');
+    const object = [...fixture.blobs.keys()][0];
+    const forbidden = await other.evaluate(async ({id,object})=>{
+      RefProCoachFiles.open(id);
+      const {error} = await RefProAuth.client.storage.from('rp-documents').download(object);
+      return Boolean(error) && !document.querySelector('[data-coaching-list]');
+    },{id,object});
+    assert.equal(forbidden,true);
+  } finally { await browser.close(); instance.close(); }
+});
+
+test('reruns the cache-only assignment for EasyRef games added during an in-flight check', {timeout: 45_000}, async () => {
+  const {instance,url} = await server();
+  const executablePath = process.env.REFPRO_CHROMIUM || (existsSync('/usr/bin/chromium') ? '/usr/bin/chromium' : undefined);
+  const browser = await chromium.launch({executablePath,headless:true,args:['--no-sandbox']});
+  const fixture = mocks(), profile = {season:'2026/27',name:'Fiktive Testperson',setup17:{done:true}};
+  fixture.snapshots.set(ids.a,{revision:1,snapshot:{db:{profile,games:[],coaches:[],rules:[],receipts:[],rates:{}},files:{}}});
+  try {
+    const page = await browser.newPage();
+    const errors = [];
+    page.on('pageerror',error=>errors.push(error.message));
+    await page.route('https://ltvfbktnretrccmqotbv.supabase.co/**',fixture.intercept);
+    await page.route('**/api/refpro/**',route=>route.fulfill({json:{games:[],venues:[],logos:[]}}));
+    try { await login(page,url,'a',true); await nav(page,'Profil'); await waitSynced(page); }
+    catch (error) { throw Error(errors.join(' · ') + ' · ' + await page.locator('#main').innerText(),{cause:error}); }
+    await page.evaluate(async () => {
+      const original = RefProOfficial.sync;
+      let finish, seen;
+      const gate = new Promise(resolve=>{finish=resolve;});
+      const runs = [];
+      RefProOfficial.sync = async () => {
+        runs.push(db.games.filter(game=>game.calendarUid).length);
+        if (runs.length===1) await gate;
+        if (runs.length===2) seen(runs);
+        return '';
+      };
+      try {
+        const second = new Promise((resolve,reject) => {
+          seen = resolve;
+          setTimeout(() => reject(Error('The match check did not run again')),4000);
+        });
+        RP17Features.syncOfficial();
+        db.games.push({id:'new-calendar',calendarUid:'new-calendar',date:'2027-01-03',home:'Test Heim',away:'Test Gast'});
+        RP17Features.syncOfficial();
+        finish();
+        if (JSON.stringify(await second) !== '[0,1]') throw Error('Unexpected game list when repeated');
+      } finally { RefProOfficial.sync = original; }
+    });
   } finally { await browser.close(); instance.close(); }
 });

@@ -33,17 +33,26 @@ globalThis.RP17Setup = (() => {
   }
 
   function honorificFields(profile) {
-    const dropdown=(label,key,options,current,placeholder,autocomplete) =>
-      '<label>'+label+'<select name="'+key+'" autocomplete="'+autocomplete+'">' +
-      [''].concat(options).map(value=>'<option value="'+esc(value)+'"'+(value===current?' selected':'')+'>'+esc(value||placeholder)+'</option>').join('') +
+    const dropdown=(label,key,options,current,placeholder,autocomplete, attributes = '') =>
+      '<label>'+label+'<select name="'+key+'" aria-label="'+esc(label)+'" autocomplete="'+autocomplete+'" '+attributes+'>' +
+      [''].concat(options).map(value=>'<option value="'+esc(value)+'"'+(value===current?' selected':'')+'>'+esc(value === 'custom' ? 'Sonstiger Titel' : value||placeholder)+'</option>').join('') +
       '</select></label>';
+    const custom = RefProData.cleanCustomTitle(profile?.customTitle17);
     return '<div class="rp17-fields">'+
       dropdown('Anrede (optional)','salutation17',RefProData.salutations,RefProData.cleanSalutation(profile?.salutation17),'Keine Angabe','off')+
-      dropdown('Titel (optional)','title17',RefProData.titles,RefProData.cleanTitle(profile?.title17),'Kein Titel','honorific-prefix')+'</div>';
+      dropdown('Titel (optional)','title17',[...RefProData.titles,'custom'],custom ? 'custom' : RefProData.cleanTitle(profile?.title17),
+        'Kein Titel','honorific-prefix','onchange="RP17Setup.toggleTitle(this)"') +
+      '<label' + (custom ? '' : ' hidden') + '>Individueller Titel<input name="customTitle17" maxlength="60" value="' +
+      esc(custom) + '"></label></div>';
+  }
+
+  function toggleTitle(select) {
+    select.form.elements.customTitle17.closest('label').hidden = select.value !== 'custom';
   }
 
   function readHonorifics(form) {
     return {title17:RefProData.cleanTitle(form.elements.title17?.value),
+      customTitle17:form.elements.title17?.value === 'custom' ? RefProData.cleanCustomTitle(form.elements.customTitle17?.value) : '',
       salutation17:RefProData.cleanSalutation(form.elements.salutation17?.value)};
   }
 
@@ -306,6 +315,6 @@ globalThis.RP17Setup = (() => {
     ready();
   }
 
-  return {honorificFields,readHonorifics,startFields,toggleStart,readStart,open,back,saveStep,skip,billingMissing,billing,saveBilling,
+  return {honorificFields,readHonorifics,toggleTitle,startFields,toggleStart,readStart,open,back,saveStep,skip,billingMissing,billing,saveBilling,
     tasks,panel,list,resolve,saveCrew,afterSync,ready,validBank};
 })();

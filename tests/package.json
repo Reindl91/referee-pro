@@ -2,7 +2,7 @@
   "name": "refpro-017-tests",
   "private": true,
   "scripts": {
-    "test": "node --test data.test.cjs import.test.cjs season.test.cjs schedule.test.cjs sql.test.cjs worker.test.cjs mail.test.cjs release18.test.cjs",
+    "test": "node --test data.test.cjs import.test.cjs season.test.cjs schedule.test.cjs sql.test.cjs worker.test.cjs mail.test.cjs release18.test.cjs beta-updates.test.cjs",
     "browser": "node --test browser.test.cjs"
   },
   "devDependencies": {

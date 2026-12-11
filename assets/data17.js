@@ -41,11 +41,19 @@ globalThis.RefProData = (() => {
   const salutations = Object.freeze(['Herr','Frau']);
   const cleanTitle = value => titles.includes(value) ? value : '';
   const cleanSalutation = value => salutations.includes(value) ? value : '';
+  const cleanCustomTitle = value => typeof value === 'string' ? value.replace(/[\x00-\x1f\x7f]/g,' ').trim().slice(0,60) : '';
   function titledName(profile) {
     const name=String(profile?.name ?? '').trim();
-    const title=cleanTitle(profile?.title17);
+    const title=cleanTitle(profile?.title17) || cleanCustomTitle(profile?.customTitle17);
     return !name || !title || name.toLocaleLowerCase('de-DE')===title.toLocaleLowerCase('de-DE') ||
       name.toLocaleLowerCase('de-DE').startsWith(title.toLocaleLowerCase('de-DE')+' ') ? name : title+' '+name;
+  }
+
+  function billingName(profile) {
+    const name = titledName(profile);
+    const salutation = cleanSalutation(profile?.salutation17);
+    return name && salutation && !name.toLocaleLowerCase('de-DE').startsWith(salutation.toLocaleLowerCase('de-DE')+' ') ?
+      salutation + ' ' + name : name;
   }
 
   function validPersonalRoute(route) {
@@ -69,8 +77,9 @@ globalThis.RefProData = (() => {
         throw Error('Ungültige Einträge in der Sicherung.');
       }
     }
-    for (const game of result.games) {
-      if (game.documents15?.some(doc => !validId(doc.id))) throw Error('Ungültiger Dokumentenschlüssel.');
+    for (const entry of [...result.games,...result.coaches]) {
+      if (entry.documents15 != null && (!Array.isArray(entry.documents15) ||
+          entry.documents15.some(doc => !plain(doc) || !validId(doc.id)))) throw Error('Ungültiger Dokumentenschlüssel.');
     }
     if (result.personalRoutes17) {
       const routes = result.personalRoutes17;
@@ -90,6 +99,7 @@ globalThis.RefProData = (() => {
       delete profile.password;
       delete profile.currentPassword;
       delete profile.newPassword;
+      if (own(profile,'customTitle17')) profile.customTitle17=cleanCustomTitle(profile.customTitle17);
       if (own(profile,'title17')) profile.title17=cleanTitle(profile.title17);
       if (own(profile,'salutation17')) profile.salutation17=cleanSalutation(profile.salutation17);
     }
@@ -144,7 +154,7 @@ globalThis.RefProData = (() => {
           return value === undefined ? [] : [[key, value]];
         }));
       }
-      const documents = path[0]==='db' && path[1]==='games' && path.length===4 && name==='documents15';
+      const documents = path[0]==='db' && ['games','coaches'].includes(path[1]) && path.length===4 && name==='documents15';
       if (!atomic && (documents || path.length===2 && path[0]==='db' && (before!==undefined || !isExistingRecord))) {
         const a = keyed(before ?? [], name), b = keyed(here, name), c = keyed(there, name);
         if (a && b && c) {
@@ -224,5 +234,5 @@ globalThis.RefProData = (() => {
     return RefProAddress.fromProfile(profile.startAddress17 ? {address17:profile.startAddress17} : profile);
   }
 
-  return {startAddress, safeTree, cleanDb, easyRefLink, taxIdentifier, titles, salutations, cleanTitle, cleanSalutation, titledName, equal, merge, number, round, seasonFor, estimateMinutes, gameFinance, summarize};
+  return {startAddress, safeTree, cleanDb, easyRefLink, taxIdentifier, titles, salutations, cleanTitle, cleanSalutation, cleanCustomTitle, titledName, billingName, equal, merge, number, round, seasonFor, estimateMinutes, gameFinance, summarize};
 })();
