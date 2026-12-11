@@ -277,7 +277,17 @@ if (repo !== 'Reindl91/referee-pro' || ref !== 'refs/heads/test/refpro-0.17-isol
   throw Error('Live Storage fixtures are restricted to the isolated RefPro test branch.');
 }
 if (!management || !cloudflare) throw Error('Isolated provider credentials are unavailable.');
-try { await phase(); }
+try {
+  const state = await post(supabase+rpc+'rp17_beta_public',{apikey:publicKey},
+    'Isolated public registration status',{});
+  if (state?.registration==='invite') {
+    // The pilot is live. Do not write synthetic legal notices, accounts or invitations.
+    // The closed-mode fixture transaction independently retains its original guard.
+    console.log('LIVE_STORAGE_DEFERRED: Pilot registration is open; no synthetic accounts or files were created. Repeat the full live Storage smoke during a closed maintenance window.');
+  } else if (state?.registration==='closed') {
+    await phase();
+  } else throw Error('Unexpected isolated registration status.');
+}
 catch (error) {
   // Errors from JSON/network parsers may include response payloads. Print only our fixed diagnostic labels.
   const message = String(error?.message ?? '');

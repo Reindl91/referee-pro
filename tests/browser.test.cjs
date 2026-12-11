@@ -1529,6 +1529,13 @@ test('creates a personal invitation, opens signup on the iPhone layout and revok
   try {
     const desktop=await browser.newContext();
     await desktop.route('https://ltvfbktnretrccmqotbv.supabase.co/**',intercept);
+    await desktop.route(url+'/api/refpro/beta/invite-mail',async route=>{
+      const data=route.request().postDataJSON();
+      assert.equal(data.email,email);
+      assert.equal(data.firstName,'Test');
+      pending=[target];
+      return route.fulfill({json:{token,accepted:true}});
+    });
     const admin=await desktop.newPage();
     admin.setDefaultTimeout(7500);
     await login(admin,url,'admin');
@@ -1537,7 +1544,7 @@ test('creates a personal invitation, opens signup on the iPhone layout and revok
     await admin.getByRole('button',{name:'Beta-Tester einladen'}).click();
     await visible(admin.locator('#beta-invite-privacy'));
     await admin.getByLabel('E-Mail für Einladung').fill(email);
-    await admin.getByRole('button',{name:'Einladung erstellen'}).click();
+    await admin.getByRole('button',{name:'Einladungslink erstellen'}).click();
     await visible(admin.getByRole('button',{name:'Link kopieren'}));
     const link=await admin.getByLabel('Persönlicher Einladungslink').inputValue();
     assert.equal(link,url+'/#invite='+token);
@@ -1565,6 +1572,11 @@ test('creates a personal invitation, opens signup on the iPhone layout and revok
     await admin.getByRole('button',{name:`Einladung für ${email} widerrufen`}).click();
     await visible(admin.getByText('Keine offenen Einladungen.'));
     assert.equal(await admin.getByRole('button',{name:'Link kopieren'}).count(),0);
+    await admin.getByLabel('E-Mail für Einladung').fill(email);
+    await admin.getByLabel('Vorname (optional für die E-Mail)').fill('Test');
+    await admin.getByRole('button',{name:'Einladung per E-Mail versenden'}).click();
+    await visible(admin.getByText('Einladung vom Maildienst angenommen.',{exact:false}));
+    assert.equal(await admin.getByLabel('Persönlicher Einladungslink').inputValue(),url+'/#invite='+token);
   } finally { await browser.close(); instance.close(); }
 });
 

@@ -49,6 +49,11 @@ async function verifyTestWorker() {
   if (bindings.some(item=>item.name==='SUPABASE_BETA_STORAGE_KEY' && item.type==='secret_text'))
     console.log('Isolated Worker has a server-only Storage binding.');
   else console.warn('TEST_GATE_STORAGE: Set SUPABASE_BETA_STORAGE_KEY on refpro-api-test.');
+  for (const name of ['RESEND_INVITE_API_KEY','RESEND_INVITE_FROM']) {
+    if (!bindings.some(item=>item.name===name && item.type==='secret_text'))
+      throw Error('Missing encrypted invitation mail binding: '+name);
+  }
+  console.log('Both isolated Resend invitation bindings are encrypted.');
   if ((Array.isArray(schedules) ? schedules : schedules?.schedules)?.some(item=>item.cron==='*/15 * * * *'))
     console.log('Isolated Worker cleanup cron verified.');
   else console.warn('TEST_GATE_CRON: Cleanup cron could not be verified.');
@@ -91,6 +96,8 @@ async function deploy() {
     throw new Error('REFPRO_API_TEST already points to a different target. Resolve the conflicting preview binding first.');
   }
 
+  // Check the manually installed encrypted bindings before publishing any change.
+  await verifyTestWorker();
   runWrangler('Isolated Worker deployment', ['deploy', '--config', join(root, 'worker/wrangler.test.toml'), '--name', worker], root);
   if (!existing) {
     const updatedServices = {...services, [binding]: {service: worker, environment: 'production'}};

@@ -8,6 +8,7 @@ const supabase = 'https://ltvfbktnretrccmqotbv.supabase.co';
 const {version} = JSON.parse(await readFile(new URL('../../version.json', import.meta.url), 'utf8'));
 const configSource = await readFile(new URL('../../assets/config17.js', import.meta.url), 'utf8');
 const privacyClient = await readFile(new URL('../../assets/beta17.js', import.meta.url), 'utf8');
+const invitationClient = await readFile(new URL('../../assets/beta-admin17.js', import.meta.url), 'utf8');
 const mailLogo = await readFile(new URL('../../icon-192.png', import.meta.url));
 const context = {};
 runInNewContext(configSource, context);
@@ -23,15 +24,16 @@ async function fetchJSON(url, options = {}) {
 let ready = false;
 for (let attempt = 0; attempt < 10; attempt += 1) {
   try {
-    const [deployed, health, liveConfig, livePrivacyClient] = await Promise.all([
+    const [deployed, health, liveConfig, livePrivacyClient, liveInvitationClient] = await Promise.all([
       fetchJSON(`${preview}/version.json`),
       fetchJSON(`${preview}/api/refpro/health`),
       fetch(`${preview}/assets/config17.js?v=isolated-test-1`, {redirect: 'error', signal: AbortSignal.timeout(12_000)}),
-      fetch(`${preview}/assets/beta17.js?v=018rc3-beta1`, {redirect: 'error', signal: AbortSignal.timeout(12_000)})
+      fetch(`${preview}/assets/beta17.js?v=018rc3-beta1`, {redirect: 'error', signal: AbortSignal.timeout(12_000)}),
+      fetch(`${preview}/assets/beta-admin17.js?v=018rc3-invite-mail1`, {redirect: 'error', signal: AbortSignal.timeout(12_000)})
     ]);
     ready = deployed.status === 200 && deployed.data?.version === version && health.status === 401 &&
       health.data?.message === 'Bitte melde dich erneut an.' && liveConfig.ok && await liveConfig.text() === configSource &&
-      livePrivacyClient.ok && await livePrivacyClient.text() === privacyClient;
+      livePrivacyClient.ok && await livePrivacyClient.text() === privacyClient && liveInvitationClient.ok && await liveInvitationClient.text() === invitationClient;
     if (ready) break;
     console.log(`Waiting for branch preview (version HTTP ${deployed.status}, Worker route HTTP ${health.status}).`);
   } catch {
@@ -42,6 +44,13 @@ for (let attempt = 0; attempt < 10; attempt += 1) {
 assert.ok(ready, 'Pages did not route the preview to the Worker.');
 console.log(`Live branch preview: ${version}, isolated client configuration, Worker route and unauthenticated access checked.`);
 
+const inviteMail = await fetchJSON(`${preview}/api/refpro/beta/invite-mail`);
+assert.equal(inviteMail.status,401,'Invitation mail configuration must not be public.');
+const unauthorizedSend=await fetchJSON(`${preview}/api/refpro/beta/invite-mail`,{
+  method:'POST',headers:{'Content-Type':'application/json'},body:'{}'
+});
+assert.equal(unauthorizedSend.status,401,'Invitation mail must reject anonymous send requests.');
+console.log('Live invitation admin asset and anonymous denial checked. No real email sent by CI.');
 const logo = await fetch(`${preview}/icon-192.png?v=official-1`, {redirect: 'error', signal: AbortSignal.timeout(12_000)});
 assert.ok(logo.ok && logo.headers.get('content-type')?.startsWith('image/png') &&
   mailLogo.equals(Buffer.from(await logo.arrayBuffer())), 'The mail logo URL must deliver the official RefPro PNG.');
