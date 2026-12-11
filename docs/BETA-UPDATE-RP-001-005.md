@@ -16,7 +16,7 @@ Entwicklung auf `feature/rp-001-005` auf Basis des isolierten Beta-Zweigs `test/
 
 Der Scheduler reichte während einer laufenden Prüfung dasselbe Promise zurück. Traf in dieser Zeit ein EasyRef-Import oder eine Rückmeldung über einen aktualisierten Cache ein, wurde kein Folgeabgleich zugesichert. Der Browser-Regressionstest simuliert genau diese Reihenfolge und prüft, dass der zweite Durchlauf die inzwischen hinzugefügte Einteilung sieht. Der bestehende Ende-zu-Ende-Browsertest verwendet eine veröffentlichte U17-Begegnung in einem gespeicherten, pausierten Cache und prüft Zuordnung, Honorar und Abruf auf einem zweiten Gerät. Der Fix fordert keinen zusätzlichen Browser-Run-Abruf an. Er verwendet weiterhin die bestehenden Sperrzeiten und die gemeinsame Cache-Strecke.
 
-Im privaten Konto können zusätzlich die Ladezeit des relevanten DEB-/BEV-Spielplans, die Verfügbarkeit auf dem Gerät und tatsächlich mehrdeutige Spielpaarungen Einfluss haben. Mangels kontobezogener, datensparsam verfügbarer Ablaufprotokolle lässt sich nicht entscheiden, in welchem Umfang einer dieser Faktoren die gemeldete Verzögerung verursacht hat.
+Im privaten Konto können zusätzlich die Ladezeit des relevanten DEB-/BEV-Spielplans, die Verfügbarkeit auf dem Gerät und tatsächlich mehrdeutige Spielpaarungen Einfluss haben. Die Lesekontrolle im isolierten Beta-Projekt zeigte drei Workspaces mit dauerhaft gespeichertem Spielplanabgleich und offiziellen Einteilungen sowie keine gemeldeten Kontosynchronisationsfehler in den letzten 24 Stunden. Die aggregierten Werte erlauben keine Aussage über den konkreten Importvorgang.
 
 ## Prüfung und Datenwirkung
 

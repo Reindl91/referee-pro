@@ -57,7 +57,9 @@ globalThis.RefProTime = (() => {
   }
 
   function summarize(rows, profile, recorded = false, expenses = []) {
-    const prepared = rows.map(row => ({...row, timing:recorded ? actual(row.game) : plan(row.game,profile)}));
+    const eligible = rows.filter(({game}) => !['Abgesagt','Abgelehnt','Verschoben'].includes(game.status) &&
+      !['Abgesagt','Verschoben'].includes(game.result15?.status));
+    const prepared = eligible.map(row => ({...row, timing:recorded ? actual(row.game) : plan(row.game,profile)}));
     const buckets = new Map(), overlapping = new Map();
     for (const row of prepared.sort((a,b) => (a.timing.arrival ?? Infinity) - (b.timing.arrival ?? Infinity))) {
       const game = row.game;
@@ -106,7 +108,7 @@ globalThis.RefProTime = (() => {
       }
     }
     return {total:known ? total : null, arena:arenaKnown ? arena : null, travel:travelKnown ? travel : null,
-      average:known ? total / known : null, missing:rows.length - known,
+      average:known ? total / known : null, missing:eligible.length - known,
       grossHourly:grossTime ? gross * 60 / grossTime : null, netHourly:netTime ? net * 60 / netTime : null};
   }
 

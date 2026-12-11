@@ -62,6 +62,9 @@ test('counts shared travel once, merges overlapping arena times and calculates w
   assert.ok(Math.abs(result.grossHourly - 230/7) < 1e-8);
   assert.ok(Math.abs(result.netHourly - 190/7) < 1e-8);
   assert.equal(RefProTime.summarize(rows,{},true).missing,2);
+  const canceled = RefProData.gameFinance({...game,hours:3,status:'Absolviert',result15:{status:'Abgesagt'}});
+  assert.deepEqual(RefProTime.summarize([canceled],{},true),
+    {total:null,arena:null,travel:null,average:null,missing:0,grossHourly:null,netHourly:null});
   const autoRows = [{...game,id:'c'}, {...second,id:'d',km:100,route17:game.route17}].map(g =>
     RefProData.gameFinance({...g,routeGroup:'',trip17Auto17:true,trip17Origin:'same origin',route17:{...g.route17,destination:'same venue'}}));
   assert.equal(RefProTime.summarize(autoRows,{}).travel,120);
