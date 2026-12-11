@@ -212,7 +212,7 @@ globalThis.RefProSync = (() => {
         const prepared = await prepare(key, value);
         if (!RefProData.equal(prepared.descriptor, descriptor)) throw Error('Eine Datei wurde während des Abgleichs geändert.');
         // Raw bytes use the standard Storage upload path without a multipart Blob wrapper.
-        const {error} = await bucket.upload(path(descriptor), prepared.bytes, {upsert:false, contentType:descriptor.type});
+        const {error} = await bucket.upload(path(descriptor), prepared.bytes, {upsert:false, contentType:descriptor.type, cacheControl:'0'});
         if (error) {
           if (![409,'409'].includes(error.statusCode) && error.status !== 409 && error.error !== 'Duplicate') throw error;
           await downloadFile(key,descriptor);
@@ -227,7 +227,8 @@ globalThis.RefProSync = (() => {
     }
 
     async function downloadFile(key, descriptor) {
-      const blob = RefProAuth.result(await bucket.download(path(descriptor)));
+      // Private documents must be fetched from the origin rather than a previously authorized CDN response.
+      const blob = RefProAuth.result(await bucket.download(path(descriptor),{cacheNonce:crypto.randomUUID()}));
       if (blob.size !== descriptor.size || await hash(await blob.arrayBuffer()) !== descriptor.hash) {
         throw Error('Eine Cloud-Datei ist unvollständig. Der Abgleich wird wiederholt.');
       }

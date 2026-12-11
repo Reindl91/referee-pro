@@ -166,10 +166,37 @@ async function phase() {
     fixtureStarted = true;
     await createFixtures();
     const [pilot,admin] = fixtures;
-    const upload = item=>request(supabase+storage+bucket+item.path,{...item.headers,'Content-Type':'application/pdf'},
+    const upload = item=>request(supabase+storage+bucket+item.path,{...item.headers,'Content-Type':'application/pdf','Cache-Control':'max-age=0'},
       'Isolated authenticated PDF upload',{method:'POST',body:bytes});
-    const stored = (item,path=item.path)=>request(supabase+storage+'authenticated/'+bucket+path,item.headers,'Isolated authenticated file read',
-      {allow:[400,401,403,404]}).then(r=>r.ok);
+    const stored = async (item,path=item.path,fresh=false)=>{
+      const url = supabase+storage+'authenticated/'+bucket+path+(fresh?'?cacheNonce='+randomUUID():'');
+      const r=await request(url,item.headers,'Isolated authenticated file read',{allow:[400,401,403,404]});
+      // Consume the bytes so a real private download, not just its headers, is exercised.
+      if (r.ok) {
+        const downloaded=Buffer.from(await r.arrayBuffer());
+        if (!downloaded.equals(bytes)) throw Error('Live Storage ownership returned unexpected bytes.');
+      } else await r.body?.cancel();
+      return r.ok;
+    };
+    const objectPresent = async item => {
+      const result=await sql(`select exists(select 1 from storage.objects where bucket_id='rp-documents' and name='${item.path}') as present`);
+      if (typeof result?.[0]?.present!=='boolean') throw Error('Live Storage ownership metadata query failed.');
+      return result[0].present;
+    };
+    async function verifyRemoval(removed,kept) {
+      // Independently verify deletion at the origin and ensure the other account is unaffected.
+      if (await objectPresent(removed) || !await objectPresent(kept) ||
+          await stored(removed,removed.path,true) || !await stored(kept,kept.path,true))
+        throw Error('Last reference was not removed without affecting another account.');
+      console.log('Live Storage origin deletion and other account preservation verified.');
+      // CDN invalidation is asynchronous. Do not ignore a previously warmed URL.
+      const deadline=Date.now()+90_000;
+      while (await stored(removed)) {
+        if (Date.now()>=deadline) throw Error('Last reference remains accessible through the original cached URL.');
+        await new Promise(resolve=>setTimeout(resolve,3000));
+      }
+      console.log('Live Storage original cached URL no longer accessible.');
+    }
     const push = (item,revision,files) => item.call('rp17_push',{p_revision:revision,p_snapshot:workspace(files)}).then(data=>{
       if (data.conflict || data.revision!==revision+1) throw Error('Unexpected synthetic workspace revision.');
     });
@@ -189,14 +216,15 @@ async function phase() {
     await push(pilot,2,{});
     const cleared = await prune();
     if (cleared?.done!==true) throw Error('Last reference cleanup did not complete.');
-    if (await stored(pilot) || !await stored(admin)) throw Error('Last reference was not removed without affecting another account.');
+    await verifyRemoval(pilot,admin);
     console.log('Live Storage verified: upload, ownership, shared references and deletion.');
     await upload(pilot);
     await push(pilot,3,{one:file});
     await pilot.call('rp17_beta_deletion');
     const deletion = await post(preview+'/api/refpro/beta/deletion',{Authorization:admin.headers.Authorization},
       'Isolated account deletion',{account:pilot.id,confirmation:'LÖSCHEN'});
-    if (deletion.done!==true || await stored(pilot) || !await stored(admin)) throw Error('Account deletion or separation was not verified.');
+    if (deletion.done!==true) throw Error('Account deletion or separation was not verified.');
+    await verifyRemoval(pilot,admin);
     const profile = await request(supabase+rpc+'rp17_profile',pilot.headers,'Isolated removed account probe',{body:{},allow:[401,403]});
     if (profile.ok && await profile.json()) throw Error('Removed account profile still exists.');
     console.log('Live account deletion and the private EasyRef cache removal step verified; the other account and its file were preserved.');
