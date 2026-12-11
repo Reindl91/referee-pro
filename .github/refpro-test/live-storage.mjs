@@ -19,20 +19,51 @@ runInNewContext(await readFile(new URL('../../assets/config17.js',import.meta.ur
 const publicKey=ctx.RefProConfig.publishableKey;
 
 let lastOperation = 'initialization';
+const safeLabel = value => /^(?:initialization|(?:Isolated|Synthetic fixture|Pages Storage cleanup)[A-Za-z0-9 _]*)$/.test(value) ? value : 'unknown operation';
+class SmokeRequestError extends Error {
+  constructor(label,status,detail) {
+    super(`${safeLabel(label)}: ${status}.`);
+    this.diagnostic = `${safeLabel(label)}: ${status}${detail ? ' ('+detail+')' : ''}`;
+  }
+}
+const safeWorkerCode = data => {
+  const known = ['BETA_DELETION','PROFILE_RESPONSE','PROFILE_TIMEOUT','PROFILE_TRANSPORT','PROFILE_UPSTREAM','PROFILE_RATE','PROFILE_REDIRECT','PAGES_BINDING_MISSING','PAGES_BINDING_FAILED'];
+  if (known.includes(data?.code)) return data.code;
+  const messages = new Map([
+    ['Die serverseitige Datei- und Kontolöschung ist noch nicht eingerichtet.','STORAGE_BINDING_UNAVAILABLE'],
+    ['Die Liste zur Dateilöschung ist ungültig.','INVALID_CLEANUP_BATCH'],
+    ['Bitte melde dich erneut an.','AUTH_REQUIRED'],
+    ['Dein Konto ist nicht freigeschaltet.','ACCOUNT_NOT_ACTIVE'],
+    ['Die Löschung konnte noch nicht abgeschlossen werden.','DELETION_INCOMPLETE']
+  ]);
+  return messages.get(data?.message) ?? 'unclassified response';
+};
 async function request(url, headers, label, {body,method=body===undefined?'GET':'POST',allow=[]}={}) {
   lastOperation = label;
   const payload = typeof body==='object' && !ArrayBuffer.isView(body);
-  const response = await fetch(url,{
-    method,headers:{...(payload && {'Content-Type':'application/json'}),...headers},
-    body:payload?JSON.stringify(body):body,redirect:'error',signal:AbortSignal.timeout(20_000)
-  });
+  let response;
+  try {
+    response = await fetch(url,{
+      method,headers:{...(payload && {'Content-Type':'application/json'}),...headers},
+      body:payload?JSON.stringify(body):body,redirect:'error',signal:AbortSignal.timeout(20_000)
+    });
+  } catch (error) {
+    const kind = ['TypeError','TimeoutError','AbortError','NetworkError'].includes(error?.name) ? error.name : 'transport error';
+    throw new SmokeRequestError(label,kind);
+  }
   if (!response.ok && !allow.includes(response.status)) {
-    await response.body?.cancel();
-    throw Error(`${label}: HTTP ${response.status}.`);
+    let detail;
+    if (url.startsWith(preview+'/api/') && response.headers.get('content-type')?.includes('application/json')) {
+      detail = safeWorkerCode(await response.json().catch(()=>null));
+    } else await response.body?.cancel();
+    throw new SmokeRequestError(label,'HTTP '+response.status,detail);
   }
   return response;
 }
-const post = (url,headers,label,body) => request(url,headers,label,{body}).then(r=>r.json());
+const post = (url,headers,label,body) => request(url,headers,label,{body}).then(async r=>{
+  try { return await r.json(); }
+  catch { throw new SmokeRequestError(label,'invalid JSON response'); }
+});
 const supHeaders = (token,key=publicKey) => ({apikey:key,Authorization:'Bearer '+token});
 const managementHeaders = {Authorization:'Bearer '+management};
 const cloudHeaders = {Authorization:'Bearer '+cloudflare};
@@ -145,14 +176,19 @@ async function phase() {
     const prune = ()=>post(preview+'/api/refpro/documents/cleanup',{Authorization:pilot.headers.Authorization},'Pages Storage cleanup',{});
     await upload(pilot);
     await upload(admin);
+    console.log('Live authenticated PDF uploads verified for both isolated accounts.');
     await push(pilot,0,{first:file,second:file});
     await push(admin,0,{keep:file});
     if (await stored(pilot,admin.path) || !await stored(pilot)) throw Error('Live Storage ownership check failed.');
+    console.log('Live private file ownership verified.');
     await push(pilot,1,{second:file});
-    await prune();
+    const retained = await prune();
+    if (retained?.done!==true) throw Error('A remaining reference cleanup did not complete.');
+    console.log('Live cleanup with a remaining reference completed.');
     if (!await stored(pilot)) throw Error('A remaining reference did not protect the file.');
     await push(pilot,2,{});
-    await prune();
+    const cleared = await prune();
+    if (cleared?.done!==true) throw Error('Last reference cleanup did not complete.');
     if (await stored(pilot) || !await stored(admin)) throw Error('Last reference was not removed without affecting another account.');
     console.log('Live Storage verified: upload, ownership, shared references and deletion.');
     await upload(pilot);
@@ -205,7 +241,7 @@ catch (error) {
   // Errors from JSON/network parsers may include response payloads. Print only our fixed diagnostic labels.
   const message = String(error?.message ?? '');
   const fixed = /^(?:(?:Isolated|Synthetic fixture|Pages Storage cleanup)[A-Za-z0-9 _]+: HTTP [0-9]+\.|(?:A server key|Unexpected isolated|Fixture identity|No isolated|Live Storage ownership|A remaining reference|Last reference|Account deletion|Removed account)[A-Za-z0-9 .'-]+)$/;
-  const safeOperation = /^(?:initialization|(?:Isolated|Synthetic fixture|Pages Storage cleanup)[A-Za-z0-9 _]+)$/.test(lastOperation) ? lastOperation : 'unknown operation';
-  console.error('TEST_GATE_LIVE_STORAGE: '+(fixed.test(message)?message:'The isolated Storage test could not be completed.')+' [last operation: '+safeOperation+']');
+  const diagnostic = error instanceof SmokeRequestError ? error.diagnostic : fixed.test(message) ? message : 'The isolated Storage test could not be completed.';
+  console.error('TEST_GATE_LIVE_STORAGE: '+diagnostic+' [last operation: '+safeLabel(lastOperation)+']');
   process.exitCode = 1;
 }
