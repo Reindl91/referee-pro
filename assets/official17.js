@@ -235,6 +235,10 @@ globalThis.RefProOfficial = (() => {
     const account = RP17.uid;
     await cacheRead();
     if (!RP17.active() || account !== RP17.uid) return '';
+    if (!db.games.some(eligible)) {
+      const repriced = reprice && (RP17.canAssign() || explicit) ? RefProAssignments.reprice() : 0;
+      return repriced ? repriced + ' Honorare aktualisiert.' : 'Keine offenen Ergebnisse zum Abgleich.';
+    }
     // Match immediately on the device, even while the next Worker fetch is pending.
     let summary = reconcile(false, explicit);
     if (db.games.some(eligible)) {

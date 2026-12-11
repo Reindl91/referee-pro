@@ -1,5 +1,5 @@
 const BUILD = '0.18.0-rc.2';
-const SHELL_CACHE = `refpro-shell-${BUILD}`;
+const SHELL_CACHE = `refpro-shell-${BUILD}-2`;
 const SHELL_PATHS = [
   './', './admin/', './manifest.json',
   './icon-192.png', './icon-512.png', './apple-touch-icon.png',
