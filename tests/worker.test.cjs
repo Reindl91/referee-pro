@@ -267,7 +267,8 @@ test('worker checks account roles, retires routing endpoints and reports upstrea
     assert.equal(healthData.workerVersion,'version-fixture');
     assert.equal(healthData.schedule.browserWorkerTokenPresent,true);
     assert.ok(!JSON.stringify(healthData).includes('test-upstream-secret'));
-    assert.deepEqual(Object.keys(healthData.quotas).sort(), ['calendar', 'deb', 'logos']);
+    assert.deepEqual(Object.keys(healthData.quotas).sort(), ['calendar', 'deb', 'inviteMail', 'logos']);
+    assert.equal(healthData.quotas.inviteMail.limit,10);
     assert.equal(healthData.routing, undefined);
     assert.equal(healthData.routingMetrics, undefined);
     assert.equal(healthData.browserRun.usedSeconds, 0);
