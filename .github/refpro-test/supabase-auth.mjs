@@ -52,6 +52,34 @@ function validateConfig(config) {
   if (failed.length) throw new Error(`Test configuration needs adjustment: ${failed.join(', ')}.`);
 }
 
+async function verifyResendTracking(config) {
+  // The domain can be shared with production. This check is read-only.
+  const key = process.env.RESEND_DOMAIN_READ_KEY || config.smtp_pass;
+  if (typeof key !== 'string' || !/^re_[a-z0-9_-]+$/i.test(key)) {
+    console.warn('TEST_GATE_RESEND_TRACKING: Resend domain-read access is unavailable.');
+    return;
+  }
+  try {
+    const domains = await fetch('https://api.resend.com/domains?limit=100', {
+      headers:{Authorization:'Bearer '+key},redirect:'error',signal:AbortSignal.timeout(10_000)
+    });
+    if (!domains.ok) throw Error();
+    const senderDomain = config.smtp_admin_email.split('@').at(-1).toLowerCase();
+    const domain = (await domains.json()).data.find(entry=>entry.name.toLowerCase()===senderDomain);
+    if (!domain || !/^[a-f0-9-]{36}$/i.test(domain.id)) throw Error();
+    const response = await fetch('https://api.resend.com/domains/'+domain.id, {
+      headers:{Authorization:'Bearer '+key},redirect:'error',signal:AbortSignal.timeout(10_000)
+    });
+    if (!response.ok) throw Error();
+    const flags = await response.json();
+    if (flags.open_tracking === false && flags.click_tracking === false)
+      console.log('Resend opening and click tracking are disabled for the isolated sender.');
+    else console.warn('TEST_GATE_RESEND_TRACKING: Opt-out flags have not been verified for the isolated sender.');
+  } catch {
+    console.warn('TEST_GATE_RESEND_TRACKING: Sender domain configuration could not be verified.');
+  }
+}
+
 async function sync() {
   if (repo !== 'Reindl91/referee-pro' || ref !== 'refs/heads/test/refpro-0.17-isolated') {
     throw new Error('Supabase mail administration is restricted to the isolated RefPro test branch.');
@@ -59,14 +87,20 @@ async function sync() {
   if (!token) throw new Error('Set SUPABASE_ACCESS_TOKEN in the GitHub environment refpro-test.');
   const before = await request('GET');
   validateConfig(before);
+  console.log('Supabase compromised-password check: '+(before.password_hibp_enabled===true?'enabled':'not enabled')+
+    '; minimum password length: '+(Number.isInteger(before.password_min_length)?before.password_min_length:'not reported')+'.');
+  await verifyResendTracking(before);
   console.log('Test project: Site URL, redirect URLs, email confirmation and Resend SMTP settings verified.');
 
   const templates = buildMailTemplates(site);
   const changes = Object.fromEntries(Object.entries(templates).filter(([field, value]) => before[field] !== value));
+  if (Number.isInteger(before.password_min_length) && before.password_min_length < 8) changes.password_min_length = 8;
   if (Object.keys(changes).length) {
     await request('PATCH', changes);
     const after = await request('GET');
     validateConfig(after);
+    if (changes.password_min_length && after.password_min_length !== 8)
+      throw Error('Supabase did not persist the isolated password minimum.');
     if (!Object.entries(templates).every(([field, value]) => after[field] === value)) {
       throw new Error('Supabase did not return the expected saved subjects and templates.');
     }

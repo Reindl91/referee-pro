@@ -137,7 +137,10 @@ const RP17 = (() => {
     input.spellcheck = false;
     input.readOnly = false;
     protectedInputs.set(row, input);
-    if (row.closest('#main')) dirty = true;
+    if (row.closest('#rp17-profile-form')) {
+      dirty = true;
+      row.closest('form').dataset.dirty = 'true';
+    }
     button.hidden = true;
     input.focus();
   }
@@ -160,6 +163,68 @@ const RP17 = (() => {
     }
   }
 
+  function settingsGroup(key, title, description, body) {
+    return '<details class="rp18-settings-group" data-settings-group="' + key + '"><summary><span><strong>' +
+      title + '</strong><small>' + description + '</small></span></summary><div class="rp18-settings-body">' +
+      body + '</div></details>';
+  }
+
+  function profileSettings() {
+    const p = db.profile;
+    const maps = [['auto', 'Automatisch nach Gerät'], ['apple', 'Apple Karten'], ['google', 'Google Maps']];
+    const costs = [['Spesen', 'spesen', 0], ['Reinigung', 'cleaning', 10],
+      ['Verbandsabgaben', 'dues', 3], ['Schleifen', 'sharpening', 8]];
+    const euro = 'min="0" step="0.01" inputmode="decimal"';
+    return '<h1>Profil &amp; Einstellungen</h1><form id="rp17-profile-form" class="rp18-settings-form" method="post" autocomplete="off" onsubmit="RP17.saveProfile(event)">' +
+      settingsGroup('personal', 'Persönliche Daten', 'Name, Profilbild und Kontakt',
+        '<button type="button" class="secondary" onclick="RefProProfile.edit()">Profilbild bearbeiten</button>' +
+        field('Name', 'name', p.name, 'text', 'autocomplete="name"') +
+        field('Kontakt-E-Mail (optional)', 'contactEmail', p.email, 'email', 'inputmode="email" autocapitalize="off"') +
+        field('Telefon (optional)', 'phone', p.phone, 'tel', 'autocomplete="tel"') +
+        '<p class="muted">Die Anschrift kannst du für Abrechnungen und als Startadresse verwenden.</p>' + RefProAddress.fields('profile', p)) +
+      settingsGroup('referee', 'Schiedsrichterdaten', 'Verband, Schiedsrichterpass und Saison',
+        field('Verband (optional)', 'association', p.association) +
+        field('Schiedsrichterpass (optional)', 'licenseNumber', p.pass) + field('Aktuelle Saison', 'season', p.season)) +
+      settingsGroup('calendar', 'Kalender und Verbindungen', 'EasyRef-Kalenderlink',
+        RP17.sensitiveField('calendar') + RP17Features.calendarSettings()) +
+      settingsGroup('travel', 'Fahrten', 'Startadresse, Karten-App und Kilometersatz',
+        '<p class="muted">Ohne abweichende Startadresse verwendet RefPro deine Anschrift, sofern du eine hinterlegt hast.</p>' +
+        RP17Setup.startFields(p) + '<label>Bevorzugte Karten-App<select name="mapsPreference17">' +
+        maps.map(([key, title]) => '<option value="' + key + '"' + ((p.mapsPreference17 || 'auto') === key ? ' selected' : '') + '>' + title + '</option>').join('') +
+        '</select></label>' + field('Eigene Kosten €/km', 'cost', p.cost, 'number', euro)) +
+      settingsGroup('billing', 'Abrechnungsdaten', 'Freiwillige Bank- und Steuerangaben',
+        field('IBAN (freiwillig)', 'iban', p.iban, 'text', 'autocomplete="off" autocapitalize="characters" spellcheck="false"') +
+        field('Kontoinhaber (optional)', 'accountHolder', p.accountHolder) +
+        field('BIC (optional)', 'bic', p.bic) + RP17.sensitiveField('tax') +
+        '<details class="rp17-secondary-actions"><summary>Weitere Ausgaben je Einsatz</summary>' +
+        costs.map(([label, key, fallback]) => field(label + ' je Spiel €', key, p[key] ?? fallback, 'number', euro)).join('') + '</details>') +
+      '<div class="rp18-settings-save"><button>Speichern</button><p data-profile-save-status role="status"></p></div></form>';
+  }
+
+  function profileTools() {
+    const legacyRates = Object.keys(db.rates).length ? '<details class="card"><summary>Manuelle Honorarsätze aus früheren Versionen</summary>' +
+      '<form onsubmit="rates(event)">' + Object.entries(db.rates).map(([k, v]) =>
+        field(esc(k), 'r:' + k, v, 'number', 'min="0" step="0.01" inputmode="decimal"')).join('') +
+      '<button>Speichern</button></form></details>' : '';
+    return settingsGroup('assignments', 'Meine Standardeinsätze', 'System, Funktion und persönliche Honorarsätze',
+      RefProAssignments.profilePanel() + personalRatesPanel15() + legacyRates) +
+      settingsGroup('routes', 'Persönliche Strecken', 'Gespeicherte Entfernungen zu Eishallen', RP17Trips.profilePanel()) +
+      settingsGroup('app', 'App und Updates', 'Einrichtung und installierte Version',
+        '<p class="muted">RefPro ' + RP17Beta.build + '</p><div class="row"><button onclick="update12()">Auf Aktualisierungen prüfen</button>' +
+        (active() ? '<button class="secondary" onclick="if(RP17.mayNavigate())RP17Setup.open()">Einrichtungsassistent öffnen</button>' : '') + '</div>' +
+        '<p class="muted">Zentrale Inhalte · ' + esc(central15?.version || 'Version nicht verfügbar') + '</p>' +
+        '<button class="secondary" onclick="sync15(true)">Inhalte aktualisieren</button>') +
+      settingsGroup('account', 'Konto und Datenschutz', 'Anmeldung, Synchronisation, Sicherungen und Hilfe',
+        accountPanel() + RP17Beta.panel() + '<section class="card"><h2>Datensicherung</h2>' +
+        '<p>Die vollständige Datensicherung enthält persönliche Daten, Unterschriften und gespeicherte Dateien. Bewahre sie geschützt auf.</p>' +
+        '<div class="row"><button onclick="backup15()">Vollständige Sicherung exportieren</button>' +
+        '<button class="secondary" onclick="backup()">Nur Daten (JSON)</button>' +
+        '<button class="secondary" onclick="document.querySelector(&quot;#restore&quot;).click()">Importieren</button></div>' +
+        '<p class="muted">Du kannst auch eine bereits vorhandene private Migrationsdatei importieren.</p>' +
+        '<input hidden type="file" id="restore" accept=".json" onchange="restore15(this)">' +
+        (db.backupAlternatives17?.length ? '<button class="secondary" onclick="RP17.backupReview()">Abweichungen aus Datensicherung prüfen</button>' : '') + '</section>');
+  }
+
   function saveProfile(event) {
     event.preventDefault();
     const form = event.currentTarget;
@@ -167,7 +232,11 @@ const RP17 = (() => {
     status.textContent = '';
     const tax = readSensitive(form, 'tax');
     const calendar = readSensitive(form, 'calendar');
-    if (!tax.ok || !calendar.ok) return;
+    if (!tax.ok || !calendar.ok) {
+      const invalid = form.querySelector('[aria-invalid=true]');
+      if (invalid) { invalid.closest('[data-settings-group]').open = true; invalid.focus(); }
+      return;
+    }
     const values = Object.fromEntries(new FormData(form));
     RefProAddress.applyFields(form, values);
     values.email = values.contactEmail.trim();
@@ -176,6 +245,8 @@ const RP17 = (() => {
     delete values.licenseNumber;
     if (tax.value !== undefined) values.taxId = tax.value;
     if (!RP17Setup.validBank(values,db.profile)) {
+      form.elements.iban.closest('[data-settings-group]').open = true;
+      form.elements.iban.focus();
       status.textContent = 'Bitte gib eine gültige IBAN ein oder lass das Feld leer.';
       return;
     }
@@ -183,8 +254,12 @@ const RP17 = (() => {
       values.givenName17 = null;
       values.familyName17 = null;
     }
-    const start = RP17Setup.readStart(form);
-    if (!start.ok) { status.textContent = start.message; return; }
+    const start = RP17Setup.readStart(form, db.profile);
+    if (!start.ok) {
+      form.elements.differentStart17.closest('[data-settings-group]').open = true;
+      status.textContent = start.message;
+      return;
+    }
     Object.assign(values, start.values);
     delete values.differentStart17;
     for (const key of Object.keys(values).filter(key => key.startsWith('start17_'))) delete values[key];
@@ -283,18 +358,15 @@ const RP17 = (() => {
     RP17Beta.activity(state);
     const label = $('#rp17-sync-status');
     if (label) label.textContent = text;
-    const review = $('#rp17-conflict');
-    if (review) review.hidden = state !== 'conflict';
     const prompt = $('#rp17-conflict-banner');
-    if (prompt) prompt.hidden = state !== 'conflict' || tab === 'Profil';
+    if (prompt) prompt.hidden = state !== 'conflict';
   }
 
   function accountPanel() {
     if (!uid) return '<div class="card"><h2>RefPro-Konto</h2><p>Mit einem Konto kannst du deine Daten und Belege auf mehreren Geräten verwenden.</p><button onclick="RP17.openAuth()">Anmelden oder registrieren</button></div>';
     return '<div class="card"><h2>RefPro-Konto</h2><p>' + esc(login?.user.email) +
       '</p><p id="rp17-sync-status" role="status">' + esc(message) + '</p><div class="row"><button onclick="RP17.syncNow()">Jetzt abgleichen</button>' +
-      '<button id="rp17-conflict" class="secondary" onclick="RP17.review()" ' + (syncState === 'conflict' ? '' : 'hidden') + '>Konflikte prüfen</button>' +
-      (account?.role === 'admin' ? '<a class="btn secondary" href="./admin/">Administration</a>' : '') +
+      (account?.role === 'admin' ? '<a class="btn secondary" href="./admin/" onclick="return RP17.mayNavigate()">Administration</a>' : '') +
       (passkeys ? '<button class="secondary" onclick="RP17.registerPasskey()">Passkey hinzufügen</button>' : '') +
       '<button class="secondary" onclick="RP17.signOut()">Abmelden</button></div>' +
       '<details><summary>Passwort und Sitzungen</summary><div class="row"><button type="button" class="secondary" ' +
@@ -314,7 +386,7 @@ const RP17 = (() => {
     return '<h1>' + (isLogin ? 'Bei RefPro anmelden' : isSignUp ? 'RefPro-Konto erstellen' : 'Passwort zurücksetzen') +
       '</h1><form id="rp17-auth-form" method="post" onsubmit="RP17.authSubmit(event)">' +
       field('E-Mail-Adresse', 'email', '', 'email', 'required autocomplete="username" autocapitalize="off"') + password +
-      (isLogin ? '<label class="rp17-check"><input name="remember" type="checkbox" checked> Angemeldet bleiben</label>' : '') +
+      (isLogin ? '<label class="rp17-check"><input name="remember" type="checkbox"> Angemeldet bleiben</label>' : '') +
       (isSignUp && registration === 'invite' ? (inviteCode ? '<p>Persönliche Einladung erkannt. Verwende die E-Mail-Adresse, an die sie gerichtet ist.</p>' :
         field('Einladungscode','invite','','text','required maxlength="64" autocomplete="off"')) : '') +
       (isSignUp ? '<details><summary>Profilbild auswählen (optional)</summary>' + RefProProfile.picker() + '</details>' : '') +
@@ -364,12 +436,19 @@ const RP17 = (() => {
       }
       return;
     }
+    const profileDraft = tab === 'Profil' && dirty ? $('#rp17-profile-form[data-dirty=true]') : null;
+    const openSettings = tab === 'Profil' ? [...document.querySelectorAll('#main [data-settings-group][open]')]
+      .map(row => row.dataset.settingsGroup) : [];
     legacyRender();
     if (tab === 'Home' && uid && RefProProfile.firstName(db.profile))
       $('#main h1')?.insertAdjacentHTML('afterend', '<p class="rp18-greeting">Servus, ' + esc(RefProProfile.firstName(db.profile)) + '!</p>');
-    if (tab === 'Profil') $('#main h1')?.insertAdjacentHTML('afterend', accountPanel());
+    if (tab === 'Profil') {
+      if (profileDraft) $('#rp17-profile-form')?.replaceWith(profileDraft);
+      $('#main').insertAdjacentHTML('beforeend', profileTools());
+      for (const row of $('#main').querySelectorAll('[data-settings-group]')) row.open = openSettings.includes(row.dataset.settingsGroup);
+    }
     if (syncState === 'conflict' || uid) $('#main').insertAdjacentHTML('afterbegin',
-      '<p id="rp17-conflict-banner" class="card rp14-warning" ' + (syncState !== 'conflict' || tab === 'Profil' ? 'hidden' : '') +
+      '<p id="rp17-conflict-banner" class="card rp14-warning" ' + (syncState !== 'conflict' ? 'hidden' : '') +
       '>Gleichzeitige Änderungen benötigen deine Auswahl. <button class="secondary" onclick="RP17.review()">Konflikte prüfen</button></p>');
     if (!uid && tab === 'Home') $('#main').insertAdjacentHTML('afterbegin', '<div class="card rp17-login-call"><b>Lokal auf diesem Gerät</b> <button class="secondary" onclick="RP17.openAuth()">Anmelden</button></div>');
   }
@@ -563,6 +642,7 @@ const RP17 = (() => {
   }
 
   async function signOut() {
+    if (!mayNavigate()) return;
     if (uid && syncState !== 'ok' && syncState !== 'working' && !confirm('Der letzte Abgleich war noch nicht abgeschlossen. Trotzdem abmelden?')) return;
     loggingOut = true;
     sessionStorage.removeItem(recoveryKey);
@@ -690,6 +770,28 @@ const RP17 = (() => {
       if (calendar) database.calendar17 = calendar;
       await takeover(database, await RefProSync.listFiles(''), true, true);
     } catch (error) { alert('Übernahme fehlgeschlagen. ' + error.message); }
+  }
+
+  async function removeFiles(keys, removeReferences) {
+    const previous = structuredClone(db), next = structuredClone(db);
+    removeReferences(next);
+    try {
+      if (uid) {
+        if (!active() || !engine) throw Error();
+        await engine.importData(next, keys.map(name => [name, undefined]), previous);
+      } else {
+        for (const name of keys) await RefProSync.file('', 'readwrite', name);
+        db = next;
+        if (!save()) {
+          db = previous;
+          throw Error();
+        }
+      }
+      return true;
+    } catch {
+      alert('Die Löschung konnte nicht gespeichert werden. Bitte versuche es erneut.');
+      return false;
+    }
   }
 
   async function restoreBackup(input) {
@@ -892,11 +994,18 @@ const RP17 = (() => {
     });
     document.addEventListener('visibilitychange', resume);
     document.addEventListener('input', event => {
-      if (active() && event.target.closest('#main form')) dirty = true;
+      const profileForm = event.target.closest('#rp17-profile-form');
+      if (profileForm && !event.target.matches('[name], [data-profile-field] textarea')) return;
+      if (profileForm) profileForm.dataset.dirty = 'true';
+      if (profileForm || active() && event.target.closest('#main form')) dirty = true;
     });
+    document.addEventListener('invalid', event => {
+      const row = event.target.closest('#rp17-profile-form [data-settings-group]');
+      if (row) row.open = true;
+    }, true);
     document.addEventListener('submit', event => {
       if (event.target.closest('#main form') && !event.target.matches('#rp17-profile-form')) {
-        dirty = false;
+        dirty = Boolean($('#rp17-profile-form[data-dirty=true]'));
         engine?.schedule();
       }
     }, true);
@@ -926,7 +1035,7 @@ const RP17 = (() => {
 
   return {
     active, boot, mayNavigate, authSubmit, openAuth, registrationLoaded, useLocal, verifyLink, cancelLink, changePassword, accountAction, checkAccount, signOut,
-    passkeyLogin, registerPasskey, calendarLink, saveCalendar, sensitiveField, editSensitive, readSensitive, saveProfile, storeProfile, viewReady, canAssign, fileStatus, refreshFileStatuses, importLocal, review, resolve, backupReview, useBackupItem, exportFile,
+    passkeyLogin, registerPasskey, calendarLink, saveCalendar, sensitiveField, editSensitive, readSensitive, profileSettings, saveProfile, storeProfile, viewReady, canAssign, fileStatus, refreshFileStatuses, importLocal, review, resolve, backupReview, useBackupItem, exportFile, removeFiles,
     queueSync: () => engine?.schedule(), syncNow: () => engine?.run(undefined, true), showSync, get nowActive() { return unlocked; }, get uid() { return uid; }
   };
 })();

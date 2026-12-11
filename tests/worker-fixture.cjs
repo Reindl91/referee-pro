@@ -15,8 +15,9 @@ function budgetFixture(Budget, env, dayKey = name => name) {
             if (typeof key === 'string') values.set(key, value);
             else for (const [name, data] of Object.entries(key)) values.set(name, data);
           },
-          async list({prefix}) { return new Map([...values].filter(([key])=>key.startsWith(prefix))); },
-          async delete(keys) { for (const key of keys) values.delete(key); },
+          async list({prefix = ''} = {}) { return new Map([...values].filter(([key])=>key.startsWith(prefix))); },
+          async delete(keys) { for (const key of [].concat(keys)) values.delete(key); },
+          async deleteAll() { values.clear(); },
           transaction(action) {
             const result = queue.then(() => action(storage));
             queue = result.catch(() => {});

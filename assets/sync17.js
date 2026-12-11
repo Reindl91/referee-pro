@@ -282,6 +282,11 @@ globalThis.RefProSync = (() => {
           const pushed = await RefProAuth.request('rp17_push', {p_revision: revision, p_snapshot: data});
           if (pushed.conflict) continue;
           revision = pushed.revision;
+          const kept = new Set(Object.values(data.files).map(file => file.hash));
+          if ([...remoteHashes].some(hash => !kept.has(hash))) {
+            // The committed manifest is authoritative. The scheduled Worker retries if this request fails.
+            RefProAuth.service('documents/cleanup', {}).catch(() => {});
+          }
         }
         if (!canApply() || !RefProData.equal(local, await current())) {
           // Incorporate the acknowledged write before the next retry. A genuine overlapping edit still opens review.
@@ -339,8 +344,12 @@ globalThis.RefProSync = (() => {
       const clean = RefProData.cleanDb(database);
       const changes = [];
       for (const [key, value] of files) {
-        const {descriptor} = await prepare(key, value);
-        changes.push({key,value,descriptor});
+        if (!validKey(key)) throw Error('Ungültiger Dateiname im privaten Speicher.');
+        if (value === undefined) changes.push({key});
+        else {
+          const {descriptor} = await prepare(key, value);
+          changes.push({key,value,descriptor});
+        }
       }
       const execute = () => fileLock(uid, async () => {
         const latest = RefProData.cleanDb(readDb());

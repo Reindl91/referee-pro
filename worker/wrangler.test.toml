@@ -22,6 +22,9 @@ DEB_QUEUE_INTERVAL_MINUTES = "5"
 ENABLE_CLUB_LOGOS = "false"
 CALENDAR_DAILY_LIMIT = "10"
 
+[triggers]
+crons = ["*/15 * * * *"]
+
 [browser]
 binding = "BROWSER"
 

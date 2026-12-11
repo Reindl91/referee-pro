@@ -32,6 +32,28 @@ async function projectRequest(method, body) {
   return payload.result;
 }
 
+async function verifyTestWorker() {
+  const script = `https://api.cloudflare.com/client/v4/accounts/${account}/workers/scripts/${worker}`;
+  async function read(subpath) {
+    const response = await fetch(script + subpath, {
+      headers:{Authorization:`Bearer ${token}`},redirect:'error',signal:AbortSignal.timeout(15_000)
+    });
+    if (!response.ok) return null;
+    return (await response.json()).result;
+  }
+  const [settings,schedules] = await Promise.all([read('/settings'),read('/schedules')]);
+  const bindings = settings?.bindings;
+  if (!bindings?.some(item=>item.name==='SUPABASE_URL' && item.text==='https://ltvfbktnretrccmqotbv.supabase.co')) {
+    throw Error('Could not verify the isolated Supabase Worker binding.');
+  }
+  if (bindings.some(item=>item.name==='SUPABASE_BETA_STORAGE_KEY' && item.type==='secret_text'))
+    console.log('Isolated Worker has a server-only Storage binding.');
+  else console.warn('TEST_GATE_STORAGE: Set SUPABASE_BETA_STORAGE_KEY on refpro-api-test.');
+  if ((Array.isArray(schedules) ? schedules : schedules?.schedules)?.some(item=>item.cron==='*/15 * * * *'))
+    console.log('Isolated Worker cleanup cron verified.');
+  else console.warn('TEST_GATE_CRON: Cleanup cron could not be verified.');
+}
+
 function checkProject(data) {
   if (data?.name !== project || data.subdomain !== 'ref-pro-7k9.pages.dev' || data.production_branch !== 'main' ||
       !data.deployment_configs?.preview || !data.deployment_configs.production) {
@@ -75,6 +97,7 @@ async function deploy() {
     await projectRequest('PATCH', {deployment_configs: {preview: {services: updatedServices}}});
   }
   await provisionIsolatedDeb({account, token});
+  await verifyTestWorker();
   const after = await projectRequest('GET');
   checkProject(after);
   const actualServices = after.deployment_configs.preview.services ?? {};

@@ -22,10 +22,12 @@ globalThis.RP17Setup = (() => {
     input.form.querySelector('[data-start-fields]').hidden = !input.checked;
   }
 
-  function readStart(form) {
+  function readStart(form, previous) {
     const field = form.elements.differentStart17;
     if (!field) return {ok:true, values:{}};
     const startAddress17 = field.checked ? RefProAddress.cleanAddress(Object.fromEntries(Object.keys(addressLabels).map(key => [key,form.elements['start17_' + key].value]))) : null;
+    if (previous && field.checked === Boolean(previous.startAddress17) &&
+        (!field.checked || RefProData.equal(startAddress17,RefProData.startAddress(previous)))) return {ok:true, values:{}};
     return field.checked && !RefProAddress.fullAddress(startAddress17) ?
       {ok:false, message:'Bitte gib die abweichende Startadresse vollständig ein.'} : {ok:true, values:{startAddress17}};
   }
@@ -60,12 +62,15 @@ globalThis.RP17Setup = (() => {
     () => bankFields(profile) + '<h3>EasyRef-Kalender (optional)</h3><p>Öffne in EasyRef den Kalender deiner Einteilungen und kopiere den persönlichen Link zum Kalenderabo (ICS). Wähle hier „EasyRef-Link bearbeiten“ und füge ihn ein. Halte den Link privat. RefPro kann darüber deine Einteilungen übernehmen.</p>' +
       RP17.sensitiveField('calendar') + associationFields(profile), () => ''];
     show('<h2>RefPro einrichten</h2><p class="muted">Schritt ' + (step + 1) + ' von ' + steps.length + '</p>' +
+      '<p>Alle Angaben sind freiwillig. Du kannst direkt starten und sie bei Bedarf im Profil ergänzen.</p>' +
       '<progress max="' + steps.length + '" value="' + (step + 1) + '" aria-label="Einrichtungsfortschritt"></progress>' +
       (step === 2 ? RefProAssignments.profilePanel() : '<h3>' + steps[step] + '</h3>') +
       '<form autocomplete="off" onsubmit="RP17Setup.saveStep(event,' + step + ')">' + html[step]() +
       '<p data-setup-message role="status"></p><div class="row"><button>' +
       (step === steps.length - 1 ? 'Einrichtung abschließen' : 'Speichern und weiter') + '</button>' +
       (step ? '<button type="button" class="secondary" onclick="RP17Setup.back(' + step + ')">Zurück</button>' : '') +
+      (step < steps.length - 1 ? '<button type="button" class="secondary" onclick="RP17Setup.skip(' + (step + 1) + ',this)">Schritt überspringen</button>' : '') +
+      '<button type="button" class="secondary" onclick="RP17Setup.skip(0,this)">Jetzt ohne weitere Angaben starten</button>' +
       '<button type="button" class="secondary" onclick="RP17Dialog.dismiss()">Später fortsetzen</button></div></form>');
   }
 
@@ -114,6 +119,17 @@ globalThis.RP17Setup = (() => {
     render();
     if (done) closeModal();
     else open(step + 1);
+  }
+
+  function skip(next, button) {
+    if (!RP17Dialog.confirmDiscard()) return;
+    if (!RP17.storeProfile({setup17:{step:next, done:!next}})) {
+      button.form.querySelector('[data-setup-message]').textContent = 'Der Einrichtungsstand konnte nicht gespeichert werden.';
+      return;
+    }
+    if (next) open(next);
+    else closeModal();
+    render();
   }
 
   function back(step) {
@@ -275,6 +291,6 @@ globalThis.RP17Setup = (() => {
     ready();
   }
 
-  return {startFields,toggleStart,readStart,open,back,saveStep,billingMissing,billing,saveBilling,
+  return {startFields,toggleStart,readStart,open,back,saveStep,skip,billingMissing,billing,saveBilling,
     tasks,panel,list,resolve,saveCrew,afterSync,ready,validBank};
 })();

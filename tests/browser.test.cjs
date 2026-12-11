@@ -151,7 +151,16 @@ function mocks() {
 }
 
 const visible = async locator => locator.waitFor({state: 'visible', timeout: 15_000});
-const nav = (page, name) => page.locator('#nav').getByRole('button', {name:new RegExp(name,'i')}).click();
+async function openProfileGroups(page, ...groups) {
+  for (const group of groups) {
+    const details = page.locator('[data-settings-group="' + group + '"]');
+    if (await details.count() && (await details.getAttribute('open')) === null) await details.locator(':scope > summary').click();
+  }
+}
+async function nav(page, name) {
+  await page.locator('#nav').getByRole('button', {name:new RegExp(name,'i')}).click();
+  if (name === 'Profil') await openProfileGroups(page,'personal','calendar','travel','billing','assignments','routes','app','account');
+}
 const clickConfirm = page => page.on('dialog', dialog => dialog.accept());
 const skipAssistant = new WeakSet();
 async function login(page, url, label, firstLogin = false) {
@@ -171,6 +180,8 @@ async function login(page, url, label, firstLogin = false) {
   assert.equal(await page.getByLabel('Passwort', {exact: true}).getAttribute('autocomplete'), 'current-password');
   await page.getByLabel('E-Mail-Adresse', {exact: true}).fill(label + '@example.invalid');
   await page.getByLabel('Passwort', {exact: true}).fill('Testpasswort-123');
+  // Existing reload, multi-tab and administrator scenarios explicitly opt into persistence.
+  await page.getByLabel('Angemeldet bleiben').check();
   await page.locator('#rp17-auth-form').getByRole('button', {name: 'Anmelden', exact: true}).click();
 }
 async function waitSynced(page) {
@@ -747,7 +758,7 @@ test('mobile and desktop app migrate, synchronize, resolve conflicts and export 
     assert.equal(await page.evaluate(async () => (await allFiles15()).length), 0);
     await page.goto(url + '/admin/');
     await visible(page.getByText('Für diesen Bereich brauchst du ein aktives Administratorkonto.'));
-    assert.equal(await page.getByRole('heading', {name: 'Benutzer'}).count(), 0);
+    assert.equal(await page.getByRole('heading', {name: 'Benutzerverwaltung'}).count(), 0);
 
     const pending = await device({viewport: {width: 900, height: 700}});
     await login(pending.page, url, 'pending');
@@ -1006,6 +1017,7 @@ test('imports a real legacy worker pairing through the shared cache and assigns 
     const page = await context.newPage();
     await page.clock.setFixedTime(new Date('2026-12-10T10:00:00Z'));
     await login(page,url,'a');
+    clickConfirm(page);
     await page.addLocatorHandler(page.locator('#modal').getByRole('button',{name:'Später erledigen'}),button=>button.click());
     await visible(page.locator('#nav button').first());
     await nav(page,'Profil');
@@ -1221,7 +1233,16 @@ test('uploads mobile photos, PDFs and legacy local documents while both document
       }
       return fixture.intercept(route);
     });
-    await context.route('**/api/refpro/**',route => route.fulfill({json:{games:[],venues:[],logos:[]}}));
+    await context.route('**/api/refpro/**',route => {
+      if (new URL(route.request().url()).pathname.endsWith('/documents/cleanup')) {
+        const referenced = new Set(Object.values(fixture.snapshots.get(ids.a).snapshot.files).map(file=>file.hash));
+        for (const name of fixture.blobs.keys()) {
+          if (name.startsWith(ids.a+'/') && !referenced.has(name.split('/').at(-1))) fixture.blobs.delete(name);
+        }
+        return route.fulfill({json:{done:true}});
+      }
+      return route.fulfill({json:{games:[],venues:[],logos:[]}});
+    });
     const page = await context.newPage();
     await login(page,url,'a',true);
     await nav(page,'Profil');
@@ -1306,11 +1327,15 @@ test('uploads mobile photos, PDFs and legacy local documents while both document
     await state(pc,'Bereits lokal.pdf','Synchronisiert');
     assert.equal(await pc.evaluate(async () => (await pdfAction('readonly','game15:legacy-local')).text()),localPDF);
 
+    const storageDeleted = pc.waitForResponse(res=>res.url().endsWith('/documents/cleanup') && res.ok());
     pc.once('dialog',dialog=>dialog.accept());
     await doc(pc,'Dateien.pdf').getByRole('button',{name:'Löschen'}).click();
     await pc.evaluate(() => RP17.syncNow());
     await mobile.evaluate(() => RP17.syncNow());
     await doc(mobile,'Dateien.pdf').waitFor({state:'detached'});
+    await storageDeleted;
+    assert.ok(![...fixture.blobs.values()].some(blob=>blob.equals(mobilePDF)));
+    assert.ok([...fixture.blobs.values()].some(blob=>blob.equals(desktopPDF)));
     assert.equal(await fixture.snapshots.get(ids.a).snapshot.db.games[0].documents15.some(item=>item.name==='Dateien.pdf'),false);
 
     await mobile.evaluate(async row => {
@@ -1436,7 +1461,10 @@ test('opens the beta dashboard and reports feedback with explicit diagnostic con
     await visible(page.getByText('Registrierung geschlossen.',{exact:false}));
     assert.equal(await page.locator('#beta-mode').inputValue(),'closed');
     await page.getByRole('button',{name:'Benutzer',exact:true}).click();
-    await page.locator('#user-list .user').filter({hasText:'a@example.invalid'}).getByRole('button',{name:'Details',exact:true}).click();
+    const row = page.locator('#user-list .user').filter({hasText:'a@example.invalid'});
+    await row.locator('summary').click();
+    await row.getByRole('button',{name:'Kontodetails',exact:true}).click();
+    await page.locator('#beta-dialog').getByText('Nutzung und Synchronisation',{exact:true}).click();
     assert.match(await page.locator('#beta-dialog').innerText(),/Manuelle DEB-Abrufe heute/);
     await page.keyboard.press('Escape');
     await page.locator('#beta-dialog').waitFor({state:'hidden'});
@@ -1462,7 +1490,7 @@ test('creates a personal invitation, opens signup on the iPhone layout and revok
     if (request.method()==='OPTIONS') return fixture.intercept(route);
     const endpoint=new URL(request.url()).pathname.split('/').at(-1);
     const reply=json=>route.fulfill({json,headers:{'access-control-allow-origin':'*'}});
-    if (endpoint==='rp17_beta_public') return reply({registration:'invite',legal:{}});
+    if (endpoint==='rp17_beta_public') return reply({registration:'invite',legal:{privacy:'Datenschutzhinweis für dieses fiktive Testkonto.'}});
     if (endpoint==='rp17_profile') return reply({id:ids.admin,role:'admin',status:'active',betaSchema:1,permissions:{}});
     if (endpoint==='rp17_beta_overview') return reply({accounts:{total:1},operatorReady:true,registration:{registration:'invite',legal:{}},dailySignups:20,audit:[]});
     if (endpoint==='rp17_beta_activity') return reply(null);
@@ -1488,7 +1516,8 @@ test('creates a personal invitation, opens signup on the iPhone layout and revok
     await login(admin,url,'admin');
     await visible(admin.locator('#nav button').first());
     await admin.goto(url+'/admin/');
-    await admin.getByRole('button',{name:'Beta-Verwaltung'}).click();
+    await admin.getByRole('button',{name:'Beta-Tester einladen'}).click();
+    await visible(admin.locator('#beta-invite-privacy'));
     await admin.getByLabel('E-Mail für Einladung').fill(email);
     await admin.getByRole('button',{name:'Einladung erstellen'}).click();
     await visible(admin.getByRole('button',{name:'Link kopieren'}));
@@ -1503,6 +1532,10 @@ test('creates a personal invitation, opens signup on the iPhone layout and revok
     await referee.goto(link);
     await visible(referee.getByRole('heading',{name:'RefPro-Konto erstellen'}));
     assert.equal(referee.url(),url+'/');
+    assert.equal(signup,undefined);
+    await referee.getByRole('button',{name:'Impressum und Datenschutz'}).click();
+    await visible(referee.getByText('Datenschutzhinweis für dieses fiktive Testkonto.'));
+    await referee.getByRole('button',{name:'Schließen',exact:true}).click();
     await referee.getByLabel('E-Mail-Adresse').fill(email);
     await referee.getByLabel('Passwort',{exact:true}).fill('Testpasswort-123');
     await referee.getByRole('button',{name:'Konto erstellen'}).click();
@@ -1535,7 +1568,7 @@ test('handles Pages redirects and the auth lifecycle after the first service wor
     });
     await page.goto(url + '/index.html');
     assert.equal(page.url(), url + '/');
-    await visible(page.getByText('EISHOCKEY · 0.18.0-rc.2', {exact:true}));
+    await visible(page.getByText('EISHOCKEY · 0.18.0-rc.3', {exact:true}));
     const installedApp = await page.evaluate(async () => {
       const manifestURL = document.querySelector('link[rel=manifest]').href;
       const manifest = await (await fetch(manifestURL)).json();
@@ -1577,7 +1610,7 @@ test('handles Pages redirects and the auth lifecycle after the first service wor
     assert.equal(page.url(),url + '/');
     assert.deepEqual(unexpected,[]);
     const sheets = await page.evaluate(async () => {
-      const cache = await caches.open('refpro-shell-0.18.0-rc.2-2');
+      const cache = await caches.open('refpro-shell-0.18.0-rc.3-4');
       return Promise.all(['/','/admin/','/index.html','/admin/index.html'].map(async path => {
         const response = await cache.match(path);
         return response ? [response.status,response.redirected] : null;
@@ -1680,7 +1713,7 @@ test('offers a service worker update, protects a draft and keeps local files aft
   const {instance,url}=await server((target,response)=>{
     if (target.pathname!=='/sw.js') return false;
     response.writeHead(200,{'Content-Type':'application/javascript','Cache-Control':'no-cache'});
-    response.end(update ? original.replace(/const BUILD = '[^']+';/, "const BUILD = '0.18.0-rc.3';") : original);
+    response.end(update ? original.replace(/const BUILD = '[^']+';/, "const BUILD = '0.18.0-rc.4';") : original);
     return true;
   });
   const executablePath=process.env.REFPRO_CHROMIUM || (existsSync('/usr/bin/chromium') ? '/usr/bin/chromium' : undefined);
@@ -1730,6 +1763,7 @@ test('keeps the RefPro home header, private profile photo and statistics usable 
     page.setDefaultTimeout(7500);
     await login(page,url,'a',true);
     await page.getByRole('button',{name:'Mein Profil',exact:true}).click();
+    await openProfileGroups(page,'personal','account');
     await waitSynced(page);
     await page.getByRole('button',{name:'Profilbild bearbeiten'}).click();
     const modal = page.locator('#modal');
@@ -1760,7 +1794,7 @@ test('keeps the RefPro home header, private profile photo and statistics usable 
     await modal.getByRole('button',{name:'Schließen',exact:true}).click();
     await page.waitForFunction(()=>!!navigator.serviceWorker.controller);
     assert.deepEqual(await page.evaluate(async () => {
-      const cache = await caches.open('refpro-shell-0.18.0-rc.2-2');
+      const cache = await caches.open('refpro-shell-0.18.0-rc.3-4');
       return [Boolean(await cache.match('/')),Boolean(await cache.match('/assets/profile18.js')),!!await cache.match('/api/refpro/health')];
     }),[true,true,false]);
     await mobile.setOffline(true);
@@ -1782,6 +1816,7 @@ test('keeps the RefPro home header, private profile photo and statistics usable 
     await visible(otherPage.getByText('Schiedsrichter Anderer',{exact:true}));
     assert.equal(await otherPage.locator('.rp18-header img[src^="data:"]').count(),0);
     await desktopPage.getByRole('button',{name:'Mein Profil',exact:true}).click();
+    await openProfileGroups(desktopPage,'account');
     await waitSynced(desktopPage);
     await desktopPage.getByText('Passwort und Sitzungen',{exact:true}).click();
     await desktopPage.getByRole('button',{name:'Link zum Passwortändern senden',exact:true}).click();
@@ -1865,10 +1900,122 @@ test('saves the published Garmisch U17 fixture from a paused cache across device
     assert.ok(cacheReads >= 1);
     assert.equal(external,0);
     const desktop = await device(false);
+    await visible(desktop.locator('#nav button').first());
     await desktop.waitForFunction(id=>db.games.some(game=>game.officialId15===id && game.fee===125),official.id);
     await nav(desktop,'Spiele');
     const card = desktop.locator('[data-game-card="garmisch-existing"]');
     await visible(card.getByText('125,00',{exact:false}));
     assert.match(await card.getByRole('link',{name:'Offizieller Spielbericht'}).getAttribute('href'),new RegExp(official.id));
   } finally { releaseRead(); await browser.close(); instance.close(); }
+});
+
+test('keeps optional setup skippable and private settings collapsed on phone and desktop', {timeout: 45_000}, async () => {
+  const {instance,url} = await server();
+  const browser = await browserForSafariRegression();
+  const fixture = mocks();
+  const privateLink = 'https://easyref.gamepitch.net/private-fixture.ics';
+  const baseProfile = {season:'2026/27',name:'',cost:.3,iban:'DE89370400440532013000'};
+  fixture.snapshots.set(ids.a,{revision:1,snapshot:{db:{profile:baseProfile,
+    calendar17:privateLink,games:[],expenses:[],rules:[],receipts:[],coaches:[],rates:{}},files:{}}});
+  try {
+    const phone = await browser.newContext({...devices['iPhone 13'],colorScheme:'dark'});
+    await phone.route('https://ltvfbktnretrccmqotbv.supabase.co/**',fixture.intercept);
+    const page = await phone.newPage();
+    await login(page,url,'a',true);
+    const wizard = page.getByRole('dialog');
+    await wizard.getByRole('button',{name:'Schritt überspringen'}).click();
+    await visible(wizard.getByText('Schritt 2 von 3'));
+    await wizard.getByRole('button',{name:'Jetzt ohne weitere Angaben starten'}).click();
+    await wizard.waitFor({state:'hidden'});
+    await page.locator('#nav').getByRole('button',{name:/Profil/}).click();
+    assert.equal(await page.locator('[data-settings-group][open]').count(),0);
+    await openProfileGroups(page,'calendar');
+    assert.equal(await page.getByLabel('Persönlicher EasyRef-Link (optional)').inputValue(),'Link gespeichert');
+    assert.equal(await page.locator('#rp17-profile-form').getByLabel('IBAN (freiwillig)').isVisible(),false);
+    await openProfileGroups(page,'personal');
+    await page.getByLabel('Name',{exact:true}).fill('Mara Beispiel');
+    await page.locator('#rp17-profile-form').getByRole('button',{name:'Speichern',exact:true}).click();
+    await visible(page.getByText('Profil gespeichert.',{exact:true}));
+    await openProfileGroups(page,'account');
+    await page.getByRole('button',{name:'Jetzt abgleichen',exact:true}).click();
+    await waitSynced(page);
+    const saved = fixture.snapshots.get(ids.a).snapshot.db;
+    assert.equal(saved.calendar17,privateLink);
+    assert.equal(saved.profile.iban,baseProfile.iban);
+    assert.equal(saved.profile.name,'Mara Beispiel');
+    assert.equal(saved.profile.setup17.done,true);
+    assert.equal(await page.evaluate(()=>document.documentElement.scrollWidth <= innerWidth),true);
+    await page.getByRole('button',{name:'Zur Übersicht',exact:true}).click();
+    await visible(page.getByText('Servus, Mara!',{exact:true}));
+
+    const desktop = await browser.newContext({viewport:{width:1366,height:768},colorScheme:'light'});
+    await desktop.route('https://ltvfbktnretrccmqotbv.supabase.co/**',fixture.intercept);
+    const other = await desktop.newPage();
+    await login(other,url,'a');
+    await other.locator('#nav').getByRole('button',{name:/Profil/}).click();
+    await waitSynced(other);
+    await openProfileGroups(other,'personal');
+    assert.equal(await other.getByLabel('Name',{exact:true}).inputValue(),'Mara Beispiel');
+    assert.equal(await other.locator('#rp17-profile-form').getByLabel('IBAN (freiwillig)').isVisible(),false);
+  } finally { await browser.close(); instance.close(); }
+});
+
+test('admin dashboard filters by name, protects critical actions and hides private fields on mobile', {timeout: 40_000}, async () => {
+  const {instance,url} = await server();
+  const browser = await browserForSafariRegression();
+  const fixture = mocks();
+  const rows = [
+    {id:ids.admin,display_name:'Test Administration',email:'admin@example.invalid',status:'active',role:'admin',protected:true},
+    {id:ids.pending,display_name:'Léa Huber',email:'pending@example.invalid',status:'pending',role:'beta',permissions:{}},
+    {id:ids.b,display_name:'Robert Stein',email:'b@example.invalid',status:'blocked',role:'referee',deletion_requested:'2026-12-11T09:00:00Z'}
+  ];
+  let updates = 0;
+  try {
+    const context = await browser.newContext({...devices['iPhone 13'],colorScheme:'dark'});
+    await context.route('https://ltvfbktnretrccmqotbv.supabase.co/**', route => {
+      const request = route.request();
+      if (request.method()==='OPTIONS') return fixture.intercept(route);
+      const rpc = new URL(request.url()).pathname.split('/').at(-1);
+      const reply = json => route.fulfill({json,headers:{'access-control-allow-origin':'*'}});
+      if (rpc === 'rp17_profile') return reply({id:ids.admin,role:'admin',status:'active',betaSchema:1,permissions:{}});
+      if (rpc === 'rp17_admin_users') return reply(rows);
+      if (rpc === 'rp17_beta_overview') return reply({accounts:{total:3,active:1,pending:1,blocked:1},roles:{beta:1},
+        feedback:0,deletions:1,operatorReady:true,dailySignups:20,registration:{registration:'invite',legal:{privacy:'Testtext'}},audit:[]});
+      if (rpc === 'rp17_beta_invites') return reply({pending:[],limit:2,admitted:0});
+      if (rpc === 'rp17_admin_set_status') {
+        updates++;
+        assert.deepEqual(request.postDataJSON(),{p_user:ids.pending,p_status:'active'});
+        return reply(true);
+      }
+      return fixture.intercept(route);
+    });
+    const page = await context.newPage();
+    await login(page,url,'admin');
+    await visible(page.locator('#nav button').first());
+    await page.goto(url+'/admin/');
+    await visible(page.getByRole('heading',{name:'Benutzerverwaltung'}));
+    await visible(page.locator('.admin-kpis').getByText('Offene Einladungen',{exact:true}));
+    await page.getByLabel('Konten suchen').fill('huber lea');
+    await visible(page.getByText('1 Konto',{exact:true}));
+    const row = page.locator('.user').filter({hasText:'Léa Huber'});
+    assert.equal(await row.locator('.admin-user-avatar').textContent(),'LH');
+    await page.getByLabel('Rolle',{exact:true}).selectOption('referee');
+    await visible(page.getByText('Keine passenden Konten.',{exact:true}));
+    await page.getByLabel('Rolle',{exact:true}).selectOption('beta');
+    await row.locator('summary').click();
+    await row.getByRole('button',{name:'Kontodetails'}).click();
+    const modal = page.getByRole('dialog');
+    await visible(modal.getByRole('heading',{name:'Léa Huber'}));
+    assert.equal(await modal.getByText(/IBAN|Kalenderlink|Abrechnungen/).count(),0);
+    await modal.getByRole('button',{name:'Schließen',exact:true}).click();
+    await row.locator('summary').click();
+    page.once('dialog',dialog=>dialog.dismiss());
+    await row.getByRole('button',{name:'Freischalten',exact:true}).click();
+    assert.equal(updates,0);
+    clickConfirm(page);
+    await row.getByRole('button',{name:'Freischalten',exact:true}).click();
+    await visible(row.getByText('Freigeschaltet',{exact:true}));
+    assert.equal(updates,1);
+    assert.equal(await page.evaluate(()=>document.documentElement.scrollWidth <= innerWidth),true);
+  } finally { await browser.close(); instance.close(); }
 });

@@ -25,7 +25,7 @@ globalThis.RefProProfile = (() => {
     const caption = mount.querySelector('[data-header-caption]');
     const icon = mount.querySelector('[data-header-profile]');
     const name = firstName(profile);
-    caption.textContent = name ? 'Schiedsrichter ' + name : admin ? 'Administration · 0.18 RC 2' : 'EISHOCKEY · 0.18.0-rc.2';
+    caption.textContent = name ? 'Schiedsrichter ' + name : admin ? 'Administration · 0.18 RC 2' : 'EISHOCKEY · 0.18.0-rc.3';
     const content = profile ? (admin ? `<a class="rp18-profile-icon" href="../#profil" aria-label="Mein Profil">${picture(profile.avatar18,profile,prefix)}</a>` :
       `<button class="rp18-profile-icon" type="button" aria-label="Mein Profil" onclick="RefProProfile.go('Profil')">${picture(profile.avatar18,profile)}</button>`) : '';
     if (icon.dataset.content !== content) { icon.dataset.content = content; icon.innerHTML = content; }

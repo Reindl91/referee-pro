@@ -23,11 +23,9 @@ const RP17Features = (() => {
       ' onchange="RP17Features.changeSetting(\'' + name + '\',this.checked)"> ' + label + '</label>';
   }
 
-  function featuresPanel() {
-    return '<div class="card"><h2>EasyRef</h2>' +
-      (RP17.active() ? setting('EasyRef-Einteilungen automatisch übernehmen', 'autoCalendar', settings().autoCalendar) :
-        '<p>Der automatische EasyRef-Abruf steht nach der Anmeldung zur Verfügung.</p>') +
-      (db.backupAlternatives17?.length ? '<button class="secondary" onclick="RP17.backupReview()">Abweichungen aus Datensicherung prüfen</button>' : '') + '</div>';
+  function calendarSettings() {
+    return RP17.active() ? setting('EasyRef-Einteilungen automatisch übernehmen', 'autoCalendar', settings().autoCalendar) :
+      '<p class="muted">Der automatische Abruf steht nach der Anmeldung zur Verfügung.</p>';
   }
 
   function setCalendarSummary(count, pending) {
@@ -294,7 +292,7 @@ const RP17Features = (() => {
     RP17Setup.ready();
   };
 
-  return {featuresPanel, changeSetting, setCalendarSummary, fetchCalendarForm, background,
+  return {calendarSettings, changeSetting, setCalendarSummary, fetchCalendarForm, background,
     manualDeb, feeLookup, gamesPanel, repairCalendarAddresses, officialCard, reportLink, resultLines, gameDetails, notes, saveNotes,
     archivedReceipts, expenses, pickSeason, pickView, refreshResult,
     syncOfficial: () => debSync(true)};
@@ -305,10 +303,7 @@ render = () => {
   render17Base();
   if (!RP17.nowActive || !$('#nav').children.length) return;
   RP17Reports.preferences();
-  if (tab === 'Profil') $('#main').insertAdjacentHTML('beforeend', RP17Beta.panel() + RefProAssignments.profilePanel() + RP17Trips.profilePanel() + RP17Features.featuresPanel());
   if (tab === 'Home' || tab === 'Spiele') $('#main').insertAdjacentHTML('beforeend', RP17Setup.panel());
-  if (tab === 'Profil' && RP17.active()) $('#main h1')?.insertAdjacentHTML('afterend',
-    '<button class="secondary" onclick="RP17Setup.open()">Einrichtungsassistent öffnen</button>');
   RP17Setup.ready();
   if (tab === 'Spiele') $('#main').insertAdjacentHTML('beforeend', RP17Features.gamesPanel());
   if (tab === 'Statistik') $('#main').insertAdjacentHTML('beforeend', RefProVenueStats.panel());

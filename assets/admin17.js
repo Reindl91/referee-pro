@@ -66,59 +66,112 @@
 
   function userRow(user) {
     const row = el('article', undefined, 'user');
+    const name = user.display_name?.trim();
+    const label = name || user.email || 'Benutzerkonto';
+    const identity = el('div', undefined, 'admin-user-identity');
+    const initials = Array.from((name || user.email?.split('@')[0] || 'Konto').trim()
+      .split(/[\s._-]+/).filter(Boolean).slice(0, 2).map(part => Array.from(part)[0]).join('')).join('');
+    const avatar = el('span', initials.toLocaleUpperCase('de-DE'), 'admin-user-avatar');
+    avatar.setAttribute('aria-hidden', 'true');
     const info = el('div');
-    info.append(el('strong', user.email || user.display_name || user.id), el('small',
-      (RP17BetaAdmin.roles[user.role] || 'Schiedsrichter') + ' · ' + (statusLabels[user.status] || user.status) +
-      (user.created_at ? ' · seit ' + new Date(user.created_at).toLocaleDateString('de-DE', {timeZone: 'Europe/Berlin'}) : '')));
-    row.append(info);
-    if (RP17BetaAdmin.available()) {
-      const detail=el('button','Details','secondary');
-      detail.onclick=()=>RP17BetaAdmin.account(user);
-      row.append(detail);
-    }
-    if (!RP17BetaAdmin.available() && user.role === 'referee') {
+    info.append(el('strong', label));
+    if (name && user.email) info.append(el('small', user.email));
+    const tags = el('div', undefined, 'admin-user-tags');
+    const status = el('span', statusLabels[user.status] || 'Status unbekannt', 'admin-tag');
+    status.dataset.accountState = user.status;
+    tags.append(el('span', RP17BetaAdmin.roles[user.role] || 'Schiedsrichter', 'admin-tag'), status);
+    if (user.deletion_requested) tags.append(el('span', 'Löschung beantragt', 'admin-tag'));
+    info.append(tags);
+    identity.append(avatar, info);
+    row.append(identity);
+
+    const beta = RP17BetaAdmin.available();
+    const canChange = !user.protected && !user.deletion_requested && (beta ? user.role !== 'admin' : user.role === 'referee');
+    const action = () => {
       const approve = user.status !== 'active';
-      const button = el('button', approve ? 'Freischalten' : 'Sperren', approve ? '' : 'secondary');
+      const text = user.status === 'blocked' ? 'Entsperren' : approve ? 'Freischalten' : 'Sperren';
+      const button = el('button', text, 'secondary');
+      button.type = 'button';
       button.onclick = async () => {
-        if (!confirm((user.email || 'Dieses Konto') + (approve ? ' freischalten?' : ' sperren?'))) return;
+        if (!confirm(label + ' ' + text.toLocaleLowerCase('de-DE') + '?')) return;
         button.disabled = true;
         try {
           const status = approve ? 'active' : 'blocked';
           if (!(await call('rp17_admin_set_status', {p_user: user.id, p_status: status}))) throw Error('Dieses Konto kann nicht geändert werden.');
           user.status = status;
           drawUsers();
+          if (beta) await RP17BetaAdmin.load();
           setMessage(approve ? 'Konto freigeschaltet.' : 'Konto gesperrt.');
         } catch (error) { showError(error); }
         finally { button.disabled = false; }
       };
-      row.append(button);
-    }
+      return button;
+    };
+    if (beta) {
+      const menu = el('details', undefined, 'admin-user-menu');
+      const trigger = el('summary', 'Aktionen');
+      trigger.setAttribute('aria-label', 'Aktionen für ' + label);
+      const list = el('div', undefined, 'admin-user-menu-list');
+      const detail = el('button', 'Kontodetails', 'secondary');
+      detail.type = 'button';
+      detail.onclick = () => {
+        menu.open = false;
+        trigger.focus();
+        RP17BetaAdmin.account(user);
+      };
+      list.append(detail);
+      if (canChange) list.append(action());
+      menu.append(trigger, list);
+      row.append(menu);
+    } else if (canChange) row.append(action());
     return row;
   }
 
+  function searchKey(value) {
+    return String(value || '').toLocaleLowerCase('de-DE').normalize('NFD').replace(/\p{M}/gu, '').replace(/ß/g, 'ss');
+  }
+
   function drawUsers() {
-    const needle = $('search').value.toLowerCase().trim();
-    const role=$('account-role').value, status=$('account-status').value, sort=$('account-order').value;
-    const list = users.filter(user => (!role || role===user.role) && (!status || status===user.status) &&
-      [user.email,user.display_name,statusLabels[user.status]].some(value=>String(value || '').toLowerCase().includes(needle)))
-      .sort((a,b)=>sort==='new' ? String(b.created_at || '').localeCompare(a.created_at || '') :
-        sort==='activity' ? String(b.last_active || b.last_sign_in_at || '').localeCompare(a.last_active || a.last_sign_in_at || '') :
-        String(a.display_name || a.email || '').localeCompare(b.display_name || b.email || '','de'));
-    $('user-list').replaceChildren(...(list.length ? list.map(userRow) : [el('p', 'Keine passenden Konten.')]));
+    const terms = searchKey($('search').value).trim().split(/\s+/);
+    const role = $('account-role').value, status = $('account-status').value, sort = $('account-order').value;
+    const nameOrder = (a,b) => String(a.display_name || a.email || '').localeCompare(b.display_name || b.email || '', 'de');
+    const activity = user => [user.last_active, user.last_sign_in_at].filter(Boolean).sort().at(-1) || '';
+    const list = users.filter(user => {
+      const searchable = searchKey([user.email,user.display_name,statusLabels[user.status],RP17BetaAdmin.roles[user.role]].filter(Boolean).join(' '));
+      return (!role || role === user.role) && (!status || status === user.status) && terms.every(term => searchable.includes(term));
+    }).sort((a,b) => {
+      if (sort === 'new') return String(b.created_at || '').localeCompare(a.created_at || '') || nameOrder(a,b);
+      if (sort === 'activity') return activity(b).localeCompare(activity(a)) || nameOrder(a,b);
+      if (sort === 'deletion') return Number(Boolean(b.deletion_requested)) - Number(Boolean(a.deletion_requested)) || nameOrder(a,b);
+      return nameOrder(a,b);
+    });
+    $('user-list').replaceChildren(...list.map(userRow));
+    const shown = list.length === 1 ? '1 Konto' : list.length + ' Konten';
+    $('user-list-status').textContent = list.length ? shown + (hasMore ? ' in den geladenen Konten' : '') :
+      users.length ? 'Keine passenden Konten.' : 'Keine Konten vorhanden.';
     $('more').hidden = !hasMore;
   }
 
   async function loadUsers(more = false) {
     if (!ready || listBusy) return;
     listBusy = true;
+    $('user-list').setAttribute('aria-busy', 'true');
+    $('user-list-status').textContent = 'Konten werden geladen …';
     $('more').disabled = $('refresh-users').disabled = true;
     try {
       const rows = await call('rp17_admin_users', {p_after: more ? users.at(-1)?.id ?? null : null});
       users = more ? [...users, ...rows] : rows;
       hasMore = rows.length === 100;
       drawUsers();
-    } catch (error) { showError(error); }
-    finally { listBusy = false; $('more').disabled = $('refresh-users').disabled = false; }
+    } catch (error) {
+      $('user-list-status').textContent = users.length ? 'Die vorhandene Liste konnte nicht aktualisiert werden.' :
+        'Konten konnten nicht geladen werden. Versuche es über „Aktualisieren“ erneut.';
+      showError(error);
+    } finally {
+      listBusy = false;
+      $('user-list').setAttribute('aria-busy', 'false');
+      $('more').disabled = $('refresh-users').disabled = false;
+    }
   }
 
   function baseUrl(value) {
@@ -453,7 +506,7 @@
       entries.push(box);
     };
     try {
-      add('Geladene App-Version','0.18.0-rc.2');
+      add('Geladene App-Version','0.18.0-rc.3');
       const [db, worker, account, beta] = await Promise.allSettled([
         call('rp17_admin_status'), RefProAuth.service('health'), call('rp17_pull'), call('rp17_beta_overview')
       ]);
@@ -671,6 +724,17 @@
     if (section === 'content' && !content) loadContent();
     if (section === 'status') loadStatus();
     if (section === 'beta') RP17BetaAdmin.load();
+  });
+  document.addEventListener('click', event => {
+    for (const menu of document.querySelectorAll('.admin-user-menu[open]'))
+      if (!menu.contains(event.target)) menu.open = false;
+  });
+  document.addEventListener('keydown', event => {
+    if (event.key !== 'Escape') return;
+    const menu = event.target.closest('.admin-user-menu[open]');
+    if (!menu) return;
+    menu.open = false;
+    menu.querySelector('summary').focus();
   });
   $('search').oninput = drawUsers;
   $('refresh-users').onclick = () => loadUsers();

@@ -351,6 +351,11 @@ test('shares private EasyRef cache hits, preserves the last good calendar and re
     assert.equal((await (await call('second', link + '?provider')).json()).code, 'EASYREF_PROVIDER_LIMIT');
     assert.equal((await (await call('second', link + '?provider-paused')).json()).code, 'EASYREF_PROVIDER_PAUSE');
     assert.equal(upstream, 13);
+    const first = env.BUDGET.get('easyref-calendar-v1:00000000-0000-4000-8000-000000000001');
+    const erase = await first.fetch('https://budget.invalid/easyref-calendar-erase',{method:'POST',body:'{}'});
+    assert.deepEqual(await erase.json(),{ok:true});
+    assert.equal((await call('first')).status,403);
+    assert.equal(upstream,13);
   } finally { global.fetch = former; Date.now = clock; }
 });
 
@@ -649,8 +654,15 @@ test('beta account deletion only forwards approved owner paths and keeps the Sto
   const adminToken='signed-test-admin.'+'a'.repeat(38);
   const userToken='signed-test-user.'+'b'.repeat(38);
   const serviceKey='fictitious-storage-service-key';
-  const env={SUPABASE_URL:'https://supabase.example.invalid',SUPABASE_PUBLISHABLE_KEY:'fixture',SUPABASE_BETA_STORAGE_KEY:serviceKey};
   const calls=[];
+  const env={SUPABASE_URL:'https://supabase.example.invalid',SUPABASE_PUBLISHABLE_KEY:'fixture',SUPABASE_BETA_STORAGE_KEY:serviceKey,
+    BUDGET:{idFromName:name=>name,get:name=>({fetch:async url=>{
+      assert.equal(name,'easyref-calendar-v1:'+account);
+      assert.equal(new URL(url).pathname,'/easyref-calendar-erase');
+      calls.push({path:'calendar erased'});
+      return Response.json({ok:true});
+    }})}};
+
   let returned=[admin+'/v17/'+'b'.repeat(64)];
   global.fetch=async (input,options) => {
     const path=new URL(input).pathname;
@@ -670,6 +682,7 @@ test('beta account deletion only forwards approved owner paths and keeps the Sto
       return Response.json([]);
     }
     assert.ok(path.endsWith('/rp17_beta_finish_deletion'));
+    assert.equal(calls.at(-2).path,'calendar erased');
     return Response.json(true);
   };
   const submit=(token,target=account)=>worker.fetch(new Request('https://preview.example.invalid/api/refpro/beta/deletion',{
@@ -683,5 +696,49 @@ test('beta account deletion only forwards approved owner paths and keeps the Sto
     assert.ok(!calls.some(call=>call.path.startsWith('/storage')));
     returned=[file];
     assert.deepEqual(await (await submit(adminToken)).json(),{done:true});
+  } finally { global.fetch=previous; }
+});
+
+test('document cleanup claims only the caller’s paths and retries scheduled Storage failures', async () => {
+  const {default:worker}=await import('../worker/index.mjs');
+  const previous=global.fetch;
+  const account='00000000-0000-4000-8000-000000000001';
+  const other='00000000-0000-4000-8000-000000000002';
+  const file=account+'/v17/'+'a'.repeat(64), foreign=other+'/v17/'+'b'.repeat(64);
+  const claims=[], deletes=[], confirms=[];
+  let paths=[foreign], storageReady=true;
+  const env={SUPABASE_URL:'https://supabase.example.invalid',SUPABASE_PUBLISHABLE_KEY:'fixture',SUPABASE_BETA_STORAGE_KEY:'fixture-storage-key'};
+  global.fetch=async (input,options) => {
+    const path=new URL(input).pathname, data=options.body && JSON.parse(options.body);
+    if (path.endsWith('/rp17_profile')) return Response.json({status:'active',role:'beta',id:account});
+    assert.equal(options.headers.Authorization,'Bearer fixture-storage-key');
+    if (path.endsWith('/rp17_document_cleanup_claim')) {
+      claims.push(data.p_user);
+      return Response.json({lease:account,paths});
+    }
+    if (path.endsWith('/rp17_document_cleanup_confirm')) {
+      confirms.push(data.p_lease);
+      return Response.json(paths.length);
+    }
+    deletes.push(data.prefixes);
+    return Response.json([], {status:storageReady ? 200 : 503});
+  };
+  const submit=()=>worker.fetch(new Request('https://preview.example.invalid/api/refpro/documents/cleanup',{
+    method:'POST',headers:{Authorization:'Bearer '+'fixture'.repeat(8),'Content-Type':'application/json'},
+    body:JSON.stringify({account:other})}),env,{});
+  try {
+    assert.equal((await submit()).status,503);
+    assert.deepEqual(deletes,[]);
+    paths=[file];
+    assert.deepEqual(await (await submit()).json(),{done:true});
+    assert.deepEqual(deletes,[[file]]);
+    assert.deepEqual(claims,[account,account]);
+    storageReady=false;
+    await worker.scheduled({},env);
+    assert.deepEqual(confirms,[account]);
+    storageReady=true;
+    await worker.scheduled({},env);
+    assert.deepEqual(claims.slice(2),[null,null]);
+    assert.deepEqual(confirms,[account,account]);
   } finally { global.fetch=previous; }
 });

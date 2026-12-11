@@ -6,7 +6,7 @@ globalThis.RP17BetaAdmin = (() => {
   const statuses = {pending:'Wartet auf Freischaltung',active:'Freigeschaltet',blocked:'Gesperrt'};
   const categories = {error:'Fehler',idea:'Vorschlag',club:'Verein',venue:'Eishalle',result:'Spielergebnis',game:'Spieldaten',sync:'Synchronisation',other:'Sonstiges'};
   const states = {new:'Neu',review:'In Prüfung',working:'In Bearbeitung',fixed:'Behoben',closed:'Geschlossen'};
-  const modes = {closed:'Geschlossen',manual:'Manuelle Freigabe',invite:'Nur mit Einladung',public:'Öffentlich'};
+  const modes = {closed:'Geschlossen',invite:'Nur mit Einladung'};
   const permissions = {coaching:'Coaching',statistics:'Erweiterte Statistik',excelImport:'Excel-Import',beta:'Beta-Funktionen',
     extendedRequests:'Erweiterte Abrufe',diagnostics:'Diagnose'};
   const policies = {
@@ -44,31 +44,35 @@ globalThis.RP17BetaAdmin = (() => {
   function account(user) {
     currentUser = user;
     const restricted = user.protected === true || user.id===profile?.id;
-    const defaultPermissions = new Set(['coaching','statistics','excelImport',...(user.role==='beta' ? ['beta','extendedRequests','diagnostics'] : [])]);
     const used = manualUse(user.id);
-    open('<h2>' + esc(user.display_name || user.email) + '</h2><dl class="fields">' +
+    const details = items=>'<dl class="fields account-facts">' +
+      items.map(([label,value])=>'<div><dt>'+label+'</dt><dd>'+esc(display(value))+'</dd></div>').join('')+'</dl>';
+    open('<header class="account-dialog-header"><h2 id="beta-dialog-title">' + esc(user.display_name || user.email || 'Benutzerkonto') +
+      '</h2><button type="button" class="secondary" onclick="RP17BetaAdmin.close()">Schließen</button></header>' +
+      '<h3>Konto</h3>' + details(
       [['E-Mail',user.email],['Registriert',date(user.created_at)],['Letzte Anmeldung',date(user.last_sign_in_at)],
         ['Letzte App-Aktivität',date(user.last_active)],['Rolle',roles[user.role]],['Status',statuses[user.status]],
+        ...(user.deletion_requested ? [['Löschung beantragt',date(user.deletion_requested)]] : [])
+      ]) + '<details><summary>Nutzung und Synchronisation</summary>' + details([
         ['Spiele',display(user.games)],['Privater Speicher',user.bytes==null ? 'Nicht verfügbar' : (user.bytes/1048576).toFixed(2)+' MiB'],
         ['Manuelle DEB-Abrufe heute',used],['App-Version',display(user.last_version)],['Letzter Synchronisationsstatus',
-          {ok:'Erfolgreich',error:'Fehler',conflict:'Konflikt',offline:'Offline'}[user.sync_state] || 'Nicht verfügbar'],
-        ...(user.deletion_requested ? [['Löschung beantragt',date(user.deletion_requested)]] : [])
-      ].map(([label,value])=>'<div><dt>'+label+'</dt><dd>'+esc(value)+'</dd></div>').join('')+'</dl>' +
-      (betaAvailable && !restricted && !user.deletion_requested ? '<form id="beta-user-form" onsubmit="RP17BetaAdmin.saveAccount(event)">' +
+          {ok:'Erfolgreich',error:'Fehler',conflict:'Konflikt',offline:'Offline'}[user.sync_state] || 'Nicht verfügbar']
+      ]) + '</details>' +
+      (betaAvailable && !restricted && !user.deletion_requested ? '<details><summary>Rolle, Freigabe und Berechtigungen</summary><form id="beta-user-form" onsubmit="RP17BetaAdmin.saveAccount(event)">' +
         '<div class="fields"><label>Rolle<select name="role">' + option(roles,user.role) + '</select></label>' +
         '<label>Status<select name="status">' + option(statuses,user.status) + '</select></label>' +
         '<label>Manuelle Abrufe pro UTC-Tag<input type="number" name="limit" min="0" max="30" value="' + esc(user.manual_limit) +
         '" placeholder="Rollenstandard"></label><label>Mindestabstand (Sekunden)<input type="number" name="interval" min="30" max="3600" value="' +
         esc(user.manual_interval) + '" placeholder="Rollenstandard"></label></div><div class="fields">' +
         Object.entries(permissions).map(([key,title])=>'<label class="beta-permission">' + title +
-          '<select name="' + key + '">' + option({'':'Rollenstandard' + (defaultPermissions.has(key)?' (an)':' (aus)'),true:'Erlaubt',false:'Gesperrt'},
+          '<select name="' + key + '">' + option({'':'Rollenstandard',true:'Erlaubt',false:'Gesperrt'},
             typeof user.permissions?.[key]==='boolean'?String(user.permissions[key]):'') + '</select></label>').join('') +
-        '</div><button>Änderungen speichern</button></form><button type="button" class="secondary" onclick="RP17BetaAdmin.deletion()">Kontolöschung vormerken</button>' : '') +
+        '</div><button>Änderungen speichern</button></form></details><button type="button" class="secondary" onclick="RP17BetaAdmin.deletion()">Kontolöschung vormerken</button>' : '') +
       (user.deletion_requested && deletionReady ? '<button class="danger" onclick="RP17BetaAdmin.finalizeDeletion()">Konto und private Dateien endgültig löschen</button>' : '') +
       (betaAvailable && !user.deletion_requested ? '<form onsubmit="RP17BetaAdmin.saveStorage(event)"><label>Privater Speicher in MiB' +
         '<input type="number" name="mib" min="0" max="100" value="' + esc(user.storage_mib) +
         '" placeholder="Standard 25"></label><button>Speicherlimit speichern</button></form>' : '') +
-      '<p id="beta-dialog-message" role="status"></p><button class="secondary" onclick="RP17BetaAdmin.close()">Schließen</button>');
+      '<p id="beta-dialog-message" role="status"></p>');
   }
 
   let accountUsage, deletionReady;
@@ -79,7 +83,7 @@ globalThis.RP17BetaAdmin = (() => {
   async function saveAccount(event) {
     event.preventDefault();
     const form = event.target, fields = new FormData(form), user = currentUser;
-    if (!confirm('Rolle, Status und Berechtigungen für dieses Konto speichern?')) return;
+    if (!confirm(`${user.display_name || user.email || 'Das Konto'} als ${roles[fields.get('role')]} speichern? Kontostatus: ${statuses[fields.get('status')]}.`)) return;
     try {
       await request('rp17_beta_user',{p_user:user.id,p_role:fields.get('role'),p_status:fields.get('status'),
         p_limit:number(fields.get('limit')),p_interval:number(fields.get('interval')),
@@ -120,21 +124,42 @@ globalThis.RP17BetaAdmin = (() => {
     } catch (error) { message.textContent=error.message; }
   }
 
+  let overview;
+  function summary(openInvitationsCount) {
+    if (openInvitationsCount !== undefined) overview.openInvitations = openInvitationsCount;
+    const {accounts, roles: totals, openInvitations: invitations, feedback, deletions} = overview;
+    $('beta-summary').innerHTML = '<dl class="admin-kpis">' +
+      [['Registrierte Konten',accounts.total],['Aktive Konten',accounts.active],['Beta-Tester',totals?.beta ?? 0],
+        ['Freischaltungen offen',accounts.pending],['Gesperrte Konten',accounts.blocked],['Offene Einladungen',invitations],
+        ['Offene Rückmeldungen',feedback],['Löschanträge',deletions]].map(([label,value])=>
+        '<div><dt>' + label + '</dt><dd>' + esc(value ?? '–') + '</dd></div>').join('') + '</dl>';
+  }
+
+  function openInvitations() {
+    const invitations = $('beta-invitations');
+    if (invitations.hidden) return;
+    if ($('users').hidden) document.querySelector('[data-section="users"]').click();
+    invitations.open = true;
+    const control = $('beta-invite-form').hidden ? invitations.querySelector('summary') : $('beta-invite-form').elements.email;
+    control.focus();
+    invitations.scrollIntoView({block:'nearest'});
+  }
+
   async function load() {
     try {
       const result = await request('rp17_beta_overview');
       betaAvailable = true;
       $('beta-open').hidden = false;
-      const stats = result.accounts;
-      $('beta-summary').innerHTML = '<div class="status-grid">' +
-        [['Registriert',stats.total],['Aktiv',stats.active],['Neu in 7 Tagen',stats.new],['Wartet',stats.pending],['Gesperrt',stats.blocked],
-          ['Beta-Tester',result.roles?.beta || 0],['Offene Rückmeldungen',result.feedback],['Löschanträge',result.deletions],
-          ['Gemeldete Abgleichprobleme (24 Std.)',result.syncIssues]].map(([label,value])=>
-          '<div class="status-item">' + label + '<strong>' + esc(value) + '</strong></div>').join('') + '</div>';
+      overview = result;
+      summary();
       $('beta-mode').innerHTML = option(modes,result.registration.registration);
       $('beta-max-signups').value = result.dailySignups;
       $('beta-registration-ready').textContent = result.operatorReady ? 'Technische Freigabe bestätigt.' :
         'Registrierung geschlossen. Die technische Freigabe muss vor dem Öffnen geprüft und bestätigt werden.';
+      const privacyMissing = result.registration.registration !== 'closed' && !result.registration.legal?.privacy?.trim();
+      const privacyWarning = $('beta-invite-privacy');
+      privacyWarning.hidden = !privacyMissing;
+      if (privacyMissing) $('beta-registration-ready').textContent += ' ' + privacyWarning.textContent;
       Object.entries(result.registration.legal || {}).forEach(([key,value])=>{if ($('beta-legal-'+key)) $('beta-legal-'+key).value=value;});
       for (const [role,policy] of Object.entries(result.manualPolicy || policies)) {
         $('beta-limit-'+role).value = policy.limit;
@@ -142,18 +167,20 @@ globalThis.RP17BetaAdmin = (() => {
       }
       $('beta-audit').innerHTML = result.audit.length ? '<ul>' + result.audit.map(row=>'<li>' + esc(date(row.created_at)) + ' · ' +
         esc({account_changed:'Konto geändert',registration:'Registrierung geändert',invite:'Einladung erstellt',invite_revoked:'Einladung widerrufen',feedback_changed:'Rückmeldung bearbeitet',
-          deletion_requested:'Löschantrag',manual_policy:'Abrufregeln geändert'}[row.action] || row.action) + '</li>').join('') + '</ul>' :
+          deletion_requested:'Löschantrag',deletion_completed:'Konto gelöscht',status_changed:'Kontostatus geändert',
+          storage_cap:'Speicherlimit geändert',manual_policy:'Abrufregeln geändert'}[row.action] || 'Verwaltungsaktion') + '</li>').join('') + '</ul>' :
         '<p>Keine protokollierten Änderungen.</p>';
       RefProAuth.service('health').then(data=>{accountUsage=data.manualUsage;deletionReady=data.betaDeletionReady===true;}).catch(()=>{});
       try {
         await refreshInvites(result.operatorReady && result.registration.registration === 'invite');
         $('beta-registration-form').hidden = false;
       } catch {
-        $('beta-registration-form').hidden = $('beta-invitations').hidden = true;
+        $('beta-registration-form').hidden = $('beta-invitations').hidden = $('users-invite').hidden = $('beta-invite-shortcut').hidden = true;
         $('beta-registration-ready').textContent += ' Die Einladungsverwaltung ist derzeit nicht verfügbar.';
       }
     } catch (error) {
       $('beta-summary').replaceChildren();
+      $('users-invite').hidden = $('beta-invitations').hidden = $('beta-invite-shortcut').hidden = true;
       if (error?.code!=='PGRST202' && error?.code!=='42883') $('message').textContent=errorText(error);
     }
   }
@@ -209,13 +236,16 @@ globalThis.RP17BetaAdmin = (() => {
   }
 
   async function refreshInvites(canCreate) {
-    const {pending,limit,admitted} = await request('rp17_beta_invites');
+    const {pending,limit,admitted,reserved = pending.length} = await request('rp17_beta_invites');
     $('beta-invitation').hidden ||= !canCreate;
     if (!canCreate) $('beta-invite-link').value = '';
-    $('beta-invitations').hidden = false;
+    $('beta-invitations').hidden = $('beta-invite-shortcut').hidden = false;
+    $('users-invite').hidden = !canCreate;
+    $('beta-invite-count').textContent = pending.length ? '· ' + pending.length + ' offen' : '';
+    if (overview) summary(pending.length);
     $('beta-invite-form').hidden = !canCreate;
     $('beta-invite-limit').value = limit;
-    $('beta-invite-capacity').textContent = `${admitted} von ${limit} Plätzen belegt, ${pending.length} reserviert.`;
+    $('beta-invite-capacity').textContent = `${admitted} von ${limit} Plätzen belegt, ${reserved} reserviert.`;
     const list = $('beta-invite-list');
     list.replaceChildren();
     if (!pending.length) {
@@ -280,6 +310,8 @@ globalThis.RP17BetaAdmin = (() => {
     if (profile.betaSchema === 1) load();
   }
 
-  return {roles,statuses,account,close,setup,load,saveAccount,saveStorage,deletion,finalizeDeletion,registration,invite,copyInvite,saveLimits,feedback,triage,
+  $('users-invite')?.addEventListener('click',openInvitations);
+
+  return {roles,statuses,account,close,setup,load,openInvitations,saveAccount,saveStorage,deletion,finalizeDeletion,registration,invite,copyInvite,saveLimits,feedback,triage,
     available:()=>profile?.betaSchema===1,manualUse};
 })();

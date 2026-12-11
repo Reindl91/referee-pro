@@ -37,7 +37,7 @@ async function setup(db, profiles = ids, bucketReady = true) {
       create table public.rp_records(user_id uuid, payload jsonb, deleted boolean, updated_at timestamptz);
       create table public.rp_content(payload jsonb, updated_at timestamptz);
       create table storage.buckets(id text primary key, public boolean not null, file_size_limit bigint, allowed_mime_types text[]);
-      create table storage.objects(bucket_id text, name text, metadata jsonb, primary key(bucket_id,name));
+      create table storage.objects(bucket_id text, name text, metadata jsonb, created_at timestamptz not null default now(), primary key(bucket_id,name));
       create function storage.foldername(text) returns text[] language sql immutable as $$
         select (string_to_array($1, '/'))[1:array_length(string_to_array($1,'/'),1)-1]
       $$;
@@ -384,5 +384,165 @@ test('records release candidate activity without exposing another account or cha
     await db.exec(fs.readFileSync(require.resolve('../supabase/rollback/202612110001_refpro_018_activity.sql'),'utf8'));
     const [{last_version}] = (await db.query('select last_version from rp17_private.beta_users where id=$1',[ids.a])).rows;
     assert.equal(last_version,'0.18.0-rc.1');
+  } finally { await db.close(); }
+});
+
+test('privacy release locks cleanup to Storage and keeps shared attachments until the last reference', async () => {
+  const db = new PGlite();
+  try {
+    await setup(db);
+    await db.exec(migration);
+    await db.exec(fs.readFileSync(require.resolve('../supabase/migrations/202612100002_refpro_beta.sql'), 'utf8'));
+    await db.exec(pilotInvitations);
+    await db.exec(fs.readFileSync(require.resolve('../supabase/migrations/202612110001_refpro_018_activity.sql'), 'utf8'));
+    await db.exec(`
+      create function public.rls_auto_enable() returns event_trigger language plpgsql security definer as $body$
+      begin
+        if to_regclass('public.fixture_ddl') is not null then
+          alter table public.fixture_ddl enable row level security;
+        end if;
+      end $body$;
+      create event trigger fixture_rls on ddl_command_end when tag in ('CREATE TABLE')
+        execute function public.rls_auto_enable();
+      grant execute on function public.rls_auto_enable() to anon,authenticated,service_role;
+      update rp17_private.beta_settings set registration='invite',operator_ready=true;
+    `);
+    await db.exec(fs.readFileSync(require.resolve('../supabase/migrations/20261211083134_privacy_release.sql'), 'utf8'));
+    const act = async (id, role = 'authenticated') => {
+      await db.exec('reset role; set role ' + role);
+      await db.query("select set_config('request.jwt.claim.sub',$1,false)", [id ?? '']);
+    };
+    const call = async (sql, args=[]) => (await db.query('select ' + sql + ' as value', args)).rows[0].value;
+    for (const role of ['anon','authenticated','service_role']) {
+      assert.equal(await call("has_function_privilege($1,'public.rls_auto_enable()','EXECUTE')", [role]), false);
+    }
+    await db.exec('create table public.fixture_ddl(id integer)');
+    assert.equal(await call("(select relrowsecurity from pg_class where oid='public.fixture_ddl'::regclass)"),true);
+    await act(null,'anon');
+    assert.equal((await call('rp17_beta_public()')).registration,'closed');
+    await act(ids.admin);
+    await assert.rejects(call('rp17_beta_invite($1)',['invite@example.invalid']),/Registrierung/);
+    const legal = {privacy:'Fiktiver Datenschutzhinweis',imprint:'Fiktives Impressum',contact:'Fiktiver Kontakt',beta:'Fiktive Beta-Hinweise'};
+    await call('rp17_beta_settings($1,$2,20)',['invite',legal]);
+    assert.match(await call('rp17_beta_invite($1)',['invite@example.invalid']),/^[a-f0-9]{64}$/);
+    await act(null,'anon');
+    assert.deepEqual(await call('rp17_beta_public()'), {registration:'invite',legal});
+
+    const descriptor = {hash:'a'.repeat(64),type:'application/pdf',size:10,format:'blob'};
+    const path = id => id + '/v17/' + descriptor.hash;
+    const push = (revision, files) => call('rp17_push($1,$2)', [revision,{db:{},files}]);
+    const upload = name => db.query("insert into storage.objects(bucket_id,name,metadata) values ('rp-documents',$1,jsonb_build_object('size',10))",[name]);
+    await act(ids.a);
+    await assert.rejects(upload(path(ids.b)),{code:'42501'});
+    await assert.rejects(push(0, {first:descriptor}),{code:'55000'});
+    await upload(path(ids.a));
+    assert.deepEqual(await push(0,{first:descriptor,second:descriptor}),{conflict:false,revision:1});
+    await push(1,{second:descriptor});
+    await assert.rejects(call('rp17_document_cleanup_claim($1)',[ids.a]),{code:'42501'});
+    await assert.rejects(call('rp17_admin_users()'),{code:'42501'});
+    assert.equal((await db.query("delete from storage.objects where name=$1 returning name",[path(ids.a)])).rows.length,0);
+    await act(ids.admin);
+    await assert.rejects(call('rp17_document_cleanup_claim($1)',[ids.a]),{code:'42501'});
+    assert.equal((await call('rp17_admin_users()')).length,4);
+    await act(null,'service_role');
+    const claim = (owner = null) => call('rp17_document_cleanup_claim($1)',[owner]);
+    assert.deepEqual((await claim(ids.a)).paths,[]);
+    await act(ids.b);
+    await upload(path(ids.b));
+    await push(0,{keep:descriptor});
+    await act(ids.a);
+    await push(2,{});
+    // A restore before the claim removes the candidate from cleanup.
+    await push(3,{restored:descriptor});
+    await act(null,'service_role');
+    assert.deepEqual((await claim(ids.a)).paths,[]);
+    await act(ids.a);
+    await push(4,{});
+    await act(null,'service_role');
+    assert.deepEqual((await claim(ids.b)).paths,[]);
+    const batch = await claim(ids.a);
+    assert.deepEqual(batch.paths,[path(ids.a)]);
+    assert.equal(await call('rp17_document_cleanup_confirm($1)',[batch.lease]),0);
+    await act(ids.a);
+    await assert.rejects(push(5,{restored:descriptor}),{code:'55000'});
+    await assert.rejects(upload(path(ids.a)),{code:'42501'});
+    await db.exec('reset role');
+    await db.query('delete from storage.objects where name=$1',[path(ids.a)]); // Stand-in for confirmed Storage API delete.
+    await act(null,'service_role');
+    assert.equal(await call('rp17_document_cleanup_confirm($1)',[batch.lease]),1);
+    await act(ids.a);
+    await upload(path(ids.a));
+    assert.equal((await push(5,{restored:descriptor})).revision,6);
+
+    const orphan = ids.a+'/v17/'+'c'.repeat(64);
+    await upload(orphan);
+    await act(null,'service_role');
+    assert.deepEqual((await claim()).paths,[]);
+    await db.exec('reset role');
+    await db.query("update storage.objects set created_at=now()-interval '25 hours' where name=$1",[orphan]);
+    await act(null,'service_role');
+    assert.deepEqual((await claim()).paths,[orphan]);
+    await act(ids.b);
+    assert.equal((await call('rp17_pull()')).snapshot.files.keep.hash,descriptor.hash);
+  } finally { await db.close(); }
+});
+
+test('closed beta reserves two external places and expires only eligible retention records', async () => {
+  const db = new PGlite();
+  try {
+    await setup(db);
+    for (const migrationName of ['202612090001_refpro_017','202612100002_refpro_beta','202612100003_refpro_beta_invitations',
+      '202612110001_refpro_018_activity','20261211083134_privacy_release','20261211085904_closed_beta_retention']) {
+      await db.exec(fs.readFileSync(require.resolve('../supabase/migrations/' + migrationName + '.sql'), 'utf8'));
+    }
+    const act = async (id, role = 'authenticated') => {
+      await db.exec('reset role; set role ' + role);
+      await db.query("select set_config('request.jwt.claim.sub',$1,false)", [id ?? '']);
+    };
+    const call = async (sql, args=[]) => (await db.query('select ' + sql + ' as value', args)).rows[0].value;
+    const legal = {privacy:'Fiktiver Hinweis',imprint:'Fiktives Impressum',contact:'Fiktiver Kontakt',beta:'Fiktive Beta-Hinweise'};
+    await db.exec(`
+      update rp17_private.beta_settings set operator_ready=true;
+      insert into rp17_private.beta_admissions(id,mode) values ('${ids.admin}','invite');
+      update auth.users set email='admin@example.com' where id='${ids.admin}';
+    `);
+    await act(ids.admin);
+    await assert.rejects(call('rp17_beta_settings($1,$2,20)',['public',legal]),{code:'22023'});
+    await call('rp17_beta_settings($1,$2,20)',['invite',legal]);
+    const invites = () => call('rp17_beta_invites()');
+    assert.equal((await invites()).admitted,0);
+    const first = await call('rp17_beta_invite($1)',['pilot-one@example.com']);
+    await call('rp17_beta_invite($1)',['pilot-two@example.com']);
+    await call('rp17_beta_invite($1)',['synthetic@example.invalid']);
+    assert.equal((await invites()).reserved,2);
+    await assert.rejects(call('rp17_beta_invite($1)',['pilot-three@example.com']),/Pilotplätze/);
+    await assert.rejects(call('rp17_beta_apply_retention()'),{code:'42501'});
+    await db.exec('reset role');
+    await db.query("select set_config('request.jwt.claim.sub','',false)");
+    const addUser = (id,email,key) => db.query(
+      "insert into auth.users(id,email,raw_user_meta_data) values($1,$2,jsonb_build_object('refpro_invite',$3::text))",
+      [id,email,key]);
+    const pilot = '00000000-0000-4000-8000-000000000075';
+    await assert.rejects(addUser(pilot,'foreign@example.com',first),/Einladung/);
+    await assert.rejects(addUser(pilot,'pilot-one@example.com','a'.repeat(64)),/Einladung/);
+    await addUser(pilot,'pilot-one@example.com',first);
+    assert.equal((await db.query('select status from public.rp_users where id=$1',[pilot])).rows[0].status,'pending');
+
+    // All retention fixtures are synthetic and local to this isolated database.
+    await db.exec(`
+      update rp17_private.beta_invites set expires=now()-interval '31 days' where email='synthetic@example.invalid';
+      update rp17_private.beta_invites set redeemed=now()-interval '31 days' where email='pilot-one@example.com';
+      insert into rp17_private.beta_feedback(user_id,category,message,state,closed_at)
+        values ('${ids.a}','error','Terminal synthetic fixture','closed',now()-interval '91 days'),
+               ('${ids.a}','error','Current synthetic fixture','fixed',now()-interval '89 days'),
+               ('${ids.a}','error','Open synthetic fixture','new',null);
+      insert into rp17_private.beta_audit(action,created_at) values ('synthetic old',now()-interval '91 days');
+    `);
+    await act(null,'service_role');
+    assert.deepEqual(await call('rp17_beta_apply_retention()'),{invitations:2,feedback:1,audit:1});
+    await act(ids.admin);
+    assert.equal((await invites()).admitted,1);
+    assert.equal((await invites()).reserved,1);
+    assert.equal((await call('rp17_beta_feedback_list(true)')).length,2);
   } finally { await db.close(); }
 });

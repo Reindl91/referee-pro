@@ -6,8 +6,8 @@
   <meta name="referrer" content="no-referrer">
   <meta name="theme-color" content="#151515">
   <title>RefPro · Administration</title>
-  <link rel="stylesheet" href="../assets/admin17.css?v=018rc2">
-<link rel="apple-touch-icon" sizes="180x180" href="../apple-touch-icon.png?v=official-1"><link rel="icon" type="image/png" sizes="192x192" href="../icon-192.png?v=official-1"><link rel="stylesheet" href="../assets/release18.css?v=018rc2"></head>
+  <link rel="stylesheet" href="../assets/admin17.css?v=018rc3-beta1">
+<link rel="apple-touch-icon" sizes="180x180" href="../apple-touch-icon.png?v=official-1"><link rel="icon" type="image/png" sizes="192x192" href="../icon-192.png?v=official-1"><link rel="stylesheet" href="../assets/release18.css?v=018rc3-beta1"></head>
 <body>
   <header class="rp18-header" data-refpro-header></header>
   <main>
@@ -22,17 +22,38 @@
       </nav>
       <p id="message" role="status"></p>
       <section id="users">
-        <h2>Benutzer</h2>
-        <div id="beta-summary"></div>
-        <div class="toolbar">
-          <label>Geladene Konten suchen<input id="search" type="search" autocomplete="off"></label>
-          <label>Status<select id="account-status"><option value="">Alle</option><option value="pending">Wartet</option><option value="active">Aktiv</option><option value="blocked">Gesperrt</option></select></label>
-          <label>Rolle<select id="account-role"><option value="">Alle</option><option value="admin">Administrator</option><option value="beta">Beta-Tester</option><option value="referee">Standardbenutzer</option></select></label>
-          <label>Sortierung<select id="account-order"><option value="name">Name</option><option value="new">Neueste zuerst</option><option value="activity">Letzte Aktivität</option></select></label>
+        <div class="admin-section-heading">
+          <h2>Benutzerverwaltung</h2>
+          <button type="button" id="users-invite" hidden>Beta-Tester einladen</button>
+        </div>
+        <div id="beta-summary" aria-live="polite"></div>
+        <div class="toolbar admin-user-toolbar">
+          <label>Konten suchen<input id="search" type="search" autocomplete="off" placeholder="Name oder E-Mail"></label>
+          <label>Status<select id="account-status" aria-label="Status"><option value="">Alle</option><option value="pending">Wartet</option><option value="active">Aktiv</option><option value="blocked">Gesperrt</option></select></label>
+          <label>Rolle<select id="account-role" aria-label="Rolle"><option value="">Alle</option><option value="admin">Administrator</option><option value="beta">Beta-Tester</option><option value="referee">Standardbenutzer</option></select></label>
+          <label>Sortierung<select id="account-order" aria-label="Sortierung"><option value="name">Name</option><option value="new">Neueste zuerst</option><option value="activity">Letzte Aktivität</option><option value="deletion">Löschanträge zuerst</option></select></label>
           <button id="refresh-users" class="secondary">Aktualisieren</button>
         </div>
-        <div id="user-list"></div>
+        <p id="user-list-status" class="muted" role="status">Konten werden geladen …</p>
+        <div id="user-list" aria-busy="true"></div>
         <button id="more" class="secondary" hidden>Weitere Benutzer laden</button>
+        <details id="beta-invitations" class="admin-invitations" hidden>
+          <summary>Einladungen <span id="beta-invite-count"></span></summary>
+            <h3>Einladungen</h3>
+            <p id="beta-invite-capacity"></p>
+            <p id="beta-invite-privacy" class="admin-release-warning" hidden>Die Datenschutzerklärung fehlt. Gib vor dem Betatest keine Einladungslinks weiter.</p>
+            <form id="beta-invite-form" onsubmit="RP17BetaAdmin.invite(event)"><label>E-Mail für Einladung<input type="email" name="email" required></label>
+              <button>Einladung erstellen</button>
+            </form>
+            <p id="beta-invite-message" role="status"></p>
+            <div class="row" id="beta-invitation" hidden>
+              <label>Persönlicher Einladungslink<input id="beta-invite-link" type="url" readonly autocomplete="off"></label>
+              <button type="button" class="secondary" onclick="RP17BetaAdmin.copyInvite()">Link kopieren</button>
+            </div>
+            <h4>Offene Einladungen</h4>
+            <ul id="beta-invite-list"></ul>
+            <p class="muted">Angenommene Einladungen sind in der Platzbelegung enthalten. Abgelaufene und widerrufene Links verschwinden aus der Liste.</p>
+        </details>
       </section>
       <section id="content" hidden>
         <h2>Zentrale Inhalte</h2>
@@ -87,20 +108,7 @@
             <label>Kontakt<textarea id="beta-legal-contact"></textarea></label></div>
             <button>Einstellungen speichern</button><p id="beta-message" role="status"></p>
           </form>
-          <section id="beta-invitations" hidden>
-            <h3>Einladungen</h3>
-            <p id="beta-invite-capacity"></p>
-            <form id="beta-invite-form" onsubmit="RP17BetaAdmin.invite(event)"><label>E-Mail für Einladung<input type="email" name="email" required></label>
-              <button>Einladung erstellen</button>
-            </form>
-            <p id="beta-invite-message" role="status"></p>
-            <div class="row" id="beta-invitation" hidden>
-              <label>Persönlicher Einladungslink<input id="beta-invite-link" type="url" readonly autocomplete="off"></label>
-              <button type="button" class="secondary" onclick="RP17BetaAdmin.copyInvite()">Link kopieren</button>
-            </div>
-            <h4>Offene Einladungen</h4>
-            <ul id="beta-invite-list"></ul>
-          </section>
+          <button type="button" class="secondary" onclick="RP17BetaAdmin.openInvitations()" id="beta-invite-shortcut" hidden>Einladungen verwalten</button>
         </details>
         <details><summary>Manuelle Abrufregeln nach Rolle</summary>
           <p>Gemeinsame Sicherheitsgrenzen und vorhandene Spielpläne gelten für alle Rollen.</p>
@@ -150,7 +158,7 @@
         </form>
       </section>
     </div>
-    <dialog id="beta-dialog"></dialog>
+    <dialog id="beta-dialog" aria-labelledby="beta-dialog-title"></dialog>
   </main>
   <script src="../assets/vendor/supabase.js"></script>
   <script src="../assets/config17.js?v=isolated-test-1"></script>
@@ -169,8 +177,8 @@
   <script src="../assets/schedule-data17.js?v=018rc2"></script>
   <script src="../assets/schedule17.js?v=018rc2"></script>
   <script src="../assets/schedule-import17.js?v=018rc2"></script>
-  <script src="../assets/beta-admin17.js?v=018rc2"></script>
+  <script src="../assets/beta-admin17.js?v=018rc3-beta1-settings1"></script>
   <script src="../assets/profile18.js?v=018rc2"></script>
-  <script src="../assets/admin17.js?v=018rc2"></script>
+  <script src="../assets/admin17.js?v=018rc3-beta1"></script>
 </body>
 </html>

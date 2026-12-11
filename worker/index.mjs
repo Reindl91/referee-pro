@@ -250,9 +250,12 @@ async function calendar(request, env, user) {
   const body = await jsonBody(request);
   const url = asHttps(body?.url, 'easyref.gamepitch.net');
   requireValue(url && url.href.length < 2000, 400, 'Bitte gib eine gültige EasyRef-HTTPS-Adresse ein.');
+  return privateCalendarObject(env, user.id).fetch('https://budget.invalid/easyref-calendar', {method:'POST', body:JSON.stringify({url:url.href, uid:user.id})});
+}
+
+function privateCalendarObject(env, account) {
   requireValue(env.BUDGET, 503, 'Der private EasyRef-Zwischenspeicher ist nicht verbunden.');
-  const object = env.BUDGET.get(env.BUDGET.idFromName('easyref-calendar-v1:' + user.id));
-  return object.fetch('https://budget.invalid/easyref-calendar', {method:'POST', body:JSON.stringify({url:url.href, uid:user.id})});
+  return env.BUDGET.get(env.BUDGET.idFromName('easyref-calendar-v1:' + account));
 }
 
 const calendarFresh = 15 * 60_000;
@@ -638,6 +641,7 @@ export class Budget {
       byte => byte.toString(16).padStart(2, '0')).join('');
     const now = Date.now();
     const saved = await this.storage.get('calendar:info');
+    requireValue(!await this.storage.get('calendar:erased'), 403, 'Der Kalender dieses Kontos wurde entfernt.');
     const previous = saved?.key === key && saved.checked + calendarRetention > now ? saved : null;
     const read = async () => {
       const chunks = await this.storage.get(previous.keys);
@@ -688,6 +692,21 @@ export class Budget {
       if (!(error instanceof ServiceError)) throw error;
       return response({message:error.message, code:error.code}, error.status, error.retry ? {'Retry-After':String(error.retry)} : {});
     } finally { if (this.calendarTasks.get(body.url) === task) this.calendarTasks.delete(body.url); }
+  }
+
+  async eraseCalendar() {
+    // Let an active fetch finish first and stop already-authorized queued requests from writing it back.
+    const task = Promise.resolve(this.calendarQueue).then(async () => {
+      await this.storage.transaction(async tx => {
+        const keys = [...(await tx.list()).keys()];
+        if (keys.length) await tx.delete(keys);
+        await tx.put('calendar:erased', true);
+        await tx.setAlarm(Date.now() + 15 * 60_000);
+      });
+    });
+    this.calendarQueue = task.catch(() => {});
+    await task;
+    return response({ok:true});
   }
 
   async startBrowser() {
@@ -821,6 +840,7 @@ export class Budget {
       return response({ok:true});
     }
     if (action === '/easyref-calendar') return this.privateCalendar(body);
+    if (action === '/easyref-calendar-erase') return this.eraseCalendar();
     if (action === '/calendar-provider-status') return response({until:await this.storage.get('calendar:provider') ?? 0});
     if (action === '/calendar-provider-pause') {
       const deadline = await this.storage.transaction(async tx => {
@@ -968,7 +988,7 @@ async function serviceHealth(env) {
   if (schedule.accessEnabled && !schedule.feedConfigured && !schedule.browserWorkerConfigured)
     issues.push('Der automatische DEB-Abgleich ist aktiviert. Prüfe DEB_UPSTREAM und das Secret DEB_UPSTREAM_TOKEN im verwendeten Worker.');
   if (!env.SUPABASE_BETA_STORAGE_KEY)
-    issues.push('Die endgültige Kontolöschung ist noch nicht eingerichtet. Hinterlege SUPABASE_BETA_STORAGE_KEY im Worker dieser Umgebung.');
+    issues.push('Die Datei- und Kontolöschung ist noch nicht eingerichtet. Hinterlege SUPABASE_BETA_STORAGE_KEY im Worker dieser Umgebung.');
   const resetAt = nextUtcDay();
   const settings = storedSettings ?? defaultDebSettings(env);
   const quotas = Object.fromEntries(Object.keys(limits).flatMap(name => {
@@ -986,17 +1006,13 @@ async function serviceHealth(env) {
     browserRun, betaDeletionReady:Boolean(env.SUPABASE_BETA_STORAGE_KEY), manualUsage:used?.manualUsage ?? null, schedule:{...schedule, progress, queueQuota, settings:storedSettings}, quotas, issues, timezone:'UTC'});
 }
 
-async function finalizeDeletion(request,env,user) {
-  requireValue(user.role==='admin',403,'Administratorzugriff erforderlich.');
-  const {account,confirmation} = (await jsonBody(request)) ?? {};
-  requireValue(typeof account==='string' && /^[a-f0-9]{8}(?:-[a-f0-9]{4}){3}-[a-f0-9]{12}$/i.test(account) &&
-    account!==user.id && confirmation==='LÖSCHEN',400,'Bitte bestätige die Kontolöschung.');
+function deletionClient(env, authorization) {
   const host=asHttps(env.SUPABASE_URL);
   const adminKey=env.SUPABASE_BETA_STORAGE_KEY;
-  requireValue(host && adminKey,503,'Die serverseitige Kontolöschung ist noch nicht eingerichtet.');
-  const call = async (endpoint,{admin,method='POST',body}) => {
+  requireValue(host && adminKey,503,'Die serverseitige Datei- und Kontolöschung ist noch nicht eingerichtet.');
+  return async (endpoint,{admin,method='POST',body}) => {
     const key=admin ? adminKey : env.SUPABASE_PUBLISHABLE_KEY;
-    const token=admin ? 'Bearer ' + adminKey : request.headers.get('Authorization');
+    const token=admin ? 'Bearer ' + adminKey : authorization;
     try {
       const result=await fetch(new URL(endpoint,host),{method,redirect:'error',cache:'no-store',signal:AbortSignal.timeout(10_000),
         headers:{apikey:key,Authorization:token,'Content-Type':'application/json'},body:JSON.stringify(body)});
@@ -1009,12 +1025,37 @@ async function finalizeDeletion(request,env,user) {
       throw new ServiceError(503,'Die Löschung konnte noch nicht abgeschlossen werden.',0,'BETA_DELETION');
     }
   };
+}
+
+const accountId = /^[a-f0-9]{8}(?:-[a-f0-9]{4}){3}-[a-f0-9]{12}$/;
+const documentPath = /^[a-f0-9-]{36}\/v17\/[a-f0-9]{64}$/;
+async function cleanDocuments(env, account = null) {
+  const call = deletionClient(env);
+  const batch = await call('/rest/v1/rpc/rp17_document_cleanup_claim',{admin:true,body:{p_user:account}});
+  requireValue(accountId.test(batch?.lease) && Array.isArray(batch.paths) && batch.paths.length <= 25 &&
+    batch.paths.every(path => typeof path === 'string' && documentPath.test(path) && (!account || path.startsWith(account+'/'))),
+    503, 'Die Liste zur Dateilöschung ist ungültig.');
+  if (!batch.paths.length) return {done:true};
+  await call('/storage/v1/object/rp-documents',{admin:true,method:'DELETE',body:{prefixes:batch.paths}});
+  const removed = await call('/rest/v1/rpc/rp17_document_cleanup_confirm',{admin:true,body:{p_lease:batch.lease}});
+  return {done:removed===batch.paths.length};
+}
+
+async function finalizeDeletion(request,env,user) {
+  requireValue(user.role==='admin',403,'Administratorzugriff erforderlich.');
+  const {account,confirmation} = (await jsonBody(request)) ?? {};
+  requireValue(typeof account==='string' && /^[a-f0-9]{8}(?:-[a-f0-9]{4}){3}-[a-f0-9]{12}$/i.test(account) &&
+    account!==user.id && confirmation==='LÖSCHEN',400,'Bitte bestätige die Kontolöschung.');
+  const call = deletionClient(env, request.headers.get('Authorization'));
   await call('/rest/v1/rpc/rp17_beta_prepare_deletion',{body:{p_user:account}});
   for (let attempt=0;attempt<3;attempt++) {
     const files=await call('/rest/v1/rpc/rp17_beta_deletion_files',{admin:true,body:{p_user:account}});
     requireValue(Array.isArray(files) && files.length<=100 && files.every(path=>typeof path==='string' && path.startsWith(account+'/')),
       503,'Die Dateiliste konnte nicht sicher gelesen werden.');
     if (!files.length) {
+      const calendar = await privateCalendarObject(env, account).fetch('https://budget.invalid/easyref-calendar-erase',
+        {method:'POST',body:'{}'});
+      requireValue(calendar.ok, 503, 'Der private Kalender konnte noch nicht gelöscht werden.');
       const done=await call('/rest/v1/rpc/rp17_beta_finish_deletion',{admin:true,body:{p_user:account}});
       return response({done:done===true});
     }
@@ -1024,6 +1065,19 @@ async function finalizeDeletion(request,env,user) {
 }
 
 export default {
+  async scheduled(_event, env) {
+    if (!env.SUPABASE_BETA_STORAGE_KEY) return;
+    try {
+      const result = await cleanDocuments(env);
+      if (!result.done) console.warn('refpro.document_cleanup awaiting storage confirmation');
+    } catch { console.warn('refpro.document_cleanup will retry'); }
+    // A daily batch keeps the operational records separate from long-lived admission counters.
+    if (new Date(_event.scheduledTime).getUTCHours() === 3 && new Date(_event.scheduledTime).getUTCMinutes() === 0) {
+      try {
+        await deletionClient(env)('/rest/v1/rpc/rp17_beta_apply_retention',{admin:true,body:{}});
+      } catch { console.warn('refpro.beta_retention will retry at the next daily run'); }
+    }
+  },
   async fetch(request, env, context) {
     try {
       const url = new URL(request.url);
@@ -1032,6 +1086,7 @@ export default {
       const user = await profile(request, env);
       if (endpoint === 'logos' && request.method === 'POST') return await provisionLogos(request, env, {jsonBody, response, requireValue, boundedBody});
       if (endpoint === 'calendar' && request.method === 'POST') return await calendar(request, env, user);
+      if (endpoint === 'documents/cleanup' && request.method === 'POST') return response(await cleanDocuments(env, user.id));
       if (endpoint === 'beta/deletion' && request.method === 'POST') return await finalizeDeletion(request,env,user);
       if (endpoint === 'health' && request.method === 'GET') {
         requireValue(user.role === 'admin', 403, 'Administratorzugriff erforderlich.');

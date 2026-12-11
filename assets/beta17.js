@@ -1,5 +1,5 @@
 globalThis.RP17Beta = (() => {
-  const build = '0.18.0-rc.2';
+  const build = '0.18.0-rc.3';
   const categories = {error:'Fehler melden',idea:'Verbesserung vorschlagen',club:'Fehlender Verein',venue:'Fehlende Eishalle',
     result:'Falsches Spielergebnis',game:'Falsche Spieldaten',sync:'Synchronisationsproblem',other:'Sonstiges'};
   const states = {new:'Neu',review:'In Prüfung',working:'In Bearbeitung',fixed:'Behoben',closed:'Geschlossen'};
@@ -20,14 +20,14 @@ globalThis.RP17Beta = (() => {
 
   function legal() {
     const sections = Object.entries(legalLabels).filter(([key])=>publicInfo.legal?.[key]);
-    if (!sections.length) return;
-    show('<h2>Informationen zu RefPro</h2>' + sections.map(([key,label])=>'<h3>' + label +
+    show('<h2>Informationen zu RefPro</h2>' +
+      (!publicInfo.legal?.privacy?.trim() ? '<p>Die Datenschutzerklärung ist derzeit nicht abrufbar.</p>' : '') + sections.map(([key,label])=>'<h3>' + label +
       '</h3><div class="rp17-legal-text">' + esc(publicInfo.legal[key]) + '</div>').join('') +
       '<button class="secondary" onclick="closeModal()">Schließen</button>');
   }
 
   function legalLink() {
-    return Object.values(publicInfo.legal || {}).some(Boolean) ? '<button class="secondary" type="button" onclick="RP17Beta.legal()">Impressum und Datenschutz</button>' : '';
+    return '<button class="secondary" type="button" onclick="RP17Beta.legal()">Impressum und Datenschutz</button>';
   }
 
   function activity(state) {
