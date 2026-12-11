@@ -1014,14 +1014,21 @@ function deletionClient(env, authorization) {
     const key=admin ? adminKey : env.SUPABASE_PUBLISHABLE_KEY;
     const token=admin ? 'Bearer ' + adminKey : authorization;
     try {
-      const result=await fetch(new URL(endpoint,host),{method,redirect:'error',cache:'no-store',signal:AbortSignal.timeout(10_000),
+      // Workers with the configured compatibility date do not support redirect:'error'.
+      // Never follow redirects with privileged Supabase credentials. A 3xx is a failed deletion.
+      const result=await fetch(new URL(endpoint,host).href,{method,redirect:'manual',cache:'no-store',signal:AbortSignal.timeout(10_000),
         headers:{apikey:key,Authorization:token,'Content-Type':'application/json'},body:JSON.stringify(body)});
-      if (!result.ok) throw new ServiceError(result.status===401 || result.status===403 ? 403 : 503,
+      if (!result.ok) {
+        console.warn('refpro.deletion upstream rejected',{status:result.status});
+        await result.body?.cancel().catch(()=>{});
+        throw new ServiceError(result.status===401 || result.status===403 ? 403 : 503,
         result.status===401 || result.status===403 ? 'Der Löschauftrag ist nicht zulässig.' : 'Die Löschung konnte noch nicht abgeschlossen werden.',
         0,'BETA_DELETION');
-      return result.status===204 ? null : result.json();
+      }
+      return result.status===204 ? null : await result.json();
     } catch (error) {
       if (error instanceof ServiceError) throw error;
+      console.warn('refpro.deletion transport failed',{kind:['TypeError','TimeoutError','AbortError','SyntaxError','NetworkError'].includes(error?.name)?error.name:'unknown'});
       throw new ServiceError(503,'Die Löschung konnte noch nicht abgeschlossen werden.',0,'BETA_DELETION');
     }
   };
