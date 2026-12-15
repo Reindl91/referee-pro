@@ -41,12 +41,12 @@ Ein Treffer verursacht **keinen** Browser-Run-Abruf. Ein fehlender Treffer kann 
 
 ## Entwicklung, Prüfung und Freigabe
 
-- Branch `feature/rp-012-game-link`, Ausgangspunkt `91c0fc4` mit RP-005 bis RP-011. Die Live-Beta und Main werden vom Feature-Workflow nicht veröffentlicht. Der Feature-Workflow braucht keine Supabase- oder Cloudflare-Secrets.
+- Branch `feature/rp-012-game-link`, integrierter Beta-Stand `db63533` mit RP-005 bis RP-011 und der korrigierten Statistik abgeschlossener Einsätze. Die Live-Beta und Main werden vom Feature-Workflow nicht veröffentlicht. Der Feature-Workflow braucht keine Supabase- oder Cloudflare-Secrets.
 - Einstieg und Spielformular in `index.html`, `assets/game-link17.js` und `assets/assignments17.js`. Cache, Link-Identität, Gebühren und EasyRef-Zusammenführung in `assets/official17.js`, `assets/schedule-data17.js`, `assets/schedule17.js`, `assets/fees17.js` und `assets/easyref17.js`. Serverseitige Auflösung in `worker/index.mjs` und `worker/legacy-schedule.mjs`. Service-Worker-Assetliste in `sw.js`.
 - RP-012 benötigt **keine Datenbankmigration**. Die optionale Import-Markierung und Zuordnungsdaten passen in bestehende Spiel-Snapshots. Die beiden davon unabhängigen rc.6-Migrationen für Bibliothek und Freigabe-Mails bleiben Teil des eigenen Freigabevorgangs.
 - Automatisiert geprüft sind kanonische echte Links, abgewiesene URLs, zentrale Wiederverwendung über zwei Konten, Priorisierung eines leeren Caches innerhalb der vorhandenen Warteschlange, Dubletten gegen manuelle Einträge und EasyRef, Ergebnisänderungen mit Schutz manueller Werte, iPhone-Ansicht im Dunkelmodus, Desktop im Hellmodus, ein Ausfall vor erfolgreichem Import, Honorar und Zeitplanung. Für Nachweise siehe `tests/schedule.test.cjs`, `tests/worker.test.cjs` und `tests/browser.test.cjs`.
 - Ausstehend ist die Abnahme auf einem echten iPhone mit installierter PWA und der Abruf gegen einen bereitgestellten isolierten Worker. Auch die Zwischenablage-Berechtigung unter realem iOS, ein während des Tests live laufendes Spiel und ein weiterer Landesverband sind gesondert abzunehmen. Eine isolierte Cloudflare-Vorschau wurde für diese Branch-Prüfung nicht bereitgestellt.
 
-**Empfohlene Version** · `0.18.0-rc.7` nach Abschluss der Geräteabnahme und der getrennten rc.6-Freigabe.
+**Empfohlene Version** · `0.18.0-rc.8` nach Abschluss der Geräteabnahme.
 
 **Hinweis für Beta-Tester** · Öffne **Spiel hinzufügen → Über Spiel-Link hinzufügen** und füge den Link von DEB LIVE ein. Prüfe deinen Einsatz und speichere das Spiel. Wenn RefPro die Begegnung bereits kennt, kannst du direkt zum vorhandenen Eintrag wechseln.

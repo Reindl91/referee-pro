@@ -55,6 +55,29 @@ globalThis.RefProTime = (() => {
     return p.end !== null && p.start !== null && start + (p.end - p.start) * 60_000 > now ? 'playing' : 'awaiting';
   }
 
+  // Accepted assignments count after the event; personal/fee confirmation remains independent.
+  function statisticsState(game, profile, now = Date.now()) {
+    const phase = assignmentPhase(game,profile,now);
+    if (phase === 'excluded') return 'excluded';
+    const day = RefProScheduleData.berlinDay(now);
+    if (game.pendingCalendar14 || game.status === 'Angefragt')
+      return phase === 'before' ? 'future' : phase === 'playing' ? 'live' : phase === 'unknown' ? 'unknown' : 'unconfirmed';
+    if (game.status === 'Absolviert' || game.personalStatus15 === 'confirmed' ||
+        ((game.historyImport17 || game.excelId) && game.date < day)) return 'done';
+    if (phase === 'before') return 'future';
+    if (phase === 'playing') return 'live';
+    if (phase === 'unknown') return 'unknown';
+    if (['Eingeteilt','Zugesagt'].includes(game.status)) {
+      if (phase === 'finished' || (phase === 'awaiting' && game.date < day)) return 'done';
+      if (phase === 'awaiting') {
+        const p = plan(game,profile);
+        if (game.timeActual19?.end || (p.start !== null && p.end !== null)) return 'done';
+      }
+    }
+    if (game.date < day && !game.calendarUid && !game.personalStatus15) return 'done';
+    return 'unconfirmed';
+  }
+
   function nextAssignment(games, profile, now = Date.now()) {
     return games.filter(game => ['Eingeteilt','Zugesagt'].includes(game.status) && !game.pendingCalendar14 &&
       RefProScheduleData.time(game.time) && assignmentPhase(game,profile,now) === 'before')
@@ -204,5 +227,5 @@ globalThis.RefProTime = (() => {
       '</dl>' + (p.total === null ? '<p class="muted">Für die Planung fehlen Fahrzeiten oder Spielklassenvorgaben.</p>' : '') +
       (recorded.total === null ? '' : '<p>Tatsächlich erfasst · ' + esc(duration(recorded.total)) + '</p>') + '</details>';
   }
-  return {plan,assignmentPhase,nextAssignment,actual,summarize,profileFields,saveProfile,gameFields,saveGame,duration,clock,panel};
+  return {plan,assignmentPhase,statisticsState,nextAssignment,actual,summarize,profileFields,saveProfile,gameFields,saveGame,duration,clock,panel};
 })();
