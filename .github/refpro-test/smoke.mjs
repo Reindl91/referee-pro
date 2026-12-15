@@ -99,6 +99,12 @@ const gameLink = await fetchJSON(`${preview}/api/refpro/deb/game-link`, {
 });
 assert.equal(gameLink.status,401,'The game-link route must require an active session.');
 console.log('Live game-link asset and anonymous denial checked.');
+const history = await fetchJSON(`${preview}/api/refpro/deb/history`, {
+  method:'POST', headers:{'Content-Type':'application/json'},
+  body:JSON.stringify({windows:[{month:'2026-12',org:'DEB',age:'u20',level:'dnl',division:''}]})
+});
+assert.equal(history.status,401,'The historical schedule archive must reject anonymous requests.');
+console.log('Live historical schedule route: anonymous access denied.');
 const settings = await fetchJSON(`${supabase}/auth/v1/settings`, {headers: {apikey: config.publishableKey}});
 assert.equal(settings.status, 200);
 assert.equal(settings.data?.external?.email, true, 'Test GoTrue must support email sign-in.');
