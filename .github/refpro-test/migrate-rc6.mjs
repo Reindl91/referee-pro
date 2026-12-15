@@ -21,7 +21,20 @@ async function post(route, body) {
   return result.json();
 }
 
-const read = query => post('/query',{query,read_only:true,disable_statement_timeout:false});
+// Only retry read-only verification requests on a temporary gateway error.
+// Never automatically retry a migration write, or bypass a verification.
+const read = async query => {
+  for (let attempt=0; ; attempt++) {
+    try {
+      return await post('/query',{query,read_only:true,disable_statement_timeout:false});
+    } catch (error) {
+      if (attempt >= 2 || !/^Isolated Supabase \/query returned HTTP (502|503|504)\.$/.test(error.message)) throw error;
+      const delay = 10000 * (attempt + 1);
+      console.warn('Temporary isolated Supabase gateway error; retrying read-only verification.');
+      await new Promise(resolve=>setTimeout(resolve,delay));
+    }
+  }
+};
 const marker = async () => (await read(`
   select to_regclass('rp17_private.library_entries') is not null as library,
     to_regclass('rp17_private.library_access') is not null as library_access,
