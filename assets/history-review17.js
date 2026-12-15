@@ -18,14 +18,18 @@ globalThis.RP17History = (() => {
 
   function open() {
     if (!allowed()) return;
-    if (run?.running) run.stopped = true;
-    run = {user:RP17.uid,results:[],page:0};
+    run = running?.user===RP17.uid && !running.stopped ? running : {user:RP17.uid,results:[],page:0};
     show('<h2>Spieldaten vervollständigen</h2><p>RefPro prüft gespeicherte Spielpläne und merkt fehlende Wettbewerbe vor.</p>' +
       '<p data-history-progress role="status"></p><div class="row"><button type="button" data-history-start>Prüfung starten</button>' +
       '<button class="secondary" type="button" data-history-stop hidden>Prüfung anhalten</button>' +
       '<button class="secondary" type="button" onclick="closeModal()">Schließen</button></div><div data-history-results></div>');
     $('[data-history-start]').onclick = () => { pausedUser=null; start(run); };
     $('[data-history-stop]').onclick = () => { run.stopped = true; pausedUser=RP17.uid; };
+    if (run.running) {
+      $('[data-history-progress]').textContent='Historischer Spielplan wird gesucht …';
+      $('[data-history-start]').disabled=true;
+      $('[data-history-stop]').hidden=false;
+    }
   }
 
   const current = job => run === job && job.user === RP17.uid && $('#modal').open && $('[data-history-progress]');
@@ -101,11 +105,9 @@ globalThis.RP17History = (() => {
     job.failed = false;
     const imports = db.games.filter(game=>isImported(game) && !localKey(game));
     const ids = imports.map(game=>game.id);
-    const startButton = $('[data-history-start]');
-    const stopButton = $('[data-history-stop]');
     if (current(job)) {
-      startButton.disabled = true;
-      stopButton.hidden = false;
+      $('[data-history-start]').disabled = true;
+      $('[data-history-stop]').hidden = false;
       $('[data-history-progress]').textContent = 'Gespeicherte Spielpläne werden geladen …';
       $('[data-history-results]').replaceChildren();
     }
@@ -166,9 +168,9 @@ globalThis.RP17History = (() => {
       running=null;
       job.running = false;
       if (current(job)) {
-        startButton.disabled = false;
-        startButton.textContent = 'Erneut prüfen';
-        stopButton.hidden = true;
+        $('[data-history-start]').disabled = false;
+        $('[data-history-start]').textContent = 'Erneut prüfen';
+        $('[data-history-stop]').hidden = true;
         results();
       }
       if (job.user===RP17.uid && job.matched) render();

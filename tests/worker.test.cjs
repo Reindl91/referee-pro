@@ -941,3 +941,19 @@ test('queues historical division results and schedules once for two accounts and
     assert.ok(rolling.games.every(row=>!row.date.startsWith('2026-12')));
   } finally {global.fetch=oldFetch; Date.now=oldNow;}
 });
+
+test('requires a separate configured division for an earlier season', async () => {
+  const {archiveSources,historyWindows,archiveDemand} = await import('../worker/history-archive.mjs');
+  const current={url:'https://deb-online.live/liga/herren/u20-dnl/?divisionId=22653',org:'DEB',league:'DNL',age:'U20'};
+  const previous={...current,url:'https://deb-online.live/liga/herren/u20-dnl/?divisionId=100',season:2025};
+  const proposed={sources:[previous,{...current,season:2025}]};
+  const catalog=archiveSources({sources:[current]},{DEB_SCHEDULE_SEASON:'2026',DEB_HISTORY_SOURCES:JSON.stringify(proposed)},input=>input);
+  assert.deepEqual(catalog.map(row=>[row.season,row.url]),[[2026,current.url],[2025,previous.url]]);
+  const now=Date.UTC(2026,11,15,12);
+  assert.equal(historyWindows([{month:'2027-01',level:'dnl'}],now),null);
+  const registry=new Map();
+  const storage={get:async key=>registry.get(key),put:async(key,value)=>registry.set(key,value),transaction:fn=>fn(storage)};
+  const result=await archiveDemand(storage,catalog,historyWindows([{month:'2025-11',level:'dnl'},{month:'2025-12',level:'dnl'}],now),now,true);
+  assert.deepEqual(result.windows.map(row=>row.state),['queued','queued']);
+  assert.deepEqual(Object.keys(registry.get('history:jobs')),['2025:'+previous.url]);
+});

@@ -4,7 +4,7 @@ import '../assets/arenas17.js';
 import {provisionLogos, cachedClubLogo} from './club-logos.mjs';
 import {browserDecision, browserLease, currentBrowserPolicy, finishBrowserLease, nextUtcDay, projectedBrowserSeconds, quotaError, readBrowserQuota, reconcileUsage} from './browser-quota.mjs';
 import {legacyFixtures, legacyPlan, mergeLegacyGames} from './legacy-schedule.mjs';
-import {archiveDemand, archiveSources, historyWindows, nextArchiveJob, storeArchive} from './history-archive.mjs';
+import {archiveActivity, archiveDemand, archiveSources, historyWindows, nextArchiveJob, storeArchive} from './history-archive.mjs';
 import defaultDebSources from './deb-sources17.json' with {type:'json'};
 import {inviteByEmail, invitationMailConfigured} from './beta-invite-mail.mjs';
 import {approvalMailConfigured, sendApprovalMail} from './approval-mail.mjs';
@@ -840,7 +840,7 @@ export class Budget {
         const pause=info.problemCode ? info.expires ?? 0 : 0;
         const interval=(info.intervalMinutes ?? defaultDebSettings(this.env).intervalMinutes)*60_000;
         const expires=Math.max(now+1000,wakeAt,pause,(info.lastAttempt ?? 0)+interval);
-        const activeUntil=Math.max(info.activeUntil ?? 0,now+scheduleActivity);
+        const activeUntil=Math.max(info.activeUntil ?? 0,now+archiveActivity);
         const earlier=Math.min(expires, info.expires > now ? info.expires : expires);
         const alarm=await tx.getAlarm();
         if (alarm == null || alarm>earlier) {
@@ -851,7 +851,11 @@ export class Budget {
         }
       });
     }
-    return response({windows,nextAt:(await this.storage.getAlarm()) ?? null});
+    const [info, nextAt]=await Promise.all([this.storage.get('schedule:info'),this.storage.getAlarm()]);
+    if (info?.problemCode==='UPSTREAM_AUTH') for (const window of windows) {
+      if (window.state==='queued') window.state='error';
+    }
+    return response({windows,nextAt:nextAt ?? null});
   }
 
   async gameLink(body) {

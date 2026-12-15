@@ -11,6 +11,20 @@ const historicalFixture = extra => {
 const archive = (rows,complete=true) => RefProSchedule.index([{games:rows,officialRolling:!complete,
   ...(complete?{coverage:{from:'2026-12-12',to:'2026-12-12'}}:{})}]);
 
+test('requests coarse competition windows for historical shorthand and distinguishes missing from a failed feed', () => {
+  const row=historicalFixture();
+  const directory=RefProClubs.withDefaults(content);
+  const hint = RefProHistoryMatch.windowFor({date:'2026-09-04',city:'Miesbach',league:'BYL',notes:'private'});
+  assert.deepEqual(hint,{month:'2026-09',org:'BEV',age:'senioren',level:'bayernliga',division:'',key:'2026-09|BEV|senioren|bayernliga|'});
+  assert.equal(RefProHistoryMatch.windowFor({date:'2026-08-16',league:'DNL2'}).division,'2');
+  const game={date:row.date,city:'Garmisch',league:'U17'};
+  const key=RefProHistoryMatch.windowFor(game).key;
+  const historical={...archive([],false),historyWindows:new Map([[key,{state:'error',games:[]}]])};
+  assert.equal(RefProHistoryMatch.inspect(game,historical,directory).state,'error');
+  historical.historyWindows.set(key,{state:'available',from:row.date,to:row.date,games:[]});
+  assert.equal(RefProHistoryMatch.inspect(game,historical,directory).state,'missing');
+});
+
 test('matches a historical workbook row without teams using published site and age, and requires review for partial coverage', () => {
   const row = historicalFixture();
   const directory = RefProClubs.withDefaults(content);

@@ -1,6 +1,7 @@
 import {legacyPlan, mergeLegacyGames} from './legacy-schedule.mjs';
 
 const dayMs = 86400_000;
+export const archiveActivity = 14 * dayMs;
 const readyLifetime = 90 * dayMs;
 const incompleteLifetime = 7 * dayMs;
 const jobKey = source => source.season + ':' + source.url;
@@ -64,7 +65,7 @@ function due(entry, mode, now) {
 
 export async function archiveDemand(storage, catalog, windows, now, queue) {
   const groups = windows.map(window=>({window,sources:sourcesFor(catalog,window)}));
-  const entries = queue ? await storage.transaction(async tx=>{
+  if (queue) await storage.transaction(async tx=>{
     const current = await tx.get(stateKey) ?? {};
     const allowed = new Set(catalog.map(jobKey));
     const pending = Object.fromEntries(Object.entries(current).filter(([key])=>allowed.has(key)));
@@ -73,14 +74,19 @@ export async function archiveDemand(storage, catalog, windows, now, queue) {
       const key = jobKey(source);
       if (!pending[key]) pending[key] = {season:source.season};
       if (['results','schedule'].some(mode=>due(pending[key],mode,now)<=now) && (pending[key].until ?? 0)<now+dayMs) {
-        pending[key].until = now + 14 * dayMs;
+        pending[key].until = now + archiveActivity;
       }
     }
     if (JSON.stringify(pending)!==before) await tx.put(stateKey,pending);
-    return pending;
-  }) : await storage.get(stateKey) ?? {};
+  });
+  return storage.transaction(tx=>readArchive(tx,groups,now,queue));
+}
+
+async function readArchive(storage,groups,now,queue) {
+  const entries=await storage.get(stateKey) ?? {};
   const output = [];
-  let remaining = 3600;
+  const encoder = new TextEncoder();
+  let remaining = 1_800_000;
   let wakeAt = Infinity;
   for (const {window,sources} of groups) {
     const keys = sources.map(jobKey), requested = keys.map(key=>entries[key]).filter(Boolean);
@@ -99,9 +105,11 @@ export async function archiveDemand(storage, catalog, windows, now, queue) {
       const parts = Array.from({length:count},(_,i)=>partKey(key,window.month,i));
       const values = await storage.get(parts);
       const rows = JSON.parse(parts.map(part=>values.get(part) || '[]').join('') || '[]');
-      games.push(...rows.slice(0,remaining));
-      if (rows.length>remaining) truncated=true;
-      remaining = Math.max(0,remaining-rows.length);
+      for (const row of rows) {
+        remaining -= encoder.encode(JSON.stringify(row)).length+1;
+        if (remaining<0) { truncated=true; break; }
+        games.push(row);
+      }
     }
     const bounds = requested.filter(entry=>!entry.schedule?.partial && !entry.results?.partial && entry.from && entry.to);
     const from = bounds.map(entry=>entry.from).sort().at(0);

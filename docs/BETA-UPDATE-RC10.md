@@ -32,7 +32,7 @@ Die Standardquellen im Repository sind für 2026/27 verifiziert. Ein eigener Liv
 
 ## Freigabe und Rücknahme
 
-- Isolierter Feature-Zweig auf rc.9, Ausgangscommit `0474a4e`. Der letzte rc.9-Deployment-Lauf bestand Regression und Chromium, stoppte vor Cloudflare an der Supabase-Verifikation. [Letzter rc.9-Deployment-Lauf](https://github.com/Reindl91/referee-pro/actions/runs/49559712500)
+- Isolierter Feature-Zweig auf rc.9, Ausgangscommit `0474a4e`. Der letzte rc.9-Deployment-Lauf bestand Regression und Chromium, stoppte vor Cloudflare an der Supabase-Verifikation. Eine spätere, lesende Einzelprüfung erreichte die Testdatenbank und bestätigte die Präsenz der Arbeitsbereiche und der Beta-Statusfunktion. Sie ersetzt die vollständige Deployment-Verifikation nicht. [Letzter rc.9-Deployment-Lauf](https://github.com/Reindl91/referee-pro/actions/runs/49559712500)
 - Die Version wurde in App, Admin, Service Worker, Wiederherstellung und Update-Test auf 0.18.0-rc.10 gesetzt. Die bestehenden isolierten Supabase-Prüfungen bleiben auch für rc.10 aktiv. RP-014 benötigt keine zusätzliche Supabase-Migration.
 - Erst nach den bestehenden Live-Prüfungen in der isolierten Umgebung den authentifizierten DEB-/BEV-Abruf, eine reale Quotenpause, die geräteübergreifende Nachprüfung und die sechs Beispieltermine prüfen. Das vollständige Live-Storage-Verfahren bleibt unverändert im vorhandenen Deployment.
 - Bei einer Rücknahme den letzten geprüften Pages- und Worker-Stand wieder bereitstellen. Die zusätzliche Archivablage kann unangetastet bleiben. Persönliche Dokumente und Spiel-IDs werden weder durch das Update noch durch eine Rücknahme des Deployments gelöscht.

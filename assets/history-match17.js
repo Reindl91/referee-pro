@@ -16,7 +16,7 @@ globalThis.RefProHistoryMatch = (() => {
     const namedAge = RefProClubs.ageOf(meta.league), givenAge = RefProClubs.ageOf(meta.age);
     const age = givenAge || namedAge ||
       (level === 'dnl' ? '20' : level === 'dfel' || /\b(?:frauen|damen)\b/.test(text) ? 'frauen' :
-        level === 'oberliga' || /\bsenioren\b/.test(text) || /^byl$/i.test(meta.league.trim()) ? 'senioren' : '');
+        level === 'oberliga' || /\bsenioren\b/.test(text) || norm(meta.league)==='byl' ? 'senioren' : '');
     const org = norm(meta.org) || /\b(deb|bev)\b/.exec(text)?.[1] ||
       (['dnl','oberliga','dfel'].includes(level) ? 'deb' : level && ['bayernliga','landesliga','bezirksliga'].includes(level) ? 'bev' : '');
     const findDivision = value => {
