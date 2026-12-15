@@ -72,3 +72,53 @@ test('migration simulation resumes verified private documents and leaves an emai
   assert.equal(await rollbackSimulation(target,result.accounts[0]),true);
   assert.equal(files.size,0);
 });
+
+test('keeps the production fixture identity and presents separate finance and duplicate review', async () => {
+  const {previewOwnerReconciliation,workspaceTotals}=await import('../scripts/refpro-release-merge.mjs');
+  const existing={id:'primary',officialKey17:'deb-online.live:published',date:'2026-01-03',time:'19:30',home:'Heim',
+    away:'Gast',fee:115,km:100,paid:true,notes:'Produktionsnotiz'};
+  const incoming={...existing,id:'fixture-beta',notes:'Betanotiz',fee:125,paid:false,venue:'Eisstadion'};
+  const primary={games:[existing],profile:{cost:.3},expenses:[{amount:10}],receipts:[{id:'p-receipt',number:'1',g:{id:'primary'}}]};
+  const beta={games:[incoming,{id:'unknown',date:'2026-01-04'}],profile:{cost:.32},receipts:[{id:'b-receipt',number:'2',g:{id:'fixture-beta'}}]};
+  const preserved=JSON.stringify(primary);
+  const review=previewOwnerReconciliation(primary,beta);
+  assert.deepEqual(review.games[0],{state:'merge',source:'fixture-beta',target:'primary',fill:['venue'],review:['notes'],
+    finance:[{field:'fee',production:115,beta:125},{field:'paid',production:true,beta:false}]});
+  assert.deepEqual(review.games[1],{state:'add',source:'unknown'});
+  assert.equal(review.receipts[0].retainedGame,'primary');
+  assert.equal(review.receipts[0].state,'review');
+  assert.equal(review.settings.profile.state,'review');
+  assert.equal(workspaceTotals(primary).travel,30);
+  assert.equal(workspaceTotals(primary).extra,10);
+  assert.equal(JSON.stringify(primary),preserved);
+  beta.games.push({...incoming,id:'duplicate-beta'});
+  assert.equal(previewOwnerReconciliation(primary,beta).games[0].state,'review');
+  beta.games=[{...incoming,officialKey17:'deb-online.live:other',id:'primary'}];
+  assert.equal(previewOwnerReconciliation(primary,beta).games[0].state,'review');
+});
+
+test('stages the final Pages files with the production binding and a closed Auth configuration', async () => {
+  const {stageProduction}=await import('../scripts/refpro-production-artifact.mjs');
+  const {mkdtemp,readFile,rm}=require('node:fs/promises');
+  const {tmpdir}=require('node:os');
+  const path=require('node:path');
+  const base=await mkdtemp(path.join(tmpdir(),'rp18-production-fixture-'));
+  const out=path.join(base,'candidate');
+  try {
+    await assert.rejects(stageProduction(out,'service_role_sample'));
+    await stageProduction(out,'sb_publishable_fictional-development-fixture');
+    const read=relative=>readFile(path.join(out,relative),'utf8');
+    assert.equal(JSON.parse(await read('pages/version.json')).version,'0.18.0');
+    assert.match(await read('pages/sw.js'),/BUILD = '0\.18\.0'/);
+    assert.match(await read('pages/assets/config17.js'),/ricpnsfulcepzcseylnm\.supabase\.co/);
+    const route=await read('pages/functions/api/refpro/[[path]].js');
+    assert.match(route,/env\.REFPRO_API\.fetch/);
+    assert.doesNotMatch(route,/REFPRO_API_TEST/);
+    const auth=JSON.parse(await read('auth-preview-only.json'));
+    assert.equal(auth.disable_signup,true);
+    assert.equal(auth.mailer_autoconfirm,false);
+    assert.equal(auth.site_url,'https://ref-pro.de/');
+    assert.match(auth.mailer_templates_confirmation_content,/ref-pro\.de\/icon-192\.png/);
+    assert.doesNotMatch(JSON.stringify(auth),/ltvfbktn|pages\.dev|smtp_pass|service_role/);
+  } finally {await rm(base,{recursive:true,force:true});}
+});

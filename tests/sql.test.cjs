@@ -653,3 +653,56 @@ test('enqueues approval mail only on pending registration and claims confirmed u
     assert.deepEqual(await claim(),[]);
   } finally { await db.close(); }
 });
+
+test('rehearses manual public registration on the full isolated release schema without opening signup on installation', async () => {
+  const db=new PGlite();
+  const person='00000000-0000-4000-8000-000000000075';
+  const next='00000000-0000-4000-8000-000000000076';
+  const legal={imprint:'Fiktives Impressum',privacy:'Fiktiver Datenschutzhinweis',contact:'Fiktiver Betrieb',beta:'Fiktive Nutzungshinweise'};
+  const load=(path)=>fs.readFileSync(require.resolve(path),'utf8');
+  const role=async(name,uid='')=>{await db.exec('reset role');await db.query("select set_config('request.jwt.claim.sub',$1,false),set_config('request.jwt.claim.role',$2,false)",[uid,name]);if(name)await db.exec('set role '+name);};
+  const query=(command,args=[])=>db.query(command,args);
+  const enroll=(id)=>query('insert into auth.users(id,email,raw_user_meta_data) values($1,$2,$3)',[id,'fixture-'+id.slice(-2)+'@example.invalid',{}]);
+  const activate=()=>query("select rp17_beta_user($1,'referee','active','{}',null,null)",[person]);
+  const disclosure=async()=>(await query('select rp17_beta_public() as result')).rows[0].result;
+  try {
+    await setup(db);
+    await db.exec("create function auth.role() returns text language sql as $$select current_setting('request.jwt.claim.role',true)$$;");
+    for (const file of fs.readdirSync(require('node:path').resolve(__dirname,'../supabase/migrations')).filter(name=>name.endsWith('.sql')).sort())
+      await db.exec(load('../supabase/migrations/'+file));
+    await db.exec(load('../supabase/release/018-public-manual.sql'));
+    assert.equal((await disclosure()).registration,'closed');
+    await assert.rejects(enroll(person),/geschlossen/);
+    await role('authenticated',ids.admin);
+    await assert.rejects(query("select rp17_beta_settings('manual',$1,1)",[legal]),/Freigabe/);
+    await role('');
+    await db.exec('update rp17_private.beta_settings set operator_ready=true');
+    await role('authenticated',ids.admin);
+    await query("select rp17_beta_settings('manual',$1,1)",[legal]);
+    await role('anon');
+    assert.equal((await disclosure()).registration,'manual');
+    await assert.rejects(query("select rp17_beta_settings('closed',$1,1)",[legal]),{code:'42501'});
+    await role('');
+    await enroll(person);
+    await assert.rejects(enroll(next),/keine weiteren Registrierungen/);
+    assert.equal((await query('select mode from rp17_private.beta_admissions where id=$1',[person])).rows[0].mode,'manual');
+    await role('authenticated',ids.admin);
+    await assert.rejects(activate(),/noch nicht bestätigt/);
+    await role('service_role');
+    const due=()=>query('select id from rp17_approval_mail_claim()').then(r=>r.rows);
+    assert.deepEqual(await due(),[]);
+    await role('');
+    await query('update auth.users set email_confirmed_at=now() where id=$1',[person]);
+    assert.equal((await query('select status from public.rp_users where id=$1',[person])).rows[0].status,'pending');
+    await role('service_role');
+    assert.deepEqual(await due(),[{id:person}]);
+    assert.deepEqual(await due(),[]);
+    await role('authenticated',person);
+    await assert.rejects(activate(),{code:'42501'});
+    await role('authenticated',ids.admin);
+    await activate();
+    await role('');
+    assert.equal((await query('select status from public.rp_users where id=$1',[person])).rows[0].status,'active');
+    assert.equal((await query('select role from public.rp_users where id=$1',[ids.admin])).rows[0].role,'admin');
+  } finally {await db.close();}
+});
