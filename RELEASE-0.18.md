@@ -2,6 +2,16 @@
 
 Isolierter Release Candidate auf `test/refpro-0.17-isolated`. Produktivfreigabe und Kontoübernahme erfordern eine separate Freigabe. Die [Testvorschau](https://test-refpro-0-17-isolated.ref-pro-7k9.pages.dev/) nutzt das Supabase-Testprojekt `ltvfbktnretrccmqotbv`, `REFPRO_API_TEST → refpro-api-test` und `referee-pro-deb-test`.
 
+## 0.18.0-rc.6
+
+- Vergangene Spiele zeigen kompakte Ergebnisse. Die Startseite hebt den nächsten anstehenden Einsatz hervor, auch wenn zu einem früheren Spiel noch das Endergebnis fehlt.
+- Erhaltene Coachingberichte und eigene Coachings haben getrennte Bereiche. Fotos und PDFs werden privat synchronisiert. Vorhandene Anhänge lassen sich gezielt in einen erhaltenen Bericht verschieben.
+- Die persönliche und die zentral verwaltete Bibliothek bieten Dokumente, Links und freigegebene Kontakte. Der Zugang zu DEB- und BEV-Inhalten wird getrennt verwaltet.
+- Der gemeinsame Cache priorisiert ausstehende Ergebnisse kürzlich beendeter Einsätze innerhalb der bestehenden Abrufgrenzen.
+- Bestätigte Neuregistrierungen können über den vorhandenen Resend-Versand eine Freigabebenachrichtigung auslösen, sobald der Empfänger im Test-Worker hinterlegt ist.
+- Apple Karten erhält die Stadionadresse oder die Stadionkoordinaten als Fahrziel und ermittelt den Startpunkt selbst. Die Wohnadresse bleibt Grundlage der persönlichen Fahrtenberechnung. Die Startschaltfläche wird auf einem echten iPhone abgenommen.
+- Service Worker, Wiederherstellungsseite und Versionsanzeige sind auf diesen Release abgestimmt. Die zwei additiven Testmigrationen ergänzen Bibliothek und Freigabe-Mailwarteschlange. [Technische Änderungen und Rückrollpfad](docs/BETA-UPDATE-RP-006-011.md)
+
 ## 0.18.0-rc.4
 
 - Anrede und Titel lassen sich unabhängig und freiwillig hinterlegen. Neue Abrechnungen übernehmen die Angaben. Archivierte Abrechnungen behalten ihren bisherigen Stand.

@@ -9,8 +9,13 @@ const {version} = JSON.parse(await readFile(new URL('../../version.json', import
 const configSource = await readFile(new URL('../../assets/config17.js', import.meta.url), 'utf8');
 const privacyClient = await readFile(new URL('../../assets/beta17.js', import.meta.url), 'utf8');
 const invitationClient = await readFile(new URL('../../assets/beta-admin17.js', import.meta.url), 'utf8');
-const releasePaths = ['sw.js','assets/time19.js','assets/coaching-files19.js'];
-const releaseSources = await Promise.all(releasePaths.map(path => readFile(new URL('../../' + path, import.meta.url), 'utf8')));
+const releasePaths = [
+  'sw.js', 'sw-recovery', 'assets/time19.js', 'assets/coaching-files19.js',
+  'assets/navigation17.js', 'assets/library17.js'
+];
+const releaseSources = await Promise.all(releasePaths.map(path => readFile(
+  new URL('../../' + (path === 'sw-recovery' ? 'sw-recovery.html' : path), import.meta.url), 'utf8'
+)));
 const mailLogo = await readFile(new URL('../../icon-192.png', import.meta.url));
 const context = {};
 runInNewContext(configSource, context);
@@ -46,11 +51,11 @@ for (let attempt = 0; attempt < 10; attempt += 1) {
 assert.ok(ready, 'Pages did not route the preview to the Worker.');
 console.log(`Live branch preview: ${version}, isolated client configuration, Worker route and unauthenticated access checked.`);
 const releaseResults = await Promise.all(releasePaths.map(async (path,index) => {
-  const url = path === 'sw.js' ? path : path + '?v=' + version;
+  const url = path.startsWith('assets/') ? path + '?v=' + version : path;
   const response = await fetch(`${preview}/${url}`,{redirect:'error',cache:'no-store',signal:AbortSignal.timeout(12_000)});
   return response.ok && await response.text() === releaseSources[index];
 }));
-assert.ok(releaseResults.every(Boolean),'The new service worker and RP-004/RP-005 assets must match the released revision.');
+assert.ok(releaseResults.every(Boolean),'The service worker, recovery page and app assets must match the released revision.');
 console.log('Live service worker and new app assets match the release revision.');
 
 const inviteMail = await fetchJSON(`${preview}/api/refpro/beta/invite-mail`);
@@ -79,13 +84,20 @@ const privateData = await rpc('rp17_pull');
 const cleanup = await rpc('rp17_document_cleanup_claim');
 assert.ok([401,403,404].includes(cleanup.status), 'The test Storage cleanup must reject anonymous calls.');
 assert.ok([401, 403].includes(privateData.status), 'The test workspace must reject unauthenticated access.');
+const restrictedFunctions = [
+  'rp17_library_list', 'rp17_library_access_list', 'rp17_approval_mail_status', 'rp17_approval_mail_claim'
+];
+const restrictedResponses = await Promise.all(restrictedFunctions.map(rpc));
+for (const [index, response] of restrictedResponses.entries()) {
+  assert.ok([401, 403].includes(response.status), restrictedFunctions[index] + ' must reject anonymous calls.');
+}
 const scheduleCache = await fetchJSON(`${preview}/api/refpro/deb/feed?cache=only`);
 assert.equal(scheduleCache.status, 401, 'The test schedule cache route must require an active session.');
 const settings = await fetchJSON(`${supabase}/auth/v1/settings`, {headers: {apikey: config.publishableKey}});
 assert.equal(settings.status, 200);
 assert.equal(settings.data?.external?.email, true, 'Test GoTrue must support email sign-in.');
 assert.equal(settings.data?.mailer_autoconfirm, false, 'Test GoTrue must require email confirmation.');
-console.log('Live Supabase: registration, unauthenticated workspace denial and GoTrue settings checked.');
+console.log('Live Supabase: registration, anonymous workspace/library/mail denial and GoTrue settings checked.');
 
 const loginPage = await fetch(preview + '/', {redirect:'error',signal:AbortSignal.timeout(12_000)});
 assert.ok(loginPage.ok);

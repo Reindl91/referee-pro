@@ -54,6 +54,9 @@ async function verifyTestWorker() {
       throw Error('Missing encrypted invitation mail binding: '+name);
   }
   console.log('Both isolated Resend invitation bindings are encrypted.');
+  if (bindings.some(item=>item.name==='RP17_APPROVAL_MAIL_TO' && item.type==='secret_text'))
+    console.log('Isolated Worker has a server-only approval mail recipient.');
+  else console.warn('TEST_GATE_APPROVAL_MAIL: Set RP17_APPROVAL_MAIL_TO on refpro-api-test to enable approval notifications.');
   if ((Array.isArray(schedules) ? schedules : schedules?.schedules)?.some(item=>item.cron==='*/15 * * * *'))
     console.log('Isolated Worker cleanup cron verified.');
   else console.warn('TEST_GATE_CRON: Cleanup cron could not be verified.');
