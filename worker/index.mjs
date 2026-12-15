@@ -815,6 +815,80 @@ export class Budget {
     return scheduleReply(await this.scheduleTask, request);
   }
 
+  async gameLink(body) {
+    const link = RefProScheduleData.gameLink(body.url);
+    if (!link) return response({state:'invalid'},400);
+    const info = await this.storage.get('schedule:info') ?? {};
+    if (info.keys?.length && info.availableUntil > Date.now()) {
+      if (!this.linkIndex || this.linkIndex.revision !== info.checked) {
+        const chunks = await this.storage.get(info.keys);
+        const feed = JSON.parse(info.keys.map(key => chunks.get(key)).join(''));
+        const games = new Map();
+        for (const row of feed.games) {
+          if (!row.key.startsWith('deb-online.live:')) continue;
+          const key = row.id.toLowerCase();
+          if (!games.has(key)) games.set(key, []);
+          games.get(key).push(row);
+        }
+        this.linkIndex = {revision:info.checked, games};
+      }
+      const cached = this.linkIndex.games.get(link.id) ?? [];
+      const games = cached.filter(row => RefProScheduleData.linkMatches(link,row));
+      if (games.length === 1) return response({state:'matched', game:games[0], checked:info.checked});
+      if (cached.length) return response({state:'conflict'});
+    }
+    const match = body.source;
+    if (match && !info.issues?.[match] && !info.issues?.['results:'+match] && body.weight &&
+        Date.now() - Math.min(info.sources?.[match] ?? 0, info.results?.[match] ?? 0) > legacyDay) {
+      await this.schedulePriorities({urls:[match], resultUrls:[match], weight:body.weight, lookup:true});
+    }
+    return response({state:match ? 'pending' : 'missing'});
+  }
+
+  async schedulePriorities(body) {
+    const now = Date.now();
+    await this.storage.transaction(async tx => {
+      const previous = await tx.get('schedule:priorities') ?? {};
+      const priorities = Object.fromEntries(Object.entries(previous).flatMap(([url,hint])=>{
+        const value=typeof hint==='number' ? {until:hint,weight:1} : hint;
+        return value?.until > now ? [[url,value]] : [];
+      }));
+      let updated = false;
+      for (const [prefix, urls] of [['',body.urls],['results:',body.resultUrls ?? []]]) {
+        for (const [position,url] of urls.entries()) {
+          const key = prefix + url;
+          const weight = Math.max(priorities[key]?.weight ?? 0,(body.weight ?? 1) + (position === 0 ? 1 : 0));
+          if (body.lookup && priorities[key]?.weight >= weight) continue;
+          if (weight) {
+            priorities[key]={until:now+8*3600_000,weight};
+            updated = true;
+          }
+        }
+      }
+      if (body.lookup && !updated) return;
+      await tx.put('schedule:priorities', priorities);
+      const state=await tx.get('schedule:info');
+      if (body.lookup && !(state?.activeUntil > now) && !state?.problemCode) {
+        const configured = state?.configured || JSON.stringify(configuredPlan(this.env));
+        const expires = Math.max(now + 1000, state?.expires || 0);
+        await tx.put('schedule:info',{...state,configured,expires,activeUntil:now+scheduleActivity});
+        await tx.setAlarm(expires);
+        return;
+      }
+      // A newly requested result priority may arrive after a long cache expiry.
+      // Replan once without bypassing the minimum interval or a provider pause.
+      if ((body.lookup || body.resultUrls?.some(url=>!previous['results:'+url] || previous['results:'+url].until<=now)) &&
+          state?.activeUntil>now && !state.problemCode) {
+        const due=Math.max(now+1000,(state.lastAttempt??0)+(state.intervalMinutes??5)*60_000);
+        if(state.expires>due) {
+          await tx.put('schedule:info',{...state,expires:due});
+          await tx.setAlarm(due);
+        }
+      }
+    });
+    return response({ok:true});
+  }
+
   async fetch(request) {
     const action = new URL(request.url).pathname;
     if (action === '/official-schedule' && request.method === 'GET') return this.schedule(request);
@@ -829,6 +903,7 @@ export class Budget {
       }) : response({games:[]});
     }
     const body = await request.json();
+    if (action === '/official-game-link') return this.gameLink(body);
     if (action === '/venues-public' || action === '/venues-review') {
       const official = await this.storage.get('venues:official') ?? [];
       if (action === '/venues-public') return response({rows:official});
@@ -855,36 +930,7 @@ export class Budget {
       }
       return response({ok:true});
     }
-    if (action === '/official-schedule-priorities') {
-      const now = Date.now();
-      await this.storage.transaction(async tx => {
-        const previous = await tx.get('schedule:priorities') ?? {};
-        const priorities = Object.fromEntries(Object.entries(previous).flatMap(([url,hint])=>{
-          const value=typeof hint==='number' ? {until:hint,weight:1} : hint;
-          return value?.until > now ? [[url,value]] : [];
-        }));
-        for (const [prefix, urls] of [['',body.urls],['results:',body.resultUrls ?? []]]) {
-          for (const [position,url] of urls.entries()) {
-            const key = prefix + url;
-            const weight = Math.max(priorities[key]?.weight ?? 0,(body.weight ?? 1) + (position === 0 ? 1 : 0));
-            if (weight) priorities[key]={until:now+8*3600_000,weight};
-          }
-        }
-        await tx.put('schedule:priorities', priorities);
-        const state=await tx.get('schedule:info');
-        // A newly requested result priority may arrive after a long cache expiry.
-        // Replan once without bypassing the minimum interval or a provider pause.
-        if (body.resultUrls?.some(url=>!previous['results:'+url] || previous['results:'+url].until<=now) &&
-            state?.activeUntil>now && !state.problemCode) {
-          const due=Math.max(now+1000,(state.lastAttempt??0)+(state.intervalMinutes??5)*60_000);
-          if(state.expires>due) {
-            await tx.put('schedule:info',{...state,expires:due});
-            await tx.setAlarm(due);
-          }
-        }
-      });
-      return response({ok:true});
-    }
+    if (action === '/official-schedule-priorities') return this.schedulePriorities(body);
     if (action === '/easyref-calendar') return this.privateCalendar(body);
     if (action === '/easyref-calendar-erase') return this.eraseCalendar();
     if (action === '/calendar-provider-status') return response({until:await this.storage.get('calendar:provider') ?? 0});
@@ -1188,6 +1234,17 @@ export default {
           await queue.fetch('https://budget.invalid/official-schedule-replan', {method:'POST', body:JSON.stringify(settings)});
         }
         return response(settings);
+      }
+      if (endpoint === 'deb/game-link' && request.method === 'POST') {
+        const {url: raw} = (await jsonBody(request)) ?? {};
+        const link = RefProScheduleData.gameLink(raw);
+        requireValue(link, 422, 'Bitte füge einen gültigen DEB-LIVE-Spielbericht ein.');
+        const sources = link.division && !asHttps(env.DEB_FEED_URL) ? configuredPlan(env)?.sources.filter(source =>
+          new URL(source.url).searchParams.get('divisionId') === link.division) ?? [] : [];
+        const role = {admin: 'priorityAdmin', beta: 'priorityBeta', referee: 'priorityReferee'}[user.role];
+        const settings = role && sources.length === 1 ? await budget(env,'deb-settings') : {};
+        return await sharedSchedule(request, env, '/official-game-link', {url:link.url,
+          source:sources.length === 1 ? sources[0].url : null, weight:role ? settings[role] ?? 1 : 0});
       }
       if (endpoint === 'deb/priorities' && request.method === 'POST') {
         const {urls, resultUrls = []} = (await jsonBody(request)) ?? {};

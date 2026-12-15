@@ -131,7 +131,7 @@ globalThis.RefProSchedule = (() => {
         schedules.byOfficialId.get(game.officialId15) ?? [];
       const [row] = candidates;
       return candidates.length === 1 && !schedules.conflicts.has(row.key) &&
-        (!game.officialRecheck17 || compare(game, row, content)) ? {state:'matched', row} : {state:'pending', reason:'official-record-pending'};
+        (game.linkImport17 || !game.officialRecheck17 || compare(game, row, content)) ? {state:'matched', row} : {state:'pending', reason:'official-record-pending'};
     }
     const matches = (schedules.byDate.get(game.date) ?? []).map(row => compare(game, row, content)).filter(Boolean)
       .sort((a, b) => b.rank - a.rank || a.row.key.localeCompare(b.row.key));
@@ -165,6 +165,52 @@ globalThis.RefProSchedule = (() => {
     return !tied || row.hs === row.as || Boolean(row.finish || row.overtime || row.shootout || periods[3]);
   }
 
+  function linkDuplicates(row, games, content) {
+    const sameOfficial = game => game.officialId15?.toLowerCase() === row.id || game.officialKey17?.toLowerCase() === row.key;
+    const exact = games.filter(sameOfficial);
+    if (exact.length) return {exact, possible:[]};
+    const possible = [];
+    for (const game of games) {
+      if (game.officialId15 || game.officialKey17) continue;
+      if (String(game.number || '').toLowerCase() === row.id) { exact.push(game); continue; }
+      const evidence = compare(game,row,content);
+      if (!evidence) continue;
+      if (evidence.sameNumber && evidence.supported || evidence.strong && game.time === row.time) exact.push(game);
+      else possible.push(game);
+    }
+    return {exact, possible};
+  }
+
+  const linkVenueFields = ['venue','city','address','address17','arenaId17'];
+  const linkStatus = status => ({Abgesagt:'Abgesagt', Verschoben:'Verschoben', Abgebrochen:'Abgesagt'})[status] || 'Eingeteilt';
+  const trackedLink = game => Object.fromEntries([...linkVenueFields,'date','time','status'].map(key => [key, game[key] ?? null]));
+
+  function updateLink(game, next, row, content) {
+    const base = game.linkImport17;
+    const untouched = key => RefProData.equal(base[key] ?? null, game[key] ?? null);
+    const finished = complete(game) || game.status === 'Absolviert' || game.paid === true;
+    const baseline = {...base};
+    if (!finished) {
+      for (const [key,value] of [['date',row.date],['time',row.time],['status',linkStatus(row.status)]]) {
+        if (value && untouched(key)) next[key] = baseline[key] = value;
+      }
+      if (next.date !== game.date && game.season === RefProData.seasonFor(game.date)) next.season = RefProData.seasonFor(next.date);
+      const officialVenueChanged = ['venue','city','address'].some(key => row[key] && row[key] !== base.officialVenue?.[key]);
+      if (officialVenueChanged && linkVenueFields.every(untouched)) {
+        const venue = RefProClubs.importVenue({venue:row.venue || game.venue,city:row.city || game.city,address:row.address},content);
+        for (const key of linkVenueFields) {
+          if (venue[key]) next[key] = venue[key];
+          else delete next[key];
+          baseline[key] = next[key] ?? null;
+        }
+        if (game.arenaId17 !== next.arenaId17 || !RefProData.equal(game.address17,next.address17) || game.venue !== next.venue) {
+          if (game.km != null || game.route17) next.trip17NeedsReview = true;
+        }
+      }
+    }
+    next.linkImport17 = {...baseline,officialVenue:{venue:row.venue,city:row.city,address:row.address}};
+  }
+
   function apply(game, row, content, fee) {
     if (game.officialKey17 && game.officialKey17 !== row.key || game.officialId15 && game.officialId15 !== row.id) return game;
     const next = {...RefProAddress.normalizeCalendarVenue(game,content?.venues ?? []), officialId15:row.id, officialKey17:row.key, officialPending17:false};
@@ -194,11 +240,14 @@ globalThis.RefProSchedule = (() => {
         if (venue[field]) next[field] = venue[field];
       }
     }
-    if (fee && row.league && !(fee.locked ?? RefProFees.protectedFee)(game) && game.date >= fee.today) {
+    if (game.linkImport17) updateLink(game, next, row, content);
+    if (fee?.quote && row.league && !(fee.locked ?? RefProFees.protectedFee)(game) && next.date >= fee.today) {
       const proposed = fee.quote({...next, tariff:''});
       if (proposed.fee != null || game.feeSource) Object.assign(next, proposed);
     }
-    if (!complete(game) && !game.resultManual15 && row.status !== 'Geplant' &&
+    const correction = game.linkImport17 && row.status === 'Beendet' && complete({...game,result15:{...row,
+      source:row.report,officialComplete17:row.complete}});
+    if ((!complete(game) || correction) && !game.resultManual15 && row.status !== 'Geplant' &&
         (row.status !== 'Beendet' || row.hs !== null && row.as !== null) &&
         (game.result15?.status !== 'Beendet' || row.status === 'Beendet')) {
       const old = game.result15?.hs === row.hs && game.result15?.as === row.as ? game.result15 : {};
@@ -240,5 +289,6 @@ globalThis.RefProSchedule = (() => {
     const ranked = map => [...map].sort((a,b) => b[1] - a[1] || a[0].localeCompare(b[0])).slice(0,12).map(([url]) => url);
     return {urls:ranked(fixtures), resultUrls:ranked(results)};
   }
-  return {index, cachedIndex, match, available, claimed, openAssignment, apply, complete, competitionSources, sourceMatches, priorityTargets};
+  return {index, cachedIndex, match, available, claimed, openAssignment, apply, complete, linkDuplicates, linkStatus, trackedLink,
+    competitionSources, sourceMatches, priorityTargets};
 })();

@@ -5,6 +5,7 @@ on:
       - feature/refpro-beta-invite-email
       - feature/rp-001-005
       - feature/refpro-rp006-011
+      - feature/rp-012-game-link
 permissions:
   contents: read
 jobs:
@@ -20,8 +21,13 @@ jobs:
           node-version: '24.22.3'
       - run: npm --prefix tests ci --ignore-scripts --no-audit --no-fund
       - run: npm --prefix tests test
+      - name: Validate the isolated Worker bundle
+        if: github.ref == 'refs/heads/feature/rp-012-game-link'
+        run: |
+          npm --prefix .github/refpro-test ci --ignore-scripts --no-audit --no-fund
+          node .github/refpro-test/node_modules/wrangler/bin/wrangler.js deploy --dry-run --config worker/wrangler.test.toml --outdir "$RUNNER_TEMP/refpro-worker"
       - name: Verify the beta update on desktop and a mobile viewport
-        if: github.ref == 'refs/heads/feature/rp-001-005' || github.ref == 'refs/heads/feature/refpro-rp006-011'
+        if: github.ref != 'refs/heads/feature/refpro-beta-invite-email'
         run: |
           export REFPRO_CHROMIUM="$(command -v google-chrome || command -v chromium)"
           set +e

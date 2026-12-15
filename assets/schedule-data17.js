@@ -12,6 +12,29 @@ globalThis.RefProScheduleData = (() => {
   const time = value => /^(?:[01]\d|2[0-3]):[0-5]\d$/.test(value || '') ? value : '';
   const score = value => /^\d{1,3}$/.test(String(value ?? '')) ? Number(value) : null;
   const statuses = ['Geplant', 'Läuft', 'Beendet', 'Abgesagt', 'Unterbrochen', 'Verschoben', 'Abgebrochen'];
+  const gameUuid = /^[a-f0-9]{8}(?:-[a-f0-9]{4}){3}-[a-f0-9]{12}$/i;
+  const divisionId = /^\d{1,15}$/;
+  function gameLink(value) {
+    const raw = typeof value === 'string' ? value.trim() : '';
+    if (raw.length > 1500 || !/^https:\/\/deb-online\.live\/spielbericht\/?\?/i.test(raw) || /[\s\\]/.test(raw)) return null;
+    const address = new URL(raw);
+    if (!/^\/spielbericht\/?$/.test(address.pathname) || address.hash ||
+        address.searchParams.getAll('gameId').length !== 1 || address.searchParams.getAll('divisionId').length > 1) return null;
+    const gameId = address.searchParams.get('gameId');
+    const division = address.searchParams.get('divisionId');
+    if (!gameUuid.test(gameId) || division !== null && !divisionId.test(division)) return null;
+    const params = new URLSearchParams({gameId:gameId.toLowerCase()});
+    if (division) params.set('divisionId',division);
+    return {id:gameId.toLowerCase(),division, url:'https://deb-online.live/spielbericht/?' + params};
+  }
+  function linkMatches(link, row) {
+    if (!row?.key?.startsWith('deb-online.live:') || row.id.toLowerCase() !== link.id) return false;
+    const knownDivision = [row.report,row.scheduleSource].filter(Boolean)
+      .map(value => new URL(value).searchParams.get('divisionId')).find(Boolean);
+    return !link.division || knownDivision === link.division;
+  }
+  const localOfficialId = row => row?.key === 'deb-online.live:' + row?.id && gameUuid.test(row.id) ?
+    'deb-link-' + row.id.toLowerCase() : '';
   function url(raw, type) {
     try {
       const address = new URL(raw);
@@ -47,10 +70,11 @@ globalThis.RefProScheduleData = (() => {
     if (!input || typeof input !== 'object') return null;
     const report = url(input.report || input.source, 'report');
     const schedule = url(input.scheduleSource, 'schedule');
-    const gameId = id(input.id), date = day(input.date);
+    const rawId = id(input.id), gameId = gameUuid.test(rawId) ? rawId.toLowerCase() : rawId, date = day(input.date);
     const home = text(input.home), away = text(input.away);
     const league = text(input.league || input.tariff);
-    const org = ['DEB', 'BEV'].includes(input.org) ? input.org : /\/liga\/lev\/bev\//.test(schedule) || /^BEV\b/i.test(league) ? 'BEV' :
+    const author = text(input.org, 55);
+    const org = /^[\p{L}\p{N}][\p{L}\p{N} .&()-]*$/u.test(author) ? author : /\/liga\/lev\/bev\//.test(schedule) || /^BEV\b/i.test(league) ? 'BEV' :
       /^DEB\b|\b(?:Oberliga|DNL|DFEL)\b/i.test(league) || /\/liga\/(?:herren|damen)\//.test(schedule) ? 'DEB' : '';
     if (!gameId || !date || !home || !away || !report && !schedule) return null;
     const division = text(input.division, 80) || text(/\b(?:division|gruppe|pool)\s+(?:[1-9]\d?|[A-Z]|I{1,3})(?:\s+(?:Nord|Süd|Ost|West))?\b/i.exec(league)?.[0],80);
@@ -124,5 +148,5 @@ globalThis.RefProScheduleData = (() => {
     const interval = age < 2 * 3600_000 ? 15 * 60_000 : age < 86400_000 ? 3600_000 : 6 * 3600_000;
     return Math.max(end, (last || 0) + interval);
   }
-  return {day, time, url, row, feed, coverage, berlinDay, startAt, expectedEndAt, resultPhase, resultDue};
+  return {day, time, url, row, feed, coverage, gameLink, linkMatches, localOfficialId, berlinDay, startAt, expectedEndAt, resultPhase, resultDue};
 })();

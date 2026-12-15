@@ -538,7 +538,8 @@ test('mobile and desktop app migrate, synchronize, resolve conflicts and export 
     assert.equal(fixture.snapshots.get(ids.a).snapshot.db.receipts[0].net, 111);
 
     await nav(page, 'Spiele');
-    await page.getByRole('button', {name: '+ Neu'}).click();
+    await page.getByRole('button', {name: '+ Spiel hinzufügen'}).click();
+    await page.getByRole('button', {name:'Manuell hinzufügen'}).click();
     const tripModal = page.getByRole('dialog');
     await tripModal.getByLabel('Heimmannschaft').fill('Route Heim');
     await tripModal.getByLabel('Gastmannschaft').fill('Route Gast');
@@ -571,7 +572,8 @@ test('mobile and desktop app migrate, synchronize, resolve conflicts and export 
     await visible(pc.page.locator('#rp17-personal-routes').getByRole('heading', {name: 'Test-Eishalle'}));
 
     await nav(pc.page, 'Spiele');
-    await pc.page.getByRole('button', {name: '+ Neu'}).click();
+    await pc.page.getByRole('button', {name: '+ Spiel hinzufügen'}).click();
+    await pc.page.getByRole('button', {name:'Manuell hinzufügen'}).click();
     const pcTrip = pc.page.getByRole('dialog');
     await pcTrip.getByLabel('Heimmannschaft').fill('Abweichung Heim');
     await pcTrip.getByLabel('Eishalle', {exact: true}).fill('Test-Eishalle');
@@ -591,7 +593,8 @@ test('mobile and desktop app migrate, synchronize, resolve conflicts and export 
     assert.equal(await pc.page.evaluate(() => db.games.find(g => g.home === 'Abweichung Heim').km), 99);
     assert.equal(await pc.page.evaluate(() => db.personalRoutes17[0].totalKm), 88);
 
-    await pc.page.getByRole('button', {name: '+ Neu'}).click();
+    await pc.page.getByRole('button', {name: '+ Spiel hinzufügen'}).click();
+    await pc.page.getByRole('button', {name:'Manuell hinzufügen'}).click();
     await pcTrip.getByLabel('Heimmannschaft').fill('Ohne Strecke Heim');
     await pcTrip.getByLabel('Eishalle', {exact: true}).fill('SAP Garden');
     await pcTrip.getByRole('button', {name: /SAP Garden.*80809 München/}).click();
@@ -612,7 +615,8 @@ test('mobile and desktop app migrate, synchronize, resolve conflicts and export 
     assert.equal(await page.evaluate(() => db.games.find(g => g.home === 'Route Heim').km), 88);
     assert.equal(await page.evaluate(() => db.games.find(g => g.id === 'legacy-game').km), 50);
     await nav(page, 'Spiele');
-    await page.getByRole('button', {name: '+ Neu'}).click();
+    await page.getByRole('button', {name: '+ Spiel hinzufügen'}).click();
+    await page.getByRole('button', {name:'Manuell hinzufügen'}).click();
     await tripModal.getByLabel('Eishalle', {exact: true}).fill('Test-Eishalle');
     await tripModal.getByLabel('Straße', {exact: true}).fill('Hallengasse');
     await tripModal.getByLabel('Hausnummer', {exact: true}).fill('12');
@@ -1666,7 +1670,7 @@ test('handles Pages redirects and the auth lifecycle after the first service wor
     assert.equal(page.url(),url + '/');
     assert.deepEqual(unexpected,[]);
     const sheets = await page.evaluate(async () => {
-      const cache = await caches.open('refpro-shell-0.18.0-rc.6-11');
+      const cache = await caches.open('refpro-shell-0.18.0-rc.6-12');
       return Promise.all(['/','/admin/','/index.html','/admin/index.html'].map(async path => {
         const response = await cache.match(path);
         return response ? [response.status,response.redirected] : null;
@@ -1890,7 +1894,7 @@ test('keeps the RefPro home header, private profile photo and statistics usable 
     await modal.getByRole('button',{name:'Schließen',exact:true}).click();
     await page.waitForFunction(()=>!!navigator.serviceWorker.controller);
     assert.deepEqual(await page.evaluate(async () => {
-      const cache = await caches.open('refpro-shell-0.18.0-rc.6-11');
+      const cache = await caches.open('refpro-shell-0.18.0-rc.6-12');
       return [Boolean(await cache.match('/')),Boolean(await cache.match('/assets/profile18.js')),!!await cache.match('/api/refpro/health')];
     }),[true,true,false]);
     await mobile.setOffline(true);
@@ -2319,5 +2323,119 @@ test('stores a received report for an own completed assignment and keeps private
     await nav(other,'Regelwerk');
     assert.equal(await other.getByText('Privater Testkontakt',{exact:true}).count(),0);
     assert.equal(await other.getByText('Spielnotiz – DEB',{exact:true}).count(),0);
+  } finally { await browser.close(); instance.close(); }
+});
+
+test('imports a real DEB match link on an iPhone layout, preserves entry on errors and deduplicates on desktop', {timeout:55_000}, async () => {
+  const {legacyFixtures} = await import('../worker/legacy-schedule.mjs');
+  const {official} = require('./fixtures/deb-live-easyref-2026-12-10.json').cases[0];
+  const source = require('../worker/deb-sources17.json').sources.find(row => row.url === official.schedule);
+  const [game] = legacyFixtures({games:[{
+    id:official.id,divisionId:'22668',status:'Spielplan',
+    cells:[official.date,official.time,official.date+official.time,official.home,'','',':','','',official.away,official.venue,'','']
+  }]}, source);
+  const bev = require('./fixtures/deb-live-bev-21620-links.json');
+  const bevSource = require('../worker/deb-sources17.json').sources.find(row => row.url === bev.sourceUrl);
+  const [bevResult] = legacyFixtures({games:[bev.games[1]]},bevSource,[],true);
+  const {instance,url} = await server();
+  const browser = await browserForSafariRegression();
+  const fixture = mocks();
+  const profile = {season:'2026/27',name:'Fiktives Konto',setup17:{done:true},cost:.3,
+    assignmentDefaults17:{'DEB U17 Division 2':{role:'Schiedsrichter',system:'2'}}};
+  fixture.snapshots.set(ids.a,{revision:1,snapshot:{db:{profile,games:[],receipts:[],rules:[],coaches:[],rates:{}},files:{}}});
+  let fail = true;
+  let cacheGame;
+  async function device(mobile) {
+    const context = await browser.newContext(mobile ? {...devices['iPhone 13'],colorScheme:'dark'} : {colorScheme:'light'});
+    await context.route('https://ltvfbktnretrccmqotbv.supabase.co/**',fixture.intercept);
+    await context.route('**/api/refpro/**',async route=>{
+      const target = new URL(route.request().url());
+      if (target.pathname.endsWith('/deb/game-link')) {
+        const {url:report} = route.request().postDataJSON();
+        const match = [game,bevResult].find(row=>row.report === report);
+        assert.ok(match);
+        return fail ? route.fulfill({status:503,json:{message:'Offline'}}) :
+          route.fulfill({json:{state:'matched',game:match,checked:Date.UTC(2026,11,11,8)}});
+      }
+      if (target.pathname.endsWith('/deb/feed')) return route.fulfill({json:{games:cacheGame ? [cacheGame] : []}});
+      return route.fulfill({json:{}});
+    });
+    const page = await context.newPage();
+    await page.clock.setFixedTime(new Date('2026-12-11T09:00:00Z'));
+    await login(page,url,'a');
+    await page.waitForFunction(()=>db.profile.name==='Fiktives Konto');
+    await page.addLocatorHandler(page.locator('#modal').getByRole('button',{name:'Später erledigen'}),button=>button.click());
+    return page;
+  }
+  async function open(page) {
+    await page.getByRole('button',{name:'+ Spiel hinzufügen',exact:true}).click();
+    await page.getByRole('button',{name:'Über Spiel-Link hinzufügen',exact:true}).click();
+    return page.getByRole('dialog');
+  }
+  try {
+    const phone = await device(true);
+    await phone.evaluate(()=>{
+      db.personalRoutes17 = [{id:'garmisch-test',arenaId:'garmisch',name:'Olympia-Eissport-Zentrum',
+        address:{city:'Garmisch-Partenkirchen'},originKey:RP17Trips.homeKey(db.profile),
+        outboundKm:30,inboundKm:30,totalKm:60,outboundMinutes:35,inboundMinutes:35,minutes:70}];
+      if (!save()) throw Error('Test route could not be saved');
+    });
+    await nav(phone,'Spiele');
+    const dialog = await open(phone);
+    const input = dialog.getByLabel('DEB-LIVE-Spiel-Link');
+    await input.fill('https://example.invalid/spielbericht');
+    await dialog.getByRole('button',{name:'Spiel übernehmen',exact:true}).click();
+    await visible(dialog.getByText(/Link zum gesamten Spielplan/));
+    await input.fill(game.report + '&utm_source=messages');
+    await dialog.getByRole('button',{name:'Spiel übernehmen',exact:true}).click();
+    await visible(dialog.getByText(/Dein Link bleibt erhalten/));
+    assert.equal(await input.inputValue(),game.report + '&utm_source=messages');
+    fail = false;
+    await dialog.getByRole('button',{name:'Spiel übernehmen',exact:true}).click();
+    await visible(dialog.getByRole('heading',{name:'Spiel prüfen'}));
+    assert.equal(await phone.evaluate(()=>db.games.length),0);
+    assert.equal(await dialog.getByLabel('Funktion',{exact:true}).inputValue(),'Schiedsrichter');
+    assert.equal(await dialog.getByLabel('Honorar €',{exact:true}).inputValue(),'125');
+    assert.match(await dialog.locator('[data-link-fixture]').textContent(),/16:30.*U17/);
+    await visible(dialog.locator('[data-link-travel]').getByText('60 km'));
+    await visible(dialog.locator('[data-link-travel]').getByText('4 Std. 10 Min.'));
+    await dialog.getByRole('button',{name:'Spiel speichern',exact:true}).click();
+    await phone.waitForFunction(()=>db.games.length === 1);
+    const saved = await phone.evaluate(()=>db.games[0]);
+    assert.deepEqual([saved.officialId15,saved.fee,saved.km,saved.arenaId17],[official.id,125,60,'garmisch']);
+    assert.ok(saved.linkImport17);
+    await phone.evaluate(()=>RP17.syncNow());
+    await nav(phone,'Profil');
+    await waitSynced(phone);
+    const desktop = await device(false);
+    await desktop.waitForFunction(id=>db.games.some(game=>game.officialId15===id),official.id);
+    await nav(desktop,'Spiele');
+    const again = await open(desktop);
+    await again.getByLabel('DEB-LIVE-Spiel-Link').fill(game.report);
+    await again.getByRole('button',{name:'Spiel übernehmen',exact:true}).click();
+    await visible(again.getByRole('heading',{name:'Spiel bereits vorhanden'}));
+    assert.equal(await desktop.evaluate(()=>db.games.length),1);
+    cacheGame = {...game,status:'Beendet',hs:2,as:1,periods:'1:0 · 1:0 · 0:1',complete:true};
+    await desktop.clock.setFixedTime(new Date('2026-12-12T20:00:00Z'));
+    await again.getByRole('button',{name:/SC Riessersee.*SC Bietigheim/}).click();
+    await desktop.keyboard.press('Escape');
+    await desktop.evaluate(async()=>{ await RefProOfficial.load(true); await RefProOfficial.sync(false,true); });
+    await desktop.waitForFunction(()=>db.games[0].result15?.hs===2);
+    assert.equal(await desktop.evaluate(()=>db.games[0].fee),125);
+
+    const finished = await open(desktop);
+    await finished.getByLabel('DEB-LIVE-Spiel-Link').fill(bevResult.report);
+    await finished.getByRole('button',{name:'Spiel übernehmen',exact:true}).click();
+    await visible(finished.getByText(/Beendet.*6:1.*1:1/));
+    await finished.getByLabel('Schiedsrichtersystem').selectOption({label:'3-Mann-System'});
+    await finished.getByLabel('Funktion',{exact:true}).selectOption('Hauptschiedsrichter');
+    await finished.getByText('Ergebnis korrigieren',{exact:true}).click();
+    await finished.getByLabel('Tore Heim').fill('7');
+    await finished.getByRole('button',{name:'Spiel speichern',exact:true}).click();
+    await desktop.waitForFunction(id=>db.games.some(game=>game.officialId15===id && game.resultManual15 && game.result15.hs===7),bevResult.id);
+    assert.deepEqual(await desktop.evaluate(id=>{
+      const game = db.games.find(row=>row.officialId15===id);
+      return [game.deb16.org,game.time,game.role,game.result15.source];
+    },bevResult.id),['BEV','','Hauptschiedsrichter',bevResult.report]);
   } finally { await browser.close(); instance.close(); }
 });

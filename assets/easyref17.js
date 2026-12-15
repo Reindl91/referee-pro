@@ -93,7 +93,8 @@ globalThis.RefProEasyRef = (() => {
         continue;
       }
       const official = officialMatch(row);
-      const candidates = RefProImport.duplicates(row, pending, content).filter(candidate => {
+      const byId = official ? pending.filter(candidate => officialMatch(candidate) === official) : [];
+      const candidates = byId.length ? byId : RefProImport.duplicates(row, pending, content).filter(candidate => {
         const existing = officialMatch(candidate);
         if (official && existing) return official === existing;
         return ['home', 'away'].every(side => {
@@ -247,7 +248,8 @@ globalThis.RefProEasyRef = (() => {
     const next = apply(accepted, before, row => {
       const game = setup({...row, officialPending17:true});
       const match = matches.get(row.uid);
-      return match ? {...RefProOfficial.review(game, match), ...(selections.get(row.uid) ? {officialSelection17:'manual'} : {})} : game;
+      return match ? {...RefProOfficial.review(game, match), id:RefProScheduleData.localOfficialId(match) || game.id,
+        ...(selections.get(row.uid) ? {officialSelection17:'manual'} : {})} : game;
     }, central15, autoFee, RefProAssignments.locked);
     const conflicts = actions.filter(action => action.blocked?.length).map(action=>action.row.uid);
     db.games = next.games;

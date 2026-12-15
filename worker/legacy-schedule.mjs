@@ -9,7 +9,7 @@ export function legacyPlan(value, target) {
     const sources = config.sources.map(input => {
       const url = target(input?.url);
       if (!url || typeof input.league !== 'string' || !input.league.trim() || input.league.length > 160 ||
-          !['DEB','BEV'].includes(input.org)) return null;
+          typeof input.org !== 'string' || !/^[\p{L}\p{N}][\p{L}\p{N} .&()-]{0,54}$/u.test(input.org)) return null;
       const fields = ['league','org','age','division','phase'];
       const archivedBefore = data.day(input.archivedBefore);
       return {url, ...Object.fromEntries(fields.map(key => [key, typeof input[key] === 'string' ? input[key].trim().slice(0,160) : ''])),

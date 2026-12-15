@@ -108,18 +108,21 @@ globalThis.RefProAssignments = (() => {
     saveSettings(next);
   }
 
-  function gameFields(game) {
+  function gameFields(game, assignmentOnly = false) {
     const meta = RefProFees.competitionFields(game);
     const unresolved = (game.calendarUid || game.officialPending17) && !game.officialId15 && !RefProFees.context(game);
-    return (unresolved ? competitionPicker('Spielklasse manuell auswählen', 'competitionChoice', optionGroups()) : '') +
+    const competition = (unresolved ? competitionPicker('Spielklasse manuell auswählen', 'competitionChoice', optionGroups()) : '') +
       '<div class="rp17-fields">' + field('Liga / Verband', 'league', meta.league, 'text', 'list="leagues"') +
       field('Verband (optional)', 'association', meta.org) + field('Altersklasse (optional)', 'competitionAge17', meta.age) +
       field('Division / Spielgruppe (optional)', 'competitionDivision17', meta.division) + field('Wettbewerbsphase', 'competitionPhase17', meta.phase,
         'text', 'list="rp17-game-phases"') + '<datalist id="rp17-game-phases">' +
       ['Hauptrunde', 'Pre-Playoffs', 'Playoffs', 'Playdowns', 'Abstiegsrunde', 'Meisterrunde', 'Meisterrunde Halbfinale', 'Endturnier', 'Pokal']
-        .map(phase => '<option value="' + phase + '">').join('') + '</datalist>' +
+        .map(phase => '<option value="' + phase + '">').join('') + '</datalist></div>';
+    const assignment = '<div class="rp17-fields">' +
       placeOption('Schiedsrichtersystem', 'system', [['','System wählen'], ...systems.map(system => [system,labelSystem(system)])], RefProFees.systemFrom(game.system)) +
       placeOption('Funktion', 'role', [['','Funktion wählen'], ...[...new Set([...roles, 'Linesperson', 'Coach', 'Beobachter', game.role].filter(Boolean))].map(role => [role,role])], game.role) + '</div>';
+    return assignmentOnly ? assignment + '<details class="rp17-editor-group"><summary>Spielklasse ändern</summary>' + competition + '</details>' :
+      competition + assignment;
   }
 
   function feeFields(game) {
@@ -157,7 +160,7 @@ globalThis.RefProAssignments = (() => {
     }
   }
 
-  function initGame(form, original) {
+  function initGame(form, original, newImport = false) {
     const {system, role, fee, feeManual17} = form.elements;
     const message = form.querySelector('[data-game-fee-status]');
     const initialFee = fee.value;
@@ -169,7 +172,7 @@ globalThis.RefProAssignments = (() => {
       const watched = [undefined, 'date', 'season', 'system', 'role', 'feeManual17', 'competitionChoice', ...Object.keys(editedFields)];
       if (!watched.includes(target) && target !== 'fee') return;
       const draft = readGame(form, original);
-      const protectedAmount = original && (locked(original) || draft.date && draft.date < today());
+      const protectedAmount = !newImport && original && (locked(original) || draft.date && draft.date < today());
       const changed = Boolean(target && target !== 'fee' && target !== 'feeManual17');
       const choices = RefProFees.options(draft, fees());
       const available = [...new Set(choices.map(item=>item.system))];
@@ -207,9 +210,9 @@ globalThis.RefProAssignments = (() => {
     update();
   }
 
-  function saveGame(form, original) {
+  function saveGame(form, original, newImport = false) {
     const game = readGame(form, original);
-    if (original?.officialId15 && ['date','time','home','away','number'].some(key => (game[key] || '') !== (original[key] || '')))
+    if (!newImport && original?.officialId15 && ['date','time','home','away','number'].some(key => (game[key] || '') !== (original[key] || '')))
       game.officialRecheck17 = true;
     const {system, role, fee} = form.elements;
     game.feeManual17 = form.elements.feeManual17.checked;
@@ -236,7 +239,7 @@ globalThis.RefProAssignments = (() => {
       game.fee = Number(fee.value);
       game.feeSource = 'Manuelle Abweichung';
       game.feeConfirmed = true;
-    } else if (original && (locked(original) || game.date && game.date < today() || game.status === 'Absolviert')) {
+    } else if (!newImport && original && (locked(original) || game.date && game.date < today() || game.status === 'Absolviert')) {
       for (const key of ['fee','feeManual17','feeSource','feeConfirmed','feeReason','tariff']) game[key] = original[key];
     } else Object.assign(game, quote(game, !form.dataset.assignmentEdited));
     return game;

@@ -7,6 +7,74 @@ const content = {...RefProClubs.withDefaults(require('../data/content.json')), f
 require('../assets/arenas17.js');
 require('../assets/trips17.js');
 
+test('canonicalizes published match links and rejects other hosts, paths and ambiguous parameters', () => {
+  const raw = require('./fixtures/deb-live-22653-schedule.json').games[0];
+  const clean = RefProScheduleData.gameLink(raw.source);
+  assert.deepEqual(clean,{id:raw.id,division:'22653',url:raw.source});
+  assert.deepEqual(RefProScheduleData.gameLink('  ' + raw.source + '&utm_source=whatsapp  '),clean);
+  for (const bad of [raw.source + '&gameId=' + raw.id,raw.source + '&divisionId=1',
+    raw.source.replace('https:','http:'),raw.source.replace('deb-online.live','deb-online.live.evil.test'),
+    raw.source.replace('deb-online.live','deb-online.live@127.0.0.1'),raw.source.replace('deb-online.live','deb-online.live:443'),
+    raw.source.replace('spielbericht','x/../spielbericht'),raw.source.replace(raw.id,'arbitrary-id'),raw.source+'#redirect']) {
+    assert.equal(RefProScheduleData.gameLink(bad),null,bad);
+  }
+});
+
+test('imports published BEV fixture and result links from the official Bayernliga widget', async () => {
+  const {legacyFixtures} = await import('../worker/legacy-schedule.mjs');
+  const raw = require('./fixtures/deb-live-bev-21620-links.json');
+  const source = require('../worker/deb-sources17.json').sources.find(row => row.url === raw.sourceUrl);
+  const [fixture] = legacyFixtures({games:[raw.games[0]]},source);
+  const [result] = legacyFixtures({games:[raw.games[1]]},source,[],true);
+  assert.ok(RefProScheduleData.linkMatches(RefProScheduleData.gameLink(raw.games[0].source),fixture));
+  assert.ok(RefProScheduleData.linkMatches(RefProScheduleData.gameLink(raw.games[1].source),result));
+  assert.deepEqual([fixture.org,fixture.league,fixture.date,fixture.time,fixture.home,fixture.venue],
+    ['BEV','Bayernliga','2026-12-18','19:00','EHC Waldkraiburg „Die Löwen“','Waldkraiburg - Raiffeisen Arena']);
+  assert.deepEqual([result.status,result.hs,result.as,result.periods,result.time],
+    ['Beendet',6,1,'1:1 · 4:0 · 1:0','']);
+});
+
+test('retains existing matches and uses the exact official identity across calendar and link imports', () => {
+  require('../assets/import-core17.js');
+  require('../assets/easyref17.js');
+  const archive = require('./fixtures/deb-live-easyref-2026-12-10.json');
+  const {official} = archive.cases[0];
+  const source = require('../worker/deb-sources17.json').sources.find(row=> row.url === official.schedule);
+  const row = RefProScheduleData.row({...official,...source,scheduleSource:official.schedule});
+  const game = {id:'manual',home:row.home,away:row.away,time:row.time,date:row.date,notes:'Persönlich',
+    feeConfirmed:true,fee:71,km:50,documents15:[{id:'my-pdf'}]};
+  assert.deepEqual(RefProSchedule.linkDuplicates(row,[game],content).exact,[game]);
+  assert.equal(RefProSchedule.linkDuplicates(row,[{...game,time:'20:30'}],content).exact.length,0);
+  const linked = {...game,id:RefProScheduleData.localOfficialId(row),officialId15:row.id,officialKey17:row.key};
+  assert.equal(RefProSchedule.linkDuplicates({...row,date:'2027-01-19'},[linked],content).exact[0],linked);
+  const incoming = {...game,date:'2027-01-19',time:'19:30',uid:'calendar-match'};
+  delete incoming.id;
+  const actions = RefProEasyRef.plan([incoming],[linked],content,input=>input.officialKey17 || (input.uid ? row.key : ''));
+  const result = RefProEasyRef.apply(actions,[linked],()=>assert.fail('duplicate was created'),content);
+  assert.deepEqual(result.count,{added:0,changed:0,linked:1});
+  assert.deepEqual(result.games[0],{...linked,calendarUid:'calendar-match',calendarSequence17:0,
+    calendar17Original:result.games[0].calendar17Original});
+});
+
+test('refreshes link assignments and accepts official score corrections while retaining personal changes', () => {
+  const {official} = require('./fixtures/deb-live-easyref-2026-12-10.json').cases[5];
+  const source = require('../worker/deb-sources17.json').sources.find(row=>row.url === official.schedule);
+  const row = RefProScheduleData.row({...official,...source,scheduleSource:official.schedule});
+  const initial = RefProSchedule.apply({date:row.date,time:row.time,season:'2026/27',status:'Eingeteilt',home:row.home,away:row.away},row,content);
+  const linkImport17 = {...RefProSchedule.trackedLink(initial),officialVenue:{venue:row.venue,city:row.city,address:row.address}};
+  const amended = {...initial,linkImport17,time:'18:00',notes:'Privater Vermerk',feeConfirmed:true,fee:58,km:55};
+  const delayed = RefProSchedule.apply(amended,{...row,date:'2027-02-01',time:'15:00',status:'Verschoben'},content);
+  assert.deepEqual([delayed.date,delayed.time,delayed.status,delayed.notes,delayed.fee,delayed.km],
+    ['2027-02-01','18:00','Verschoben','Privater Vermerk',58,55]);
+  const result = {...row, status:'Beendet', hs:3, as:2, periods:'1:0 · 1:1 · 1:1', complete:true};
+  const final = RefProSchedule.apply(amended,result,content);
+  assert.equal(final.result15.hs,3);
+  assert.equal(RefProSchedule.apply(final,{...result,hs:4,periods:'2:0 · 1:1 · 1:1'},content).result15.hs,4);
+  assert.equal(RefProSchedule.apply({...final,resultManual15:true},{...result,hs:4},content).result15.hs,3);
+  const foreign = {...final,league:'U17',officialLeague17:'U17',deb16:{...final.deb16,org:'SEV'}};
+  assert.equal(RefProFees.proposal(foreign,RefProSeasonFees.rows).fee,null);
+});
+
 test('matches the published training rink fixture when EasyRef contains only a malformed address', () => {
   const {calendar,official} = require('./fixtures/deb-live-easyref-2026-12-10.json').cases[4];
   const row = RefProScheduleData.row({...official,org:'DEB',league:'DNL',age:'U20',division:'Division 1',

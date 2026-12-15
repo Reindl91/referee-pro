@@ -3,6 +3,60 @@ const assert = require('node:assert/strict');
 
 const budgetFixture = require('./worker-fixture.cjs');
 
+test('resolves two users’ published game links through one common cache and never fetches a submitted address', async () => {
+  const {default:worker,Budget} = await import('../worker/index.mjs');
+  const raw = require('./fixtures/deb-live-22653-schedule.json');
+  const source = {url:raw.sourceUrl,org:'DEB',league:'DNL',age:'U20',division:'Division 1'};
+  const oldFetch = global.fetch, oldNow = Date.now;
+  const bucket = 'official-schedule-browser-v1';
+  let now = Date.UTC(2026,11,10,8);
+  const env = {
+    SUPABASE_URL:'https://supabase.example.invalid', SUPABASE_PUBLISHABLE_KEY:'fixture',
+    DEB_ACCESS_ENABLED:'true', DEB_UPSTREAM:'https://referee-pro-deb.reindlflorian2.workers.dev',
+    DEB_UPSTREAM_TOKEN:'fixture-token', DEB_SCHEDULE_SOURCES:JSON.stringify({sources:[source]}),
+    BROWSER:{async fetch() {return Response.json({usedBrowserTimeSeconds:0,activeSessions:[],
+      maxConcurrentSessions:2,allowedBrowserAcquisitions:1});}}
+  };
+  env.BUDGET = budgetFixture(Budget,env);
+  const upstream = [];
+  Date.now = () => now;
+  global.fetch = async (input,options) => {
+    const url = new URL(input);
+    if (url.hostname === 'supabase.example.invalid') return Response.json({status:'active',role:'beta',betaSchema:1,
+      id:'00000000-0000-4000-8000-00000000000' + (options.headers.Authorization.includes('second') ? '2' : '1')});
+    assert.equal(url.hostname,'referee-pro-deb.reindlflorian2.workers.dev');
+    assert.equal(url.searchParams.get('url'),raw.sourceUrl);
+    upstream.push(url.pathname);
+    return Response.json(raw);
+  };
+  const request = (url,token = 'first') => worker.fetch(new Request('https://preview.example.invalid/api/refpro/deb/game-link',{
+    method:'POST',headers:{Authorization:'Bearer '+token.repeat(12),'Content-Type':'application/json'},body:JSON.stringify({url})
+  }),env,{});
+  try {
+    const expected = raw.games[0];
+    assert.equal((await request(expected.source.replace('deb-online.live','127.0.0.1'))).status,422);
+    assert.deepEqual(await (await request(expected.source)).json(),{state:'pending'});
+    assert.deepEqual(upstream,[]);
+    now = env.BUDGET.alarmAt(bucket);
+    assert.ok(now > 0);
+    await env.BUDGET.fire(bucket);
+    const [one,two] = await Promise.all([
+      request(expected.source).then(r=>r.json()),
+      request(expected.source + '&utm_source=messages','second').then(r=>r.json())
+    ]);
+    assert.equal(one.state,'matched');
+    assert.equal(one.game.id,expected.id);
+    assert.equal(one.game.report,expected.source);
+    assert.deepEqual(one,two);
+    assert.deepEqual(upstream,['/schedule']);
+    assert.deepEqual(await (await request(expected.source.replace('22653','21350'))).json(),{state:'conflict'});
+    const anonymous = await worker.fetch(new Request('https://preview.example.invalid/api/refpro/deb/game-link',{
+      method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify({url:expected.source})
+    }),env,{});
+    assert.equal(anonymous.status,401);
+  } finally { global.fetch = oldFetch; Date.now = oldNow; }
+});
+
 test('reconciles delayed browser billing and drops only the legacy estimated pause', async () => {
   const {browserDecision,browserLease,currentBrowserPolicy,finishBrowserLease,nextUtcDay,projectedBrowserSeconds} = await import('../worker/browser-quota.mjs');
   const now=Date.UTC(2026,11,10,9);

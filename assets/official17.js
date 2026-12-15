@@ -100,7 +100,30 @@ globalThis.RefProOfficial = (() => {
     return priorityTask;
   }
 
-  const candidates = game => RefProSchedule.available(game, db.games, current(), central15);
+  function byLink(link) {
+    const index = current();
+    const rows = (index.byOfficialId.get(link.id) ?? []).filter(row => RefProScheduleData.linkMatches(link,row));
+    return rows.length === 1 && !index.conflicts.has(rows[0].key) ? rows[0] : null;
+  }
+
+  function candidates(game) {
+    const link = RefProScheduleData.gameLink(game.officialCalendarLink17);
+    const row = link && byLink(link);
+    if (row && !game.officialId15) return {state:RefProSchedule.claimed(row,game.id,db.games) ? 'duplicate' : 'matched',row};
+    return RefProSchedule.available(game, db.games, current(), central15);
+  }
+
+  async function linkGame(link) {
+    await cacheRead();
+    const local = byLink(link);
+    if (local) return {state:'matched',game:local,checked:snapshot?.checked};
+    if (!RP17.active()) return {state:'login'};
+    if (!navigator.onLine) return {state:'offline'};
+    const result = await RefProAuth.service('deb/game-link',{url:link.url},'POST',{cacheOnly:true});
+    const game = result.game && RefProScheduleData.row(result.game);
+    if (game && RefProScheduleData.linkMatches(link,game)) return {...result,game};
+    return {state:result.state === 'matched' ? 'missing' : result.state};
+  }
 
   function label(row) {
     const date = row.date?.split('-').reverse().join('.');
@@ -223,10 +246,10 @@ globalThis.RefProOfficial = (() => {
     const updated = [];
     for (const game of originals) {
       let next = game;
-      if (eligible(game)) {
+      if (eligible(game) || game.linkImport17) {
         const answer = candidates(game);
         if (answer.state === 'matched' && !RefProSchedule.claimed(answer.row, game.id, updated)) next = review(game, answer.row);
-        else {
+        else if (eligible(game)) {
           pending++;
           if (answer.ambiguous) ambiguous++;
         }
@@ -249,13 +272,14 @@ globalThis.RefProOfficial = (() => {
     if (!RP17.active() || account !== RP17.uid) return '';
     // Submit early hints even when a scheduled match has not started yet.
     prioritize(db.games)?.catch(()=>{});
-    if (!db.games.some(eligible)) {
+    const hasLinkGames = db.games.some(game => game.linkImport17);
+    if (!db.games.some(eligible) && !hasLinkGames) {
       const repriced = reprice && (RP17.canAssign() || explicit) ? RefProAssignments.reprice() : 0;
       return repriced ? repriced + ' Honorare aktualisiert.' : 'Keine offenen Ergebnisse zum Abgleich.';
     }
     // Match immediately on the device, even while the next Worker fetch is pending.
     let summary = reconcile(false, explicit);
-    if (db.games.some(eligible)) {
+    if (hasLinkGames || db.games.some(eligible)) {
       await load();
       if (!RP17.active() || account !== RP17.uid) return summary;
       if (RP17.canAssign() || explicit) {
@@ -267,5 +291,5 @@ globalThis.RefProOfficial = (() => {
     if (db.games.some(eligible)) refresh(db.games).catch(() => {});
     return summary;
   }
-  return {load, prioritize, candidates, select, details, status, sync, review, label, retry, retryButton};
+  return {load, prioritize, candidates, select, details, status, sync, review, label, linkGame, retry, retryButton};
 })();

@@ -134,6 +134,7 @@ globalThis.RefProFees = (() => {
     const description = game.calendarDescription17 ?? (!game.calendarUid ? game.notes : '');
     const knownLeague = classification(fields.league);
     const org = clean(fields.org).toUpperCase();
+    if (game.linkImport17 && !['DEB','BEV'].includes(org)) return null;
     if (['DEB','BEV'].includes(org) && knownLeague && !knownLeague.competition.startsWith(org + ' ')) return null;
     const fromLeague = classification(title);
     if (fields.phase && fromLeague) {
