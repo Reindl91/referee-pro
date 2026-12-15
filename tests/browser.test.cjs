@@ -32,7 +32,12 @@ async function server(override, pagesRedirects = false) {
     if (!location.startsWith(root + path.sep)) return res.writeHead(403).end();
     try {
       res.writeHead(200, {'Content-Type': types[path.extname(location)] || 'application/octet-stream'});
-      res.end(await fs.readFile(location));
+      const bytes = await fs.readFile(location);
+      // Capture the source location of swallowed sync exceptions only in the local test server.
+      if (location === path.join(root,'assets/sync17.js')) {
+        const original = bytes.toString('utf8');
+        res.end(original.replace("}).catch(error => {\n        if (error.code === '42501'", "}).catch(error => {\n        globalThis.__testSyncStack = String(error.stack || error.name);\n        if (error.code === '42501'"));
+      } else res.end(bytes);
     } catch { res.destroy(); }
   });
   await new Promise(resolve => instance.listen(0, '127.0.0.1', resolve));
@@ -189,7 +194,8 @@ async function waitSynced(page) {
     await page.waitForFunction(() => /Abgeglichen/.test(document.querySelector('#rp17-sync-status')?.textContent || ''), null, {timeout: 15_000});
   } catch (error) {
     const status = await page.locator('#rp17-sync-status').textContent();
-    throw new Error('Synchronisierung im Browsertest · ' + status, {cause: error});
+    const stack = await page.evaluate(()=>globalThis.__testSyncStack || '');
+    throw new Error('Synchronisierung im Browsertest · ' + status + (stack ? '\n' + stack : ''), {cause: error});
   }
 }
 
