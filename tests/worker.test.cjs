@@ -875,3 +875,69 @@ test('approval mail reuses Resend with a fixed recipient, stable idempotency key
     assert.match(sent.text,/\/admin\//);
   } finally { global.fetch=previous; }
 });
+
+test('queues historical division results and schedules once for two accounts and keeps them outside the rolling window', async () => {
+  const {default:worker,Budget} = await import('../worker/index.mjs');
+  const games = require('./fixtures/deb-live-22653-schedule.json');
+  const results = require('./fixtures/deb-live-22653-results.json');
+  const entry = {url:games.sourceUrl,org:'DEB',league:'DNL',age:'U20',division:'Division 1'};
+  const oldFetch = global.fetch, oldNow = Date.now;
+  const bucket = 'official-schedule-browser-v1';
+  let now=Date.UTC(2027,4,16,8);
+  const env = {
+    SUPABASE_URL:'https://supabase.example.invalid', SUPABASE_PUBLISHABLE_KEY:'fixture',
+    DEB_ACCESS_ENABLED:'true', DEB_UPSTREAM:'https://referee-pro-deb.reindlflorian2.workers.dev',
+    DEB_UPSTREAM_TOKEN:'fixture-token', DEB_SCHEDULE_SOURCES:JSON.stringify({sources:[entry]}),DEB_SCHEDULE_SEASON:'2026',
+    BROWSER:{async fetch() {return Response.json({usedBrowserTimeSeconds:0,activeSessions:[],
+      maxConcurrentSessions:2,allowedBrowserAcquisitions:1});}}
+  };
+  env.BUDGET=budgetFixture(Budget,env);
+  const hits=[];
+  let fail=true;
+  Date.now=()=>now;
+  global.fetch=async (input,options)=>{
+    const url=new URL(input);
+    if (url.hostname==='supabase.example.invalid') return Response.json({status:'active',role:'beta',betaSchema:1,
+      id:'00000000-0000-4000-8000-00000000000'+(options.headers.Authorization.includes('second') ? '2' : '1')});
+    assert.equal(url.hostname,'referee-pro-deb.reindlflorian2.workers.dev');
+    assert.equal(url.searchParams.get('url'),entry.url);
+    hits.push(url.pathname);
+    if (fail && url.pathname==='/results') return Response.json({failure:true},{status:502});
+    return Response.json(url.pathname==='/results' ? results : games);
+  };
+  const path='https://preview.example.invalid/api/refpro/deb/';
+  const auth={Authorization:'Bearer '+'first'.repeat(12),'Content-Type':'application/json'};
+  const window={month:'2026-12',age:'u20',level:'dnl',org:'DEB',division:'1'};
+  const request = (windows,token='first') => worker.fetch(new Request(path+'history',{method:'POST',
+    headers:{...auth,Authorization:'Bearer '+token.repeat(12)},body:JSON.stringify({windows})}),env,{});
+  const fire=async()=>{
+    const at=env.BUDGET.alarmAt(bucket);
+    assert.ok(at>now);
+    now=at;
+    await env.BUDGET.fire(bucket);
+  };
+  try {
+    assert.equal((await request([{...window,url:'http://localhost'}])).status,422);
+    const old = await (await request([{...window,month:'2025-12'}])).json();
+    assert.equal(old.windows[0].state,'unavailable');
+    const both = await Promise.all(['first','second'].map(async token=>(await request([window],token)).json()));
+    assert.ok(both.every(answer=>answer.windows[0].state==='queued'));
+    assert.equal(hits.length,0);
+    await fire();
+    const errored=await (await request([window])).json();
+    assert.equal(errored.windows[0].state,'error');
+    fail=false;
+    for (let i=0;i<4;i++) {
+      if (hits.filter(hit=>hit==='/results').length>=2 && hits.includes('/schedule')) break;
+      await fire();
+    }
+    const ready = await (await request([window],'second')).json();
+    assert.equal(ready.windows[0].state,'available');
+    assert.ok(ready.windows[0].games.some(row=>row.status==='Beendet' && row.periods && row.report));
+    assert.deepEqual([...hits].sort(),['/results','/results','/schedule']);
+    assert.deepEqual((await (await request([window],'first')).json()).windows,ready.windows);
+    assert.equal(hits.length,3);
+    const rolling=await (await worker.fetch(new Request(path+'feed?cache=only',{headers:auth}),env,{})).json();
+    assert.ok(rolling.games.every(row=>!row.date.startsWith('2026-12')));
+  } finally {global.fetch=oldFetch; Date.now=oldNow;}
+});

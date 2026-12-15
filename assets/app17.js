@@ -1006,6 +1006,7 @@ const RP17 = (() => {
         refreshContent();
         if (active()) RP17Features.background();
       }
+      if (active()) RP17History.resume();
     };
     addEventListener('online', () => {
       if (!document.hidden && canSync()) engine?.run(undefined,true);

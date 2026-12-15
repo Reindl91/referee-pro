@@ -4,6 +4,7 @@ import '../assets/arenas17.js';
 import {provisionLogos, cachedClubLogo} from './club-logos.mjs';
 import {browserDecision, browserLease, currentBrowserPolicy, finishBrowserLease, nextUtcDay, projectedBrowserSeconds, quotaError, readBrowserQuota, reconcileUsage} from './browser-quota.mjs';
 import {legacyFixtures, legacyPlan, mergeLegacyGames} from './legacy-schedule.mjs';
+import {archiveDemand, archiveSources, historyWindows, nextArchiveJob, storeArchive} from './history-archive.mjs';
 import defaultDebSources from './deb-sources17.json' with {type:'json'};
 import {inviteByEmail, invitationMailConfigured} from './beta-invite-mail.mjs';
 import {approvalMailConfigured, sendApprovalMail} from './approval-mail.mjs';
@@ -382,6 +383,7 @@ const feedErrorSpacing = 15 * 60_000;
 const legacyDay = 24 * 60 * 60_000;
 const scheduleRetention = 7 * 86400_000;
 const configuredPlan = env => legacyPlan(env.DEB_SCHEDULE_SOURCES === 'default' ? JSON.stringify(defaultDebSources) : env.DEB_SCHEDULE_SOURCES, debTarget);
+const archiveCatalog = env => archiveSources(configuredPlan(env),env,debTarget);
 function competitionScope(value) {
   try { return JSON.stringify(JSON.parse(value),(key,entry) => key === 'archivedBefore' ? undefined : entry); }
   catch { return ''; }
@@ -506,10 +508,14 @@ async function refreshBrowserSchedule(storage, env, previous, now, settings, pri
       (priorityWeight(job.source.url,'results') && stored.some(game=>game.scheduleSource===job.source.url && missingFinal(game) &&
         RefProScheduleData.startAt(game)<=now && RefProScheduleData.resultDue(game,results[game.scheduleSource],now)<=now) ? 8 : 0));
   const active = ready.filter(job => !job.archived);
-  const nextJob = active.filter(job=>(warm || job.mode==='schedule') && weight(job)>0).sort((a,b)=>weight(b)-weight(a)||a.due-b.due)[0] ||
+  const normalJob = active.filter(job=>(warm || job.mode==='schedule') && weight(job)>0).sort((a,b)=>weight(b)-weight(a)||a.due-b.due)[0] ||
     warm && active.find(job => job.mode === nextMode) || active[0] || ready[0];
-  if (!nextJob) return persistScheduleError(storage, {...snapshot, configured, expires:pending[0]?.due ?? now + legacyDay});
-  const {source, mode, key} = nextJob;
+  const catalog=archiveCatalog(env);
+  const archive = await nextArchiveJob(storage,catalog,now);
+  const nextJob = archive.selected && (!normalJob || !snapshot.lastHistory) ? archive.selected : normalJob;
+  if (!nextJob) return persistScheduleError(storage, {...snapshot, configured, expires:Math.min(pending[0]?.due ?? now + legacyDay, archive.nextAt)});
+  const {source, mode} = nextJob;
+  const key = mode === 'results' ? 'results:' + source.url : source.url;
   const current = stored.filter(game => game.scheduleSource === source.url);
   const parsing = {};
   let incoming, upstream = snapshot.upstream;
@@ -527,12 +533,22 @@ async function refreshBrowserSchedule(storage, env, previous, now, settings, pri
     if (error.code?.startsWith('BROWSER_') || error.status === 429 || error.code === 'UPSTREAM_AUTH') {
       return scheduleProblem(storage, {...snapshot, configured, upstream}, error, now, spacing);
     }
+    if (nextJob.history) {
+      await storeArchive(storage,source,mode,now,[],{error:error.code || 'DEB_READ',retry:error.retry});
+      return persistScheduleError(storage,{...snapshot,configured,upstream,lastHistory:true,lastAttempt:now,expires:now+spacing});
+    }
     const attempts = (issues[key]?.attempts ?? 0) + 1;
     failed[key] = now + Math.max(nextJob.archived ? 7 * 86400 : 1800 * 2 ** Math.min(5, attempts - 1), error.retry || 0) * 1000;
     issues[key] = {at:now, attempts, retryAt:failed[key], code:error.code || 'DEB_READ',
       message:error instanceof ServiceError ? error.message : 'Abruf konnte nicht abgeschlossen werden.'};
-    return persistScheduleError(storage, {...snapshot, configured, failed, issues, upstream, lastAttempt:now, expires:now + spacing});
+    return persistScheduleError(storage, {...snapshot, configured, failed, issues, upstream, lastHistory:false,lastAttempt:now, expires:now + spacing});
   }
+  const historicalSource=nextJob.history ? source : catalog.find(item=>item.url===source.url);
+  if (historicalSource) await storeArchive(storage,historicalSource,mode,now,incoming,{partial:parsing.rejected>0});
+  // Old seasons are never fed into the rolling window. A demand for an active
+  // competition can also satisfy its regular scheduled refresh.
+  if (nextJob.history && !plan.sources.some(item=>item.url===source.url))
+    return persistScheduleError(storage,{...snapshot,configured,upstream,lastHistory:true,lastAttempt:now,expires:now+spacing});
   delete failed[key];
   delete issues[key];
   if (mode === 'schedule') await rememberOfficialVenues(env,incoming);
@@ -566,10 +582,10 @@ async function refreshBrowserSchedule(storage, env, previous, now, settings, pri
     pendingResults:feed.games.filter(eligibleResult).length,
     completedResults:feed.games.filter(game=>game.status==='Beendet' && !missingFinal(game)).length,
     nextResultsAt:nextJobs.find(job=>job.mode==='results')?.due ?? null,
-    lastAttempt:now, quotaModel:1, ...settings,
+    lastAttempt:now, lastHistory:Boolean(nextJob.history), quotaModel:1, ...settings,
     adapterVersion, activeUntil:snapshot.activeUntil ?? 0,
     loadedGames:new Set(feed.games.map(game => game.key)).size, windowTrimmed:matches.length-feed.games.length,
-    expires:Math.max(now + spacing, nextJobs[0]?.due ?? now + legacyDay), availableUntil:now + scheduleRetention});
+    expires:Math.max(now + spacing, Math.min(nextJobs[0]?.due ?? now + legacyDay,archive.nextAt)), availableUntil:now + scheduleRetention});
 }
 
 function legacyWindow(matches, coverage, today) {
@@ -797,7 +813,7 @@ export class Budget {
         const expires = oldReserve ? now : adjust ? intervalDue : info.expires;
         let state = expires > now ? {...previous, expires} : await refreshSchedule(this.storage, this.env, previous, settings, priorities ?? {});
         if (configured && this.env.DEB_ACCESS_ENABLED === 'true' && this.env.DEB_UPSTREAM_TOKEN) {
-          let activeUntil = saved.activeUntil ?? 0;
+          let activeUntil = (await this.storage.get('schedule:info'))?.activeUntil ?? saved.activeUntil ?? 0;
           if (activeRequest && activeUntil < now + scheduleActivity / 2) activeUntil = now + scheduleActivity;
           if (activeUntil > now && state.expires < activeUntil) {
             const alarm = await this.storage.getAlarm();
@@ -813,6 +829,29 @@ export class Budget {
       })().finally(() => { this.scheduleTask = null; });
     }
     return scheduleReply(await this.scheduleTask, request);
+  }
+
+  async history(body) {
+    const now=Date.now();
+    const {windows,wakeAt}=await archiveDemand(this.storage,archiveCatalog(this.env),body.windows,now,true);
+    if (Number.isFinite(wakeAt)) {
+      await this.storage.transaction(async tx=>{
+        const info=await tx.get('schedule:info') ?? {};
+        const pause=info.problemCode ? info.expires ?? 0 : 0;
+        const interval=(info.intervalMinutes ?? defaultDebSettings(this.env).intervalMinutes)*60_000;
+        const expires=Math.max(now+1000,wakeAt,pause,(info.lastAttempt ?? 0)+interval);
+        const activeUntil=Math.max(info.activeUntil ?? 0,now+scheduleActivity);
+        const earlier=Math.min(expires, info.expires > now ? info.expires : expires);
+        const alarm=await tx.getAlarm();
+        if (alarm == null || alarm>earlier) {
+          await tx.put('schedule:info',{...info,configured:info.configured || JSON.stringify(configuredPlan(this.env)),expires:earlier,activeUntil});
+          await tx.setAlarm(earlier);
+        } else if (activeUntil-(info.activeUntil ?? 0)>legacyDay) {
+          await tx.put('schedule:info',{...info,activeUntil});
+        }
+      });
+    }
+    return response({windows,nextAt:(await this.storage.getAlarm()) ?? null});
   }
 
   async gameLink(body) {
@@ -903,6 +942,7 @@ export class Budget {
       }) : response({games:[]});
     }
     const body = await request.json();
+    if (action === '/official-history') return this.history(body);
     if (action === '/official-game-link') return this.gameLink(body);
     if (action === '/venues-public' || action === '/venues-review') {
       const official = await this.storage.get('venues:official') ?? [];
@@ -1245,6 +1285,14 @@ export default {
         const settings = role && sources.length === 1 ? await budget(env,'deb-settings') : {};
         return await sharedSchedule(request, env, '/official-game-link', {url:link.url,
           source:sources.length === 1 ? sources[0].url : null, weight:role ? settings[role] ?? 1 : 0});
+      }
+      if (endpoint === 'deb/history' && request.method === 'POST') {
+        requireValue(user.permissions?.excelImport !== false, 403, 'Der Tabellenabgleich ist für dieses Konto deaktiviert.');
+        const windows=historyWindows((await jsonBody(request))?.windows,Date.now());
+        requireValue(windows,422,'Ungültige Auswahl für den historischen Spielplan.');
+        if (asHttps(env.DEB_FEED_URL) || !archiveCatalog(env).length)
+          return response({windows:windows.map(({key})=>({key,state:'unavailable',games:[]})),nextAt:null});
+        return await sharedSchedule(request, env, '/official-history', {windows});
       }
       if (endpoint === 'deb/priorities' && request.method === 'POST') {
         const {urls, resultUrls = []} = (await jsonBody(request)) ?? {};

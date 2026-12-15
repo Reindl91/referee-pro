@@ -9,12 +9,14 @@ globalThis.RefProHistoryMatch = (() => {
 
   function competition(game) {
     const meta = RefProFees.competitionFields(game);
-    const text = norm([meta.league,meta.org,meta.age,meta.division].filter(Boolean).join(' '));
-    const level = /\b(dnl|oberliga|bayernliga|landesliga|bezirksliga|dfel)\b/.exec(text)?.[1] || '';
+    const text = norm([meta.league,meta.org,meta.age,meta.division].filter(Boolean).join(' '))
+      .replace(/\bbyl\b/g,'bayernliga').replace(/\bdnl([1-3])\b/g,'dnl $1');
+    const level = /\b(dnl|oberliga|bayernliga|landesliga|bezirksliga|dfel)\b/.exec(text)?.[1] ||
+      (/\b(?:vorbereitung|testspiel|freundschaftsspiel)\b/.test(text) ? 'vorbereitung' : '');
     const namedAge = RefProClubs.ageOf(meta.league), givenAge = RefProClubs.ageOf(meta.age);
     const age = givenAge || namedAge ||
       (level === 'dnl' ? '20' : level === 'dfel' || /\b(?:frauen|damen)\b/.test(text) ? 'frauen' :
-        level === 'oberliga' || /\bsenioren\b/.test(text) ? 'senioren' : '');
+        level === 'oberliga' || /\bsenioren\b/.test(text) || /^byl$/i.test(meta.league.trim()) ? 'senioren' : '');
     const org = norm(meta.org) || /\b(deb|bev)\b/.exec(text)?.[1] ||
       (['dnl','oberliga','dfel'].includes(level) ? 'deb' : level && ['bayernliga','landesliga','bezirksliga'].includes(level) ? 'bev' : '');
     const findDivision = value => {
@@ -28,6 +30,14 @@ globalThis.RefProHistoryMatch = (() => {
     const phase = RefProFees.phases(meta.phase || meta.league);
     const invalid = Boolean(namedAge && givenAge && namedAge!==givenAge || namedDivision && givenDivision && namedDivision!==givenDivision);
     return {text,age,level,org,division,group,region,phase,invalid};
+  }
+
+  function windowFor(game) {
+    const local=competition(game), date=RefProScheduleData.day(game.date);
+    if (!date || local.invalid || !(local.age || local.level)) return null;
+    const hint={month:date.slice(0,7),org:['deb','bev'].includes(local.org) ? local.org.toUpperCase() : '',
+      age:/^\d+$/.test(local.age) ? 'u'+local.age : local.age,level:local.level,division:local.division};
+    return {...hint,key:Object.values(hint).join('|')};
   }
 
   function place(game,content) {
@@ -94,15 +104,18 @@ globalThis.RefProHistoryMatch = (() => {
       'https://deb-online.live/spielbericht/?gameId=' + encodeURIComponent(game.number || ''));
     const eligible = explicit ? (index.byOfficialId.get(explicit.id) ?? []).filter(row=>RefProScheduleData.linkMatches(explicit,row)) :
       index.byDate.get(game.date) ?? [];
-    const covered = index.coverages.some(window=>game.date>=window.from && game.date<=window.to);
+    const window = index.historyWindows?.get(windowFor(game)?.key);
+    const archived = window?.from && game.date>=window.from && game.date<=window.to;
+    const covered = archived || index.coverages.some(window=>game.date>=window.from && game.date<=window.to);
     const local = competition(game), location = place(game,content);
     const options = eligible.filter(row=>row.date===game.date && (row.status!=='Abgesagt' || game.status==='Abgesagt'))
       .map(row=>evidence(game,row,content,local,location,Boolean(explicit),remoteCache)).filter(Boolean)
       .sort((a,b)=>b.score-a.score || a.row.key.localeCompare(b.row.key));
     const [top,second] = options;
-    if (!top) return {state:covered || explicit && eligible.length ? 'missing' : 'unavailable'};
+    if (!top) return {state:covered || explicit && eligible.length ? 'missing' :
+      ({queued:'queued',error:'error'}[window?.state] ?? 'unavailable')};
     if (second && !(top.independent && top.score-second.score>=55)) return {state:'ambiguous',choices:options.slice(0,12).map(item=>item.row)};
-    const coveredMatch = index.coveredKeys.has(top.row.key);
+    const coveredMatch = index.coveredKeys.has(top.row.key) || archived && window.games.some(row=>row.key===top.row.key);
     const authorized = top.exact || top.independent && (coveredMatch || index.rollingKeys.has(top.row.key)) ||
       coveredMatch && top.archiveEvidence;
     return authorized && top.row.key !== game.historyOfficialDismissed17 ?
@@ -159,5 +172,5 @@ globalThis.RefProHistoryMatch = (() => {
     return next;
   }
 
-  return {inspect,apply,undo,localKey,possibleDuplicate};
+  return {inspect,apply,undo,localKey,possibleDuplicate,windowFor};
 })();

@@ -1,0 +1,181 @@
+import {legacyPlan, mergeLegacyGames} from './legacy-schedule.mjs';
+
+const dayMs = 86400_000;
+const readyLifetime = 90 * dayMs;
+const incompleteLifetime = 7 * dayMs;
+const jobKey = source => source.season + ':' + source.url;
+const stateKey = 'history:jobs';
+const partKey = (key, month, i) => 'history:rows:' + key + ':' + month + ':' + i;
+const seasonFor = date => Number(date.slice(0,4)) - (Number(date.slice(5,7)) < 7 ? 1 : 0);
+const validSeason = year => Number.isInteger(year) && year >= 1990 && year <= 2100;
+const normalized = value => String(value ?? '').toLowerCase().normalize('NFD').replace(/\p{M}/gu,'');
+const levels = ['dnl','oberliga','bayernliga','landesliga','bezirksliga','dfel','vorbereitung'];
+
+export function archiveSources(plan, env, target) {
+  const active = Number(env.DEB_SCHEDULE_SEASON || (env.DEB_SCHEDULE_SOURCES === 'default' ? 2026 : 0));
+  const current = validSeason(active) ? (plan?.sources ?? []).map(row=>({...row,season:active})) : [];
+  const older = legacyPlan(env.DEB_HISTORY_SOURCES || '',target)?.sources.filter(source=>validSeason(source.season)) ?? [];
+  const catalog = new Map(current.map(source=>[source.url,source]));
+  for (const source of older) if (!catalog.has(source.url)) {
+    // Archived sources must name a verified division and season. Never infer them from today's URL.
+    if (new URL(source.url).searchParams.has('divisionId')) catalog.set(source.url,source);
+  }
+  return [...catalog.values()];
+}
+
+export function historyWindows(value, now) {
+  if (!Array.isArray(value) || !value.length || value.length > 8) return null;
+  const seen = new Set(), windows = [];
+  for (const item of value) {
+    if (!item || Object.keys(item).some(key=>!['month','org','age','level','division'].includes(key))) return null;
+    const {month,org='',age='',level='',division=''} = item;
+    if (typeof month !== 'string' || !/^\d{4}-(0[1-9]|1[0-2])$/.test(month) ||
+        !validSeason(seasonFor(month)) || month > new Date(now).toISOString().slice(0,7) ||
+        !['','DEB','BEV'].includes(org) || typeof age !== 'string' || !/^(?:u\d{1,2}|senioren|frauen)?$/.test(age) ||
+        !['',...levels].includes(level) || typeof division !== 'string' || !/^\d{0,2}$/.test(division)) return null;
+    const key = [month,org,age,level,division].join('|');
+    if (!seen.has(key)) windows.push({month,org,age,level,division,key});
+    seen.add(key);
+  }
+  return windows;
+}
+
+function sourcesFor(sources, window) {
+  if (!(window.age || window.level)) return [];
+  return sources.filter(source=>{
+    if (source.season !== seasonFor(window.month) || window.org && source.org !== window.org) return false;
+    const group = normalized([source.league,source.phase].join(' '));
+    const age = normalized(source.age);
+    const division = /\bdivision\s+(\d{1,2})\b/.exec(normalized(source.division))?.[1];
+    return (!window.age || !age || age === window.age) &&
+      (!window.level || group.includes(window.level) || window.level === 'vorbereitung' && /testspiel|freundschaft/.test(group)) &&
+      (!window.division || !division || division === window.division);
+  });
+}
+
+function due(entry, mode, now) {
+  const value = entry[mode];
+  if (value?.retryAt > now) return value.retryAt;
+  // A mid-season competition needs a fresh result set. A prior season can reuse complete data longer.
+  const current = entry.season === seasonFor(new Date(now).toISOString().slice(0,10));
+  const wait = value?.partial ? incompleteLifetime : current ? 14 * dayMs : readyLifetime;
+  return value?.at ? value.at + wait : now;
+}
+
+export async function archiveDemand(storage, catalog, windows, now, queue) {
+  const groups = windows.map(window=>({window,sources:sourcesFor(catalog,window)}));
+  const entries = queue ? await storage.transaction(async tx=>{
+    const current = await tx.get(stateKey) ?? {};
+    const allowed = new Set(catalog.map(jobKey));
+    const pending = Object.fromEntries(Object.entries(current).filter(([key])=>allowed.has(key)));
+    const before = JSON.stringify(pending);
+    for (const {sources} of groups) for (const source of sources) {
+      const key = jobKey(source);
+      if (!pending[key]) pending[key] = {season:source.season};
+      if (['results','schedule'].some(mode=>due(pending[key],mode,now)<=now) && (pending[key].until ?? 0)<now+dayMs) {
+        pending[key].until = now + 14 * dayMs;
+      }
+    }
+    if (JSON.stringify(pending)!==before) await tx.put(stateKey,pending);
+    return pending;
+  }) : await storage.get(stateKey) ?? {};
+  const output = [];
+  let remaining = 3600;
+  let wakeAt = Infinity;
+  for (const {window,sources} of groups) {
+    const keys = sources.map(jobKey), requested = keys.map(key=>entries[key]).filter(Boolean);
+    const ready = requested.length === keys.length && requested.every(entry=>entry.results?.at && entry.schedule?.at);
+    const jobs = requested.flatMap(entry=>['results','schedule'].map(mode=>due(entry,mode,now)));
+    const needsWork = requested.length!==keys.length || requested.some(entry=>['results','schedule'].some(mode=>!entry[mode]?.at || due(entry,mode,now)<=now));
+    const error = requested.some(entry=>entry.results?.error || entry.schedule?.error);
+    const partial = requested.some(entry=>entry.results?.partial || entry.schedule?.partial);
+    const pending = queue && needsWork && sources.length > 0;
+    if (pending) wakeAt = Math.min(wakeAt,...jobs);
+    const games = [];
+    let truncated = false;
+    for (const key of keys) {
+      const count = entries[key]?.months?.[window.month] ?? 0;
+      if (!count) continue;
+      const parts = Array.from({length:count},(_,i)=>partKey(key,window.month,i));
+      const values = await storage.get(parts);
+      const rows = JSON.parse(parts.map(part=>values.get(part) || '[]').join('') || '[]');
+      games.push(...rows.slice(0,remaining));
+      if (rows.length>remaining) truncated=true;
+      remaining = Math.max(0,remaining-rows.length);
+    }
+    const bounds = requested.filter(entry=>!entry.schedule?.partial && !entry.results?.partial && entry.from && entry.to);
+    const from = bounds.map(entry=>entry.from).sort().at(0);
+    const to = bounds.map(entry=>entry.to).sort().at(-1);
+    output.push({key:window.key,games,
+      state:truncated ? 'unavailable' : pending ? error ? 'error' : 'queued' : error ? 'error' :
+        ready && games.length ? 'available' : 'unavailable',
+      ...(ready && !pending && !error && !partial && from && to && !truncated ? {from,to} : {})});
+  }
+  return {windows:output,wakeAt};
+}
+
+export async function nextArchiveJob(storage, catalog, now) {
+  const entries = await storage.get(stateKey) ?? {};
+  let selected, nextAt=Infinity;
+  for (const source of catalog) {
+    const key = jobKey(source), entry = entries[key];
+    if (!(entry?.until>now)) continue;
+    for (const mode of ['results','schedule']) {
+      const at = due(entry,mode,now);
+      if (at >= entry.until) continue;
+      nextAt=Math.min(nextAt,at);
+      if (at<=now && (!selected || at<selected.due)) selected={source,mode,key,history:true,due:at};
+    }
+  }
+  return {selected,nextAt};
+}
+
+export async function storeArchive(storage, source, mode, now, games, outcome = {}) {
+  const key = jobKey(source);
+  const registry = await storage.get(stateKey) ?? {};
+  if (!registry[key]) return;
+  const months = new Map();
+  for (const game of games) {
+    if (seasonFor(game.date)!==source.season) continue;
+    const month = game.date.slice(0,7);
+    if (!months.has(month)) months.set(month,[]);
+    months.get(month).push(game);
+  }
+  await storage.transaction(async tx=>{
+    const entries = await tx.get(stateKey) ?? {};
+    const entry = entries[key];
+    if (!entry) return;
+    if (outcome.error) {
+      const attempts=(entry[mode]?.attempts ?? 0)+1;
+      entry[mode] = {...entry[mode],attempts,error:outcome.error,retryAt:now + Math.max((outcome.retry || 0)*1000,
+        Math.min(dayMs,30 * 60_000 * 2 ** Math.min(7,attempts-1)))};
+    } else {
+      entry.months ??= {};
+      for (const [month, rows] of months) {
+        const previous = Array.from({length:entry.months[month] ?? 0},(_,i)=>partKey(key, month, i));
+        const values = previous.length ? await tx.get(previous) : new Map();
+        const old = previous.length ? JSON.parse(previous.map(part=>values.get(part)).join('')) : [];
+        const byKey = new Map(old.map(row=>[row.key,row]));
+        const augmented = rows.map(row=>{
+          const saved=byKey.get(row.key);
+          return saved ? {...row,time:row.time || saved.time, venue:row.venue || saved.venue, city:row.city || saved.city,
+            address:row.address || saved.address} : row;
+        });
+        const merged = mergeLegacyGames(old,augmented);
+        const packed = JSON.stringify(merged,(field,value)=>value==='' || Array.isArray(value) && !value.length && field!=='' ? undefined : value);
+        const chunks = packed.match(/[\s\S]{1,22000}/g);
+        const parts = chunks.map((_,i)=>partKey(key,month,i));
+        for (let offset=0;offset<parts.length;offset+=32)
+          await tx.put(Object.fromEntries(parts.slice(offset,offset+32).map((part,i)=>[part,chunks[offset+i]])));
+        if (previous.length>parts.length) await tx.delete(previous.slice(parts.length));
+        entry.months[month]=parts.length;
+        for (const row of rows) {
+          if (!entry.from || row.date<entry.from) entry.from=row.date;
+          if (!entry.to || row.date>entry.to) entry.to=row.date;
+        }
+      }
+      entry[mode]={at:now, partial:Boolean(outcome.partial || !months.size)};
+    }
+    await tx.put(stateKey,entries);
+  });
+}

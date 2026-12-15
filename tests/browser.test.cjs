@@ -1641,7 +1641,7 @@ test('handles Pages redirects and the auth lifecycle after the first service wor
     });
     await page.goto(url + '/index.html');
     assert.equal(page.url(), url + '/');
-    await visible(page.getByText('EISHOCKEY · 0.18.0-rc.9', {exact:true}));
+    await visible(page.getByText('EISHOCKEY · 0.18.0-rc.10', {exact:true}));
     const installedApp = await page.evaluate(async () => {
       const manifestURL = document.querySelector('link[rel=manifest]').href;
       const manifest = await (await fetch(manifestURL)).json();
@@ -1683,7 +1683,7 @@ test('handles Pages redirects and the auth lifecycle after the first service wor
     assert.equal(page.url(),url + '/');
     assert.deepEqual(unexpected,[]);
     const sheets = await page.evaluate(async () => {
-      const cache = await caches.open('refpro-shell-0.18.0-rc.9-14');
+      const cache = await caches.open('refpro-shell-0.18.0-rc.10-14');
       return Promise.all(['/','/admin/','/index.html','/admin/index.html'].map(async path => {
         const response = await cache.match(path);
         return response ? [response.status,response.redirected] : null;
@@ -1789,7 +1789,7 @@ test('automatically checks on launch and resume, defers and safely installs an u
     if (!source) return false;
     const updated = target.pathname === '/sw.js' ? newWorker : newApp;
     response.writeHead(200,{'Content-Type':'application/javascript','Cache-Control':'no-cache'});
-    response.end(updated ? source.replaceAll('0.18.0-rc.9','0.18.0-rc.10') : source);
+    response.end(updated ? source.replaceAll('0.18.0-rc.10','0.18.0-rc.11') : source);
     return true;
   });
   const executablePath = process.env.REFPRO_CHROMIUM || (existsSync('/usr/bin/chromium') ? '/usr/bin/chromium' : undefined);
@@ -1828,8 +1828,8 @@ test('automatically checks on launch and resume, defers and safely installs an u
     });
     const notice = page.getByRole('region',{name:'RefPro-Update'});
     await visible(notice);
-    await visible(notice.getByText('0.18.0-rc.9',{exact:true}));
     await visible(notice.getByText('0.18.0-rc.10',{exact:true}));
+    await visible(notice.getByText('0.18.0-rc.11',{exact:true}));
     assert.equal(await page.evaluate(() => window.refproUpdateChecks),checksBefore+1);
     await notice.getByRole('button',{name:'Später'}).click();
     await notice.waitFor({state:'hidden'});
@@ -1850,7 +1850,7 @@ test('automatically checks on launch and resume, defers and safely installs an u
     newApp = true;
     await Promise.all([page.waitForEvent('framenavigated',{timeout:10_000}),apply.click()]);
     await visible(page.locator('#nav button').first());
-    await page.waitForFunction(()=>RP17Beta.build === '0.18.0-rc.10' && RP17.active());
+    await page.waitForFunction(()=>RP17Beta.build === '0.18.0-rc.11' && RP17.active());
     assert.equal(await notice.count(),0);
     assert.deepEqual(await page.evaluate(async () => ({
       name:db.profile.name,file:await (await pdfAction('readonly','game15:update-fixture')).text()
@@ -1916,7 +1916,7 @@ test('keeps the RefPro home header, private profile photo and statistics usable 
     await modal.getByRole('button',{name:'Schließen',exact:true}).click();
     await page.waitForFunction(()=>!!navigator.serviceWorker.controller);
     assert.deepEqual(await page.evaluate(async () => {
-      const cache = await caches.open('refpro-shell-0.18.0-rc.9-14');
+      const cache = await caches.open('refpro-shell-0.18.0-rc.10-14');
       return [Boolean(await cache.match('/')),Boolean(await cache.match('/assets/profile18.js')),!!await cache.match('/api/refpro/health')];
     }),[true,true,false]);
     await mobile.setOffline(true);
@@ -2489,11 +2489,18 @@ test('fills a historical Excel assignment from published fixtures and undoes onl
   const browser=await browserForSafariRegression();
   try {
     const phone=await browser.newContext({...devices['iPhone 13'],colorScheme:'dark'});
+    let available=false, reads=0;
     await phone.route('https://ltvfbktnretrccmqotbv.supabase.co/**',fixture.intercept);
     await phone.route('**/api/refpro/**',async(route)=>{
       const url = new URL(route.request().url());
-      if (url.pathname.endsWith('/deb/feed') && url.search==='?cache=only') return route.fulfill({json:{
-        games:[record],coverage:{from:record.date,to:record.date,complete:true}}});
+      if (url.pathname.endsWith('/deb/history')) {
+        const [window] = route.request().postDataJSON().windows;
+        const key=[window.month,window.org,window.age,window.level,window.division].join('|');
+        assert.deepEqual(window,{month:'2026-12',org:'',age:'u17',level:'',division:''});
+        reads++;
+        return route.fulfill({json:{windows:[available ? {key,state:'available',from:record.date,to:record.date,games:[record]} :
+          {key,state:'queued',games:[]}]}});
+      }
       return route.fulfill({json:{games:[],venues:[],logos:[]}});
     });
     const page=await phone.newPage();
@@ -2506,7 +2513,13 @@ test('fills a historical Excel assignment from published fixtures and undoes onl
     await page.getByRole('button',{name:'Spieldaten vervollständigen',exact:true}).click();
     const dialog=page.getByRole('dialog');
     await dialog.getByRole('button',{name:'Prüfung starten'}).click();
+    await visible(dialog.getByRole('status').filter({hasText:'1 vorgemerkt'}));
+    assert.equal(reads,1);
+    available=true;
+    await page.clock.setFixedTime(new Date('2026-12-15T13:03:00Z'));
+    await page.evaluate(()=>window.dispatchEvent(new Event('pageshow')));
     await visible(dialog.getByRole('status').filter({hasText:'1 geprüft · 1 zugeordnet'}));
+    assert.equal(reads,2);
     assert.deepEqual(await page.evaluate(()=>[db.games[0].id,db.games[0].home,db.games[0].time,db.games[0].fee,db.games[0].km,
       db.games[0].paid,db.games[0].actualExtra]),[old.id,record.home,record.time,84,48,true,6]);
     await dialog.getByRole('button',{name:'Schließen',exact:true}).click();

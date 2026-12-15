@@ -8,7 +8,15 @@ globalThis.RefProOfficial = (() => {
   const review = (game, row) => RefProSchedule.apply(game, row, central15, fee());
   const isComplete = RefProSchedule.complete;
 
-  function current() {
+  function current(history) {
+    if (history?.size) {
+      const archive = [...history.values()].flatMap(window=>window.games);
+      const central = central15?.schedule17 && RefProScheduleData.feed(central15.schedule17);
+      const recent = snapshot?.read > Date.now() - 7 * 86400_000 ? snapshot : null;
+      return {...RefProSchedule.index([
+        {games:archive}, central, recent && {...recent.data,stale:recent.stale}
+      ]),historyWindows:history};
+    }
     if (prepared?.revision === serial && prepared?.content === central15) return prepared.index;
     const central = central15?.schedule17 && RefProScheduleData.feed(central15.schedule17);
     const currentSnapshot = snapshot?.read > Date.now() - 7 * 86400_000 ? snapshot : null;

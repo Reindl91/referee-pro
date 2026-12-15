@@ -13,7 +13,7 @@ export function legacyPlan(value, target) {
       const fields = ['league','org','age','division','phase'];
       const archivedBefore = data.day(input.archivedBefore);
       return {url, ...Object.fromEntries(fields.map(key => [key, typeof input[key] === 'string' ? input[key].trim().slice(0,160) : ''])),
-        ...(archivedBefore ? {archivedBefore} : {})};
+        ...(archivedBefore ? {archivedBefore} : {}), ...(Number.isInteger(input.season) ? {season:input.season} : {})};
     });
     if (sources.some(source => !source) || new Set(sources.map(source => source.url)).size !== sources.length) return null;
     const coverage = data.coverage(config.coverage);
@@ -29,11 +29,13 @@ const officialStatuses = {0:'Geplant', 1:'Läuft', 2:'Unterbrochen', 3:'Beendet'
 function identity(input, source) {
   const raw = input.report || input.source || '';
   const supplied = data.url(typeof raw === 'string' && raw.startsWith('/spielbericht/') ? 'https://deb-online.live' + raw : raw, 'report');
-  const reportId = supplied && new URL(supplied).searchParams.get('gameId');
+  const report = supplied && new URL(supplied);
+  const reportId = report && report.searchParams.get('gameId');
   const id = String(input.id || input.gameId || reportId || '');
   if (reportId && reportId !== id) return null;
   const configuredDivision = new URL(source.url).searchParams.get('divisionId');
-  if (configuredDivision && input.divisionId && String(input.divisionId) !== configuredDivision) return null;
+  const reportDivision = report && report.searchParams.get('divisionId');
+  if (configuredDivision && [input.divisionId,reportDivision].some(division=>division && String(division)!==configuredDivision)) return null;
   const division = configuredDivision || input.divisionId;
   const derived = /^\d+$/.test(division ?? '') && /^[0-9a-f]{8}(?:-[0-9a-f]{4}){3}-[0-9a-f]{12}$/i.test(id) ?
     'https://deb-online.live/spielbericht/?' + new URLSearchParams({gameId:id, divisionId:division}) : '';
@@ -63,6 +65,8 @@ function resultColumns(cells, schedule) {
 
 export function legacyFixtures(result, source, previous = [], resultMode = false, stats = {}) {
   if (!Array.isArray(result?.games) || result.games.length > 2500) return null;
+  const division = new URL(source.url).searchParams.get('divisionId');
+  if (division && result.divisionId && String(result.divisionId)!==division) return null;
   const byId = new Map(previous.map(game => [game.id, game]));
   const games = new Map();
   let rejected = 0, duplicates = 0;

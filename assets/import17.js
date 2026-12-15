@@ -86,7 +86,7 @@ globalThis.RP17Import = (() => {
   })[key] ?? fields[key]?.[0] ?? key;
   const gameLabel = game => [game.home && game.away ? game.home + ' – ' + game.away : game.home || game.away,
     game.date ? date(game.date) : '', game.time, game.city || game.league || game.number].filter(Boolean).join(' · ');
-  const getPlan = () => plan(draft, db, {today:today(),content:central15,officialHistory:RefProOfficial.historyIndex()});
+  const getPlan = () => plan(draft, db, {today:today(),content:central15,officialHistory:RP17History.index()});
   const columnName = column => column < 26 ? String.fromCharCode(65 + column) :
     String.fromCharCode(64 + Math.floor(column / 26)) + String.fromCharCode(65 + column % 26);
 
@@ -350,6 +350,7 @@ globalThis.RP17Import = (() => {
     closeModal();
     render();
     alert(batch.changes.length + ' Einträge übernommen.');
+    RP17History.resume();
   }
 
   function undo(batchId) {
