@@ -13,8 +13,30 @@ concurrency:
   cancel-in-progress: false
 
 jobs:
+  storage-backup:
+    if: github.ref == 'refs/heads/test/refpro-0.17-isolated' && github.repository == 'Reindl91/referee-pro' && github.event.head_commit.message == 'Run the isolated rc.6 encrypted Storage backup only'
+    runs-on: ubuntu-24.04
+    timeout-minutes: 10
+    environment: refpro-test
+    steps:
+      - uses: actions/checkout@34e114876b0b11c390a56381ad16ebd13914f8d5 # v4.3.1
+        with:
+          persist-credentials: false
+      - name: Read and encrypt the eight isolated Storage objects
+        env:
+          SUPABASE_BETA_STORAGE_KEY: ${{ secrets.SUPABASE_BETA_STORAGE_KEY }}
+        run: python3 .github/refpro-test/backup-storage.py "$RUNNER_TEMP/refpro-rc6-storage.tar.pgp"
+      - name: Transfer the encrypted backup
+        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
+        with:
+          name: refpro-rc6-storage-encrypted
+          path: ${{ runner.temp }}/refpro-rc6-storage.tar.pgp
+          if-no-files-found: error
+          retention-days: 1
+          compression-level: 0
+
   deploy:
-    if: github.ref == 'refs/heads/test/refpro-0.17-isolated' && github.repository == 'Reindl91/referee-pro'
+    if: github.ref == 'refs/heads/test/refpro-0.17-isolated' && github.repository == 'Reindl91/referee-pro' && github.event.head_commit.message != 'Run the isolated rc.6 encrypted Storage backup only'
     runs-on: ubuntu-24.04
     timeout-minutes: 15
     environment: refpro-test
