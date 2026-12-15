@@ -65,6 +65,38 @@ async function setup(db, profiles = ids, bucketReady = true) {
   ]);
 }
 
+test('revokes API execution of the optional DDL hook and preserves automatic RLS', async () => {
+  const db = new PGlite();
+  const sql = fs.readFileSync(require.resolve('../supabase/migrations/202612150001_refpro_ddl_hook_grants.sql'),'utf8');
+  try {
+    await setup(db,{});
+    await db.exec(sql);
+    await db.exec(`
+      create function public.rls_auto_enable() returns event_trigger language plpgsql security definer set search_path='' as $$
+      declare command record;
+      begin
+        for command in select * from pg_catalog.pg_event_trigger_ddl_commands() loop
+          if command.schema_name='public' and command.object_type='table' then
+            execute 'alter table ' || command.object_identity || ' enable row level security';
+          end if;
+        end loop;
+      end;
+      $$;
+      grant execute on function public.rls_auto_enable() to anon,authenticated,service_role;
+      create event trigger fixture_rls_enable on ddl_command_end when tag in ('CREATE TABLE')
+        execute function public.rls_auto_enable();
+    `);
+    await db.exec(sql);
+    await db.exec('create table public.rls_hook_probe(id integer)');
+    const {rows:[result]} = await db.query(`select
+      has_function_privilege('anon','public.rls_auto_enable()','execute') as anon,
+      has_function_privilege('authenticated','public.rls_auto_enable()','execute') as authenticated,
+      has_function_privilege('service_role','public.rls_auto_enable()','execute') as service_role,
+      relrowsecurity from pg_class where oid='public.rls_hook_probe'::regclass`);
+    assert.deepEqual(result,{anon:false,authenticated:false,service_role:false,relrowsecurity:true});
+  } finally { await db.close(); }
+});
+
 test('applies the migration, isolates accounts and protects status and versioned writes', async () => {
   const db = new PGlite();
   try {

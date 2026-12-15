@@ -676,7 +676,9 @@ test('mobile and desktop app migrate, synchronize, resolve conflicts and export 
     await visible(tripModal.getByRole('heading', {name: 'Tabellenimport prüfen'}));
     await tripModal.getByText('Zuordnungen oder Einträge prüfen', {exact: false}).click();
     const duplicate = tripModal.locator('article').filter({hasText: 'Kalender Heim'});
-    assert.equal(await duplicate.getByRole('combobox').inputValue(), 'skip');
+    const existingId = await page.evaluate(() => db.games.find(g => g.calendarUid === 'fixture-ics@example.invalid').id);
+    assert.equal(await duplicate.getByLabel('Übernahme').inputValue(), 'use:' + existingId);
+    assert.equal(await duplicate.getByLabel('Spielhonorar (€)').inputValue(),'keep');
     const invalid = tripModal.locator('article').filter({hasText: 'Import Prüfung'});
     await visible(invalid.getByText('Spieldatum prüfen'));
     await invalid.getByRole('button', {name: 'Angaben korrigieren'}).click();
@@ -697,9 +699,11 @@ test('mobile and desktop app migrate, synchronize, resolve conflicts and export 
     await tripModal.getByLabel('Tabellendatei').setInputFiles({name: 'Bestätigte Korrektur.csv', mimeType: 'text/csv',
       buffer: Buffer.from('Datum;Heim;Gast;Honorar\n08.01.2027;Kalender Heim;Kalender Gast;777')});
     await visible(tripModal.getByRole('heading', {name: 'Tabellenimport prüfen'}));
-    const existingId = await page.evaluate(() => db.games.find(g => g.calendarUid === 'fixture-ics@example.invalid').id);
     await tripModal.getByText('Zuordnungen oder Einträge prüfen', {exact: false}).click();
-    await tripModal.locator('article').filter({hasText: 'Kalender Heim'}).getByRole('combobox').selectOption('use:' + existingId);
+    const correction = tripModal.locator('article').filter({hasText: 'Kalender Heim'});
+    await correction.getByLabel('Übernahme').selectOption('use:' + existingId);
+    assert.equal(await correction.getByLabel('Spielhonorar (€)').inputValue(),'keep');
+    await correction.getByLabel('Spielhonorar (€)').selectOption('replace');
     await tripModal.getByRole('button', {name: 'Import bestätigen'}).click();
     assert.equal(await page.evaluate(() => db.games.find(g => g.calendarUid === 'fixture-ics@example.invalid').fee), 777);
     await page.getByText('Importverlauf', {exact: true}).click();
@@ -2382,7 +2386,7 @@ test('imports a real DEB match link on an iPhone layout, preserves entry on erro
     const page = await context.newPage();
     await page.clock.setFixedTime(new Date('2026-12-11T09:00:00Z'));
     await login(page,url,'a');
-    await page.waitForFunction(()=>db.profile.name==='Fiktives Konto');
+    await page.waitForFunction(()=>typeof db!=='undefined' && db.profile.name==='Fiktives Konto');
     await page.addLocatorHandler(page.locator('#modal').getByRole('button',{name:'Später erledigen'}),button=>button.click());
     return page;
   }

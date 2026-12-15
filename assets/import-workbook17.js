@@ -357,6 +357,7 @@ globalThis.RefProWorkbook = (() => {
           if (['date','season','personalStatus15','feeSource','feeConfirmed','feeLocked','status','resultManual15','officialImportLink17'].includes(key)) continue;
           if (blank(entry.game[key])) {
             entry.game[key] = value;
+            if (key==='fee') entry.game.feeLocked = true;
             if (key==='result15' && row.game.resultManual15) entry.game.resultManual15 = true;
           }
           else if (!equal(entry.game[key],value)) {
@@ -364,6 +365,7 @@ globalThis.RefProWorkbook = (() => {
             conflicts.push({key,current:entry.game[key],incoming:value,choice:decision});
             if (decision === 'replace') {
               entry.game[key] = value;
+              if (key==='fee') entry.game.feeLocked = true;
               if (key==='result15') entry.game.resultManual15 = true;
             }
           }

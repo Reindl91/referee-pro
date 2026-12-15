@@ -10,10 +10,6 @@ globalThis.RefProImport = (() => {
     away: ['Gastmannschaft', 'Gastteam', 'Gast', 'Auswärts', 'Away Team', 'Away', 'Team Gast', 'Mannschaft Gast', 'Gegner'],
     league: ['Liga', 'Spielklasse', 'Wettbewerb', 'Klasse', 'Altersklasse', 'Spielklasse / Altersklasse', 'League', 'Competition', 'Liga Verband'],
     association: ['Verband', 'Organisation', 'Federation'],
-    competitionAge17: ['Altersgruppe', 'Age Group'],
-    competitionDivision17: ['Division', 'Gruppe', 'Staffel', 'Spielgruppe'],
-    competitionPhase17: ['Wettbewerbsphase', 'Spielrunde', 'Saisonphase'],
-    officialImportLink17: ['Offizieller Spielbericht', 'Spiel-Link', 'Spielbericht-Link', 'Game URL'],
     number: ['Spielnummer', 'Spiel Nr', 'Spielnr', 'Spiel ID', 'Game ID', 'Game No', 'Match Number', 'Spiel-Nr.', 'Spiel-Nr', 'Nr des Spiels', 'Begegnungsnummer'],
     role: ['Schiedsrichterfunktion', 'Funktion', 'Rolle', 'Position', 'Einsatzart', 'Role'],
     system: ['Schiedsrichtersystem', 'System', 'SR System', 'Anzahl SR'],
@@ -36,7 +32,11 @@ globalThis.RefProImport = (() => {
     periods: ['Drittelergebnisse', 'Drittel', 'Perioden'],
     colleagues: ['Kollegen', 'Schiedsrichterkollegen', 'Partner', 'Gespann', 'Mit SR'],
     notes: ['Notizen', 'Bemerkungen', 'Kommentar', 'Anmerkungen', 'Notes'],
-    status: ['Status', 'Spielstatus', 'Einsatzstatus']
+    status: ['Status', 'Spielstatus', 'Einsatzstatus'],
+    competitionAge17: ['Altersgruppe', 'Age Group'],
+    competitionDivision17: ['Division', 'Gruppe', 'Staffel', 'Spielgruppe'],
+    competitionPhase17: ['Wettbewerbsphase', 'Spielrunde', 'Saisonphase'],
+    officialImportLink17: ['Offizieller Spielbericht', 'Spiel-Link', 'Spielbericht-Link', 'Game URL']
   };
   const blank = value => value == null || typeof value === 'string' && !value.trim();
   const raw = value => value && typeof value === 'object' ? value.value : value;

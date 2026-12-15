@@ -100,6 +100,8 @@ globalThis.RP17History = (() => {
         $('[data-history-progress]').textContent = job.matched + ' Zuordnungen gespeichert …';
         await new Promise(resolve=>setTimeout(resolve,0));
       }
+    } catch {
+      job.failed = true;
     } finally {
       job.running = false;
       if (current(job)) {
@@ -117,7 +119,7 @@ globalThis.RP17History = (() => {
     const totals = state => run.results.filter(row=>row.state===state).length;
     const review = totals('review') + totals('ambiguous') + totals('duplicate');
     const unavailable = totals('unavailable'), missing = totals('missing');
-    $('[data-history-progress]').textContent = (run.failed ? 'Speichern unterbrochen. ' : run.stopped ? 'Prüfung angehalten. ' : '') +
+    $('[data-history-progress]').textContent = (run.failed ? 'Prüfung unterbrochen. Du kannst sie erneut starten. ' : run.stopped ? 'Prüfung angehalten. ' : '') +
       run.examined + ' geprüft · ' + run.matched + ' zugeordnet · ' + review + ' zu prüfen · ' +
       unavailable + ' ohne verfügbare Spielplandaten · ' + missing + ' ohne Treffer.';
     const pages = Math.ceil(run.results.length/pageSize);

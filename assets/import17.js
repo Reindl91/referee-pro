@@ -184,12 +184,13 @@ globalThis.RP17Import = (() => {
     }
     if (row.historyChoices?.length) body += '<p>Offizielle Begegnung prüfen</p>' +
       decision('official:' + row.key, [['', 'Automatische Auswahl'],['skip','Ohne Zuordnung übernehmen'],...row.historyChoices.map(match=>
-        [match.key,RefProOfficial.label(match)])],row.historySelection ?? '') +
+        [match.key,RefProOfficial.label(match)])],row.historySelection ?? '', 'Offizielle Begegnung') +
       row.historyChoices.map(match=>'<div class="rp17-club-title">' +
         RefProClubs.title(match,central15,'import') + '</div>').join('');
     for (const conflict of row.conflicts ?? []) {
         const key = 'field:' + row.key + ':' + conflict.key;
-        const showValue = value => typeof value === 'object' ? RefProAddress.format(value) : String(value);
+        const showValue = value => conflict.key === 'result15' ? [value.hs + ':' + value.as,value.finish].filter(Boolean).join(' · ') :
+          typeof value === 'object' ? RefProAddress.format(value) : String(value);
         body += '<label>' + esc(label(sheet, conflict.key)) + '<select onchange="RP17Import.choose(' + quote(key) + ',this.value)">' +
           option('keep', 'Vorhandenen Wert behalten · ' + showValue(conflict.current), conflict.choice === 'keep') +
           option('replace', 'Wert aus Tabelle verwenden · ' + showValue(conflict.incoming), conflict.choice === 'replace') + '</select></label>';
@@ -198,8 +199,8 @@ globalThis.RP17Import = (() => {
     return '<article class="rp17-import-review">' + origin + '<h3 class="rp17-club-title">' + caption + '</h3>' + body + '</article>';
   }
 
-  function decision(key, options, chosen) {
-    return '<label>Übernahme<select onchange="RP17Import.choose(' + quote(key) + ',this.value)">' +
+  function decision(key, options, chosen, title = 'Übernahme') {
+    return '<label>' + esc(title) + '<select onchange="RP17Import.choose(' + quote(key) + ',this.value)">' +
       options.map(([value, name]) => option(value, name, value === chosen)).join('') + '</select></label>';
   }
 

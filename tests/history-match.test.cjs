@@ -17,6 +17,10 @@ test('matches a historical workbook row without teams using published site and a
   const game = {date:row.date,city:'Garmisch',league:'U17',fee:77,km:48,travelTime:'60 Minuten'};
   assert.equal(RefProHistoryMatch.inspect(game,archive([row]),directory).row?.id,row.id);
   assert.equal(RefProHistoryMatch.inspect(game,archive([row],false),directory).state,'review');
+  const unrelatedCoverage = RefProSchedule.index([
+    {games:[],coverage:{from:row.date,to:row.date}}, {games:[row],officialRolling:true}
+  ]);
+  assert.equal(RefProHistoryMatch.inspect(game,unrelatedCoverage,directory).state,'review');
   assert.equal(RefProHistoryMatch.inspect({...game,competitionAge17:'U13'},archive([row]),directory).state,'missing');
   assert.equal(RefProHistoryMatch.inspect({...game,competitionDivision17:'Division 1'},archive([row]),directory).state,'missing');
   assert.equal(RefProHistoryMatch.inspect({...game,date:'2021-01-03'},archive([row]),directory).state,'unavailable');

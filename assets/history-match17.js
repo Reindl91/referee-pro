@@ -102,8 +102,9 @@ globalThis.RefProHistoryMatch = (() => {
     const [top,second] = options;
     if (!top) return {state:covered || explicit && eligible.length ? 'missing' : 'unavailable'};
     if (second && !(top.independent && top.score-second.score>=55)) return {state:'ambiguous',choices:options.slice(0,12).map(item=>item.row)};
-    const authorized = top.exact || top.independent && (covered || index.rollingKeys.has(top.row.key)) ||
-      covered && top.archiveEvidence;
+    const coveredMatch = index.coveredKeys.has(top.row.key);
+    const authorized = top.exact || top.independent && (coveredMatch || index.rollingKeys.has(top.row.key)) ||
+      coveredMatch && top.archiveEvidence;
     return authorized && top.row.key !== game.historyOfficialDismissed17 ?
       {state:'matched',row:top.row,choices:[top.row]} : {state:'review',choices:[top.row]};
   }
