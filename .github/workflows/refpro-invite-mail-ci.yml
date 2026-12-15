@@ -24,4 +24,18 @@ jobs:
         if: github.ref == 'refs/heads/feature/rp-001-005' || github.ref == 'refs/heads/feature/refpro-rp006-011'
         run: |
           export REFPRO_CHROMIUM="$(command -v google-chrome || command -v chromium)"
-          npm --prefix tests run browser
+          set +e
+          node --test --test-reporter=tap tests/browser.test.cjs | tee "$RUNNER_TEMP/refpro-browser.tap"
+          result=${PIPESTATUS[0]}
+          if [ "$result" -ne 0 ]; then
+            node --input-type=module - "$RUNNER_TEMP/refpro-browser.tap" <<'JS'
+          import {readFileSync} from 'node:fs';
+          const clean = text => text.replace(/%/g, '%25').replace(/[\r\n]+/g, ' ');
+          const report = readFileSync(process.argv[2], 'utf8');
+          for (const failed of report.matchAll(/^not ok \d+ - (.+)\n([\s\S]*?)(?=^# Subtest:|^1\.\.|$(?![\s\S]))/gm)) {
+            const line = failed[2].match(/tests\/browser\.test\.cjs:(\d+):\d+/g)?.at(-1)?.split(':')[1] ?? '1';
+            console.log('::error file=tests/browser.test.cjs,line=' + line + '::' + clean(failed[1]));
+          }
+          JS
+          fi
+          exit "$result"
