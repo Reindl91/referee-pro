@@ -483,7 +483,8 @@ test('mobile and desktop app migrate, synchronize, resolve conflicts and export 
 
     const pc = await device({viewport: {width: 1366, height: 900}});
     const pcPrompt = pc.page.locator('#modal').getByRole('button',{name:'Später erledigen'});
-    await pc.page.addLocatorHandler(pcPrompt,button=>button.click());
+    // A successful dismissal can be followed by a different task using the same button label.
+    await pc.page.addLocatorHandler(pcPrompt,button=>button.click(),{noWaitAfter:true});
     await login(pc.page, url, 'a');
     await visible(pc.page.locator('#nav button').first());
     await nav(pc.page, 'Profil');
