@@ -1053,6 +1053,7 @@ test('imports a real legacy worker pairing through the shared cache and assigns 
     assert.deepEqual(upstreamRequests,['/schedule']);
     now = env.BUDGET.alarmAt('official-schedule-browser-v1');
     await env.BUDGET.fire('official-schedule-browser-v1');
+    assert.deepEqual(upstreamRequests,['/schedule','/results']);
     await page.clock.setFixedTime(new Date(now+1000));
     await page.evaluate(row => {
       db.games.push({id:'worker-format-past', officialId15:row.id, calendarUid:'legacy-worker-past@example.invalid', date:row.date,
@@ -1062,7 +1063,14 @@ test('imports a real legacy worker pairing through the shared cache and assigns 
     await page.getByRole('button',{name:'Vergangene Spiele'}).click();
     await page.evaluate(() => document.dispatchEvent(new Event('visibilitychange')));
     const finished = page.locator('#glist [data-game-card]').filter({hasText:historical.home});
-    await visible(finished.getByText('4 : 5',{exact:true}));
+    await visible(finished.getByText('4 : 5',{exact:true})).catch(async error => {
+      const diagnostic=await page.evaluate(() => {
+        const game=db.games.find(row=>row.id==='worker-format-past');
+        return {phase:game&&state12(game),match:game&&RefProOfficial.candidates(game).state,
+          canAssign:RP17.canAssign(),dialog:$('#modal[open] h2')?.textContent};
+      });
+      throw Error('Published result fixture: ' + JSON.stringify(diagnostic),{cause:error});
+    });
     await visible(finished.getByText('Penaltyschießen · 0:1',{exact:true}));
     await visible(finished.getByText('Verlängerung · 0:0',{exact:true}));
     assert.equal(await finished.getByRole('link',{name:'Offizieller Spielbericht'}).getAttribute('href'),historical.source);

@@ -473,25 +473,28 @@ async function refreshBrowserSchedule(storage, env, previous, now, settings, pri
   const jobs = (sources, matches) => {
     const openSources = new Set(matches.filter(eligibleResult).map(game=>game.scheduleSource));
     return plan.sources.flatMap(source => {
-    const url = source.url;
-    if (archived.has(url)) {
-      const key = 'results:' + url;
-      return results[url] && !issues[key] ? [] : [{source, mode:'results', key,
-        due:Math.max(results[url] ? results[url] + 7 * legacyDay : 0,failed[key] ?? 0), archived:true}];
-    }
-    const scheduleInterval = priorityWeight(url, 'schedule') ? legacyDay : refreshPeriod;
-    const tasks = [{source, mode:'schedule', key:url, due:Math.max((sources[url] ?? 0) + scheduleInterval, failed[url] ?? 0)}];
-    const wanted = priorityWeight(url, 'results');
-    const waiting = openSources.has(url);
-    const upcomingEnd = (wanted || recent.has(url)) ? Math.min(Infinity,...matches.filter(game=>game.scheduleSource===url && missingFinal(game))
-      .map(game=>RefProScheduleData.resultDue(game,results[url],now))) : Infinity;
-    if (sources[url] && (waiting || Number.isFinite(upcomingEnd))) {
-      const key = 'results:' + url;
-      const interval = wanted || recent.has(url) ? 4*3600_000 : legacyDay;
-      const normalDue=waiting ? results[url] ? results[url]+interval : sources[url] : Infinity;
-      tasks.push({source, mode:'results', key, due:Math.max(sources[url],Math.min(normalDue,upcomingEnd), failed[key] ?? 0)});
-    }
-    return tasks;
+      const url = source.url;
+      if (archived.has(url)) {
+        const key = 'results:' + url;
+        return results[url] && !issues[key] ? [] : [{source, mode:'results', key,
+          due:Math.max(results[url] ? results[url] + 7 * legacyDay : 0,failed[key] ?? 0), archived:true}];
+      }
+      const scheduleInterval = priorityWeight(url, 'schedule') ? legacyDay : refreshPeriod;
+      const tasks = [{source, mode:'schedule', key:url, due:Math.max((sources[url] ?? 0) + scheduleInterval, failed[url] ?? 0)}];
+      const wanted = priorityWeight(url, 'results');
+      const waiting = openSources.has(url);
+      const upcomingEnd = (wanted || recent.has(url)) ? Math.min(Infinity,...matches.filter(game=>game.scheduleSource===url && missingFinal(game))
+        .map(game=>RefProScheduleData.resultDue(game,results[url],now))) : Infinity;
+      // Upcoming schedules can exclude finished games. Load the historical result feed
+      // once when a source is first cached, independently of any future kickoff.
+      const needsHistory = !results[url];
+      if (sources[url] && (needsHistory || waiting || Number.isFinite(upcomingEnd))) {
+        const key = 'results:' + url;
+        const interval = wanted || recent.has(url) ? 4*3600_000 : legacyDay;
+        const normalDue = needsHistory ? sources[url] : waiting ? results[url]+interval : Infinity;
+        tasks.push({source, mode:'results', key, due:Math.max(sources[url],Math.min(normalDue,upcomingEnd), failed[key] ?? 0)});
+      }
+      return tasks;
     }).sort((a,b) => a.due-b.due);
   };
   const pending = jobs(checked, opened);

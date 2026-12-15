@@ -288,6 +288,12 @@ const RP17Features = (() => {
     }
     save();
     render();
+    if (name === 'gameTab' && value === 'past' && RP17.active() &&
+        db.games.some(game=>game.officialId15 && ['done','unconfirmed'].includes(state12(game)) && !RefProSchedule.complete(game))) {
+      const account = RP17.uid;
+      // Read the shared cache as the user opens the results view; matching stays coalesced.
+      RefProOfficial.load(true).then(() => { if (account === RP17.uid) debSync(true,null,false,true); });
+    }
   }
 
   async function refreshResult(i) {
