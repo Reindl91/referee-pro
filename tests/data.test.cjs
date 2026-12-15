@@ -262,3 +262,12 @@ test('optional title and salutation stay separate, sync, and leave historical re
   local.profile.title17='';
   assert.equal(titledName(cleanDb(local).profile),'Mara Beispiel');
 });
+
+
+test('matches no arena safely when account data arrives before the public venue directory', () => {
+  const game = {venue:'Eisstadion',city:'Musterstadt',address:'Eigenweg 4, 12345 Musterstadt'};
+  assert.equal(RefProAddress.matchVenue(game,undefined),null);
+  assert.equal(RefProAddress.matchVenue(game,null),null);
+  assert.deepEqual(identify(game,undefined),identify(game,[]));
+  assert.ok(identify(game,undefined));
+});

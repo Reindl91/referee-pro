@@ -36,7 +36,9 @@ async function server(override, pagesRedirects = false) {
       // Capture the source location of swallowed sync exceptions only in the local test server.
       if (location === path.join(root,'assets/sync17.js')) {
         const original = bytes.toString('utf8');
-        res.end(original.replace("}).catch(error => {\n        if (error.code === '42501'", "}).catch(error => {\n        globalThis.__testSyncStack = String(error.stack || error.name);\n        if (error.code === '42501'"));
+        const marker = ").catch(error => {\n        if (error.code === '42501'";
+        if (!original.includes(marker)) throw Error('Sync stack diagnostic marker missing');
+        res.end(original.replace(marker, ").catch(error => {\n        globalThis.__testSyncStack = String(error.stack || error.name);\n        if (error.code === '42501'"));
       } else res.end(bytes);
     } catch { res.destroy(); }
   });
@@ -2002,6 +2004,12 @@ test('saves the published Garmisch U17 fixture from a paused cache across device
     await nav(phone,'Profil');
     await waitSynced(phone);
     await phone.waitForFunction(()=>db.games.some(game=>game.id==='garmisch-existing'));
+    // Reproduce the startup ordering deterministically: account data can be loaded before the public directory.
+    assert.equal(await phone.evaluate(()=>{
+      const previous = central15;
+      try { central15 = null; RP17Setup.tasks(); return true; }
+      finally { central15 = previous; }
+    }),true);
     const current = fixture.snapshots.get(ids.a);
     current.snapshot.db.games[0].notes = 'Parallel aktualisierter Testvermerk';
     current.revision++;

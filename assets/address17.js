@@ -120,6 +120,8 @@ globalThis.RefProAddress = (() => {
 
   const indexedVenues = new WeakMap();
   function entriesFor(rows) {
+    // During the initial account sync the public arena directory may not have loaded yet.
+    if (rows == null) return [];
     if (!indexedVenues.has(rows)) indexedVenues.set(rows, rows.map(venueEntry));
     return indexedVenues.get(rows);
   }
