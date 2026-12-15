@@ -1,0 +1,3 @@
+# RefPro 0.18.0-rc.9 – isolierte Beta
+
+RP-013: Tabellenimport mit offiziellem Spielplanabgleich, nachträgliche Vervollständigung historischer Spiele, Dublettenschutz, Erhalt persönlicher Werte und direkter Datei-Upload beim Anlegen erhaltener Coachingberichte. Kein neuer gehosteter DDL-Schritt für RP-013; die rc.6-Sicherheitsprüfung bleibt aktiv. Die vorbereitete DDL-Grant-Migration wird ausschließlich lokal getestet und nicht durch dieses Deployment angewandt. Main, Produktionsdaten und Auth-Konten bleiben unverändert. Historische Abdeckung hängt von verfügbaren offiziellen Spielplänen ab. Live-Geräteabnahme steht aus. Details: [RP-013](RP-013-LIVEGANG.md).

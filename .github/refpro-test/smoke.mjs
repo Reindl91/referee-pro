@@ -11,7 +11,7 @@ const privacyClient = await readFile(new URL('../../assets/beta17.js', import.me
 const invitationClient = await readFile(new URL('../../assets/beta-admin17.js', import.meta.url), 'utf8');
 const releasePaths = [
   'sw.js', 'sw-recovery', 'assets/time19.js', 'assets/coaching-files19.js',
-  'assets/navigation17.js', 'assets/library17.js', 'assets/game-link17.js'
+  'assets/navigation17.js', 'assets/library17.js', 'assets/game-link17.js', 'assets/history-match17.js', 'assets/history-review17.js', 'assets/import17.js'
 ];
 const releaseSources = await Promise.all(releasePaths.map(path => readFile(
   new URL('../../' + (path === 'sw-recovery' ? 'sw-recovery.html' : path), import.meta.url), 'utf8'

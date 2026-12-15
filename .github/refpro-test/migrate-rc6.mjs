@@ -5,7 +5,7 @@ import {readFile} from 'node:fs/promises';
 const project = 'ltvfbktnretrccmqotbv';
 const endpoint = `https://api.supabase.com/v1/projects/${project}/database`;
 const {version} = JSON.parse(await readFile(new URL('../../version.json',import.meta.url), 'utf8'));
-if (!['0.18.0-rc.6','0.18.0-rc.7','0.18.0-rc.8'].includes(version)) process.exit(0);
+if (!['0.18.0-rc.6','0.18.0-rc.7','0.18.0-rc.8','0.18.0-rc.9'].includes(version)) process.exit(0);
 assert.equal(process.env.GITHUB_REF, 'refs/heads/test/refpro-0.17-isolated');
 assert.equal(process.env.GITHUB_REPOSITORY, 'Reindl91/referee-pro');
 const token = process.env.SUPABASE_ACCESS_TOKEN;

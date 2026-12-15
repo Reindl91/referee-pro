@@ -511,7 +511,7 @@
         if (mail) add('Freigabemails', number(mail.queued) + ' ausstehend · ' + number(mail.sent) +
           ' angenommen · ' + number(mail.failed) + ' fehlgeschlagen');
       } catch { /* Optional outbox migration. */ }
-      add('Geladene App-Version','0.18.0-rc.8');
+      add('Geladene App-Version','0.18.0-rc.9');
       const [db, worker, account, beta] = await Promise.allSettled([
         call('rp17_admin_status'), RefProAuth.service('health'), call('rp17_pull'), call('rp17_beta_overview')
       ]);
