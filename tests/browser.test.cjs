@@ -1676,7 +1676,7 @@ test('handles Pages redirects and the auth lifecycle after the first service wor
     assert.equal(page.url(),url + '/');
     assert.deepEqual(unexpected,[]);
     const sheets = await page.evaluate(async () => {
-      const cache = await caches.open('refpro-shell-0.18.0-rc.8-12');
+      const cache = await caches.open('refpro-shell-0.18.0-rc.8-14');
       return Promise.all(['/','/admin/','/index.html','/admin/index.html'].map(async path => {
         const response = await cache.match(path);
         return response ? [response.status,response.redirected] : null;
@@ -1909,7 +1909,7 @@ test('keeps the RefPro home header, private profile photo and statistics usable 
     await modal.getByRole('button',{name:'Schließen',exact:true}).click();
     await page.waitForFunction(()=>!!navigator.serviceWorker.controller);
     assert.deepEqual(await page.evaluate(async () => {
-      const cache = await caches.open('refpro-shell-0.18.0-rc.8-12');
+      const cache = await caches.open('refpro-shell-0.18.0-rc.8-14');
       return [Boolean(await cache.match('/')),Boolean(await cache.match('/assets/profile18.js')),!!await cache.match('/api/refpro/health')];
     }),[true,true,false]);
     await mobile.setOffline(true);
@@ -2304,11 +2304,15 @@ test('stores a received report for an own completed assignment and keeps private
     await mobile.getByRole('button',{name:'Bericht hinzufügen'}).click();
     await mobile.getByLabel('Absolviertes Spiel (optional)').selectOption('played-fixture');
     await mobile.getByLabel('Coach (optional)').fill('Beispielcoach');
-    await mobile.locator('#modal').getByRole('button',{name:'Speichern',exact:true}).click();
-    const picker=mobile.getByLabel('Coachingbögen auswählen');
-    await picker.setInputFiles([{name:'Bewertung.pdf',mimeType:'',buffer:pdf},
+    await mobile.getByLabel('PDFs oder Fotos anhängen (optional)').setInputFiles([
+      {name:'Bewertung.pdf',mimeType:'',buffer:pdf},
       {name:'Screenshot.png',mimeType:'',buffer:await fs.readFile(path.join(root,'icon-192.png'))}]);
+    await mobile.locator('#modal').getByRole('button',{name:'Speichern',exact:true}).click();
+    await visible(mobile.locator('[data-coaching-list] .card').filter({hasText:'Screenshot.png'}));
+    await mobile.getByLabel('Coachingbögen auswählen').setInputFiles([{name:'Nachtrag.pdf',mimeType:'application/pdf',
+      buffer:Buffer.from('%PDF-1.4\n% Synthetic follow-up\n%%EOF')}]);
     await mobile.getByRole('button',{name:'Dateien hinzufügen'}).click();
+    await visible(mobile.locator('[data-coaching-list] .card').filter({hasText:'Nachtrag.pdf'}));
     await visible(mobile.locator('[data-coaching-list] .card').filter({hasText:'Bewertung.pdf'}).getByText('Synchronisiert',{exact:true}));
     await mobile.getByRole('button',{name:'Schließen',exact:true}).click();
     await nav(mobile,'Regelwerk');
@@ -2453,4 +2457,54 @@ test('imports a real DEB match link on an iPhone layout, preserves entry on erro
       return [game.deb16.org,game.time,game.role,game.result15.source];
     },bevResult.id),['BEV','','Hauptschiedsrichter',bevResult.report]);
   } finally { await browser.close(); instance.close(); }
+});
+
+test('fills a historical Excel assignment from published fixtures and undoes only the imported official changes', {timeout:45_000}, async () => {
+  const {official} = require('./fixtures/deb-live-easyref-2026-12-10.json').cases[0];
+  const source = require('../worker/deb-sources17.json').sources.find(row=>row.url===official.schedule);
+  const {legacyFixtures}=await import('../worker/legacy-schedule.mjs');
+  const [record]=legacyFixtures({games:[{
+    id:official.id,divisionId:'22668',status:'Spielplan',
+    cells:[official.date,official.time,official.date+official.time,official.home,'','',':','','',official.away,official.venue,'','']
+  }]},source);
+  const fixture=mocks();
+  const old = {id:'excel-before',excelId:'archive',date:record.date,season:'2026/27',venue:'Olympia-Eissport-Zentrum',
+    league:'U17',status:'Absolviert',personalStatus15:'confirmed',fee:84,km:48,notes:'Alte Notiz',paid:true,actualExtra:6};
+  fixture.snapshots.set(ids.a,{revision:1,snapshot:{db:{profile:{season:'2026/27',name:'Fiktives Konto',setup17:{done:true}},
+    games:[old],receipts:[],rules:[],coaches:[],rates:{}},files:{}}});
+  const {instance,url}=await server();
+  const browser=await browserForSafariRegression();
+  try {
+    const phone=await browser.newContext({...devices['iPhone 13'],colorScheme:'dark'});
+    await phone.route('https://ltvfbktnretrccmqotbv.supabase.co/**',fixture.intercept);
+    await phone.route('**/api/refpro/**',async(route)=>{
+      const url = new URL(route.request().url());
+      if (url.pathname.endsWith('/deb/feed') && url.search==='?cache=only') return route.fulfill({json:{
+        games:[record],coverage:{from:record.date,to:record.date,complete:true}}});
+      return route.fulfill({json:{games:[],venues:[],logos:[]}});
+    });
+    const page=await phone.newPage();
+    await page.clock.setFixedTime(new Date('2026-12-15T13:00:00Z'));
+    await login(page,url,'a',true);
+    await nav(page,'Profil');
+    await waitSynced(page);
+    await page.waitForFunction(()=>typeof db!=='undefined' && db.games.some(game=>game.id==='excel-before'));
+    await nav(page,'Statistik');
+    await page.getByRole('button',{name:'Spieldaten vervollständigen',exact:true}).click();
+    const dialog=page.getByRole('dialog');
+    await dialog.getByRole('button',{name:'Prüfung starten'}).click();
+    await visible(dialog.getByRole('status').filter({hasText:'1 geprüft · 1 zugeordnet'}));
+    assert.deepEqual(await page.evaluate(()=>[db.games[0].id,db.games[0].home,db.games[0].time,db.games[0].fee,db.games[0].km,
+      db.games[0].paid,db.games[0].actualExtra]),[old.id,record.home,record.time,84,48,true,6]);
+    await dialog.getByRole('button',{name:'Schließen',exact:true}).click();
+    await page.evaluate(()=>{
+      db.games[0].notes='Spätere Notiz';
+      save();
+      RP17Features.gameDetails(db.games[0].id);
+    });
+    await visible(dialog.getByRole('link',{name:'Offizieller Spielbericht'}));
+    await dialog.getByRole('button',{name:'Offizielle Zuordnung rückgängig machen'}).click();
+    assert.deepEqual(await page.evaluate(()=>[db.games[0].id,db.games[0].notes,db.games[0].officialId15,db.games[0].fee]),
+      [old.id,'Spätere Notiz',undefined,84]);
+  } finally {await browser.close();instance.close();}
 });

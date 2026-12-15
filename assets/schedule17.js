@@ -245,9 +245,11 @@ globalThis.RefProSchedule = (() => {
       const proposed = fee.quote({...next, tariff:''});
       if (proposed.fee != null || game.feeSource) Object.assign(next, proposed);
     }
+    if (game.historyOfficial17 && row.status) next.deb16.officialStatus = row.status;
     const correction = game.linkImport17 && row.status === 'Beendet' && complete({...game,result15:{...row,
       source:row.report,officialComplete17:row.complete}});
     if ((!complete(game) || correction) && !game.resultManual15 && row.status !== 'Geplant' &&
+        (!game.historyOfficial17 || row.status === 'Beendet') &&
         (row.status !== 'Beendet' || row.hs !== null && row.as !== null) &&
         (game.result15?.status !== 'Beendet' || row.status === 'Beendet')) {
       const old = game.result15?.hs === row.hs && game.result15?.as === row.as ? game.result15 : {};
@@ -289,6 +291,6 @@ globalThis.RefProSchedule = (() => {
     const ranked = map => [...map].sort((a,b) => b[1] - a[1] || a[0].localeCompare(b[0])).slice(0,12).map(([url]) => url);
     return {urls:ranked(fixtures), resultUrls:ranked(results)};
   }
-  return {index, cachedIndex, match, available, claimed, openAssignment, apply, complete, linkDuplicates, linkStatus, trackedLink,
+  return {index, cachedIndex, match, available, claimed, openAssignment, apply, complete, linkDuplicates, linkStatus, trackedLink, teamMatch,
     competitionSources, sourceMatches, priorityTargets};
 })();

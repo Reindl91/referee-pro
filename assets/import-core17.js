@@ -10,6 +10,10 @@ globalThis.RefProImport = (() => {
     away: ['Gastmannschaft', 'Gastteam', 'Gast', 'Auswärts', 'Away Team', 'Away', 'Team Gast', 'Mannschaft Gast', 'Gegner'],
     league: ['Liga', 'Spielklasse', 'Wettbewerb', 'Klasse', 'Altersklasse', 'Spielklasse / Altersklasse', 'League', 'Competition', 'Liga Verband'],
     association: ['Verband', 'Organisation', 'Federation'],
+    competitionAge17: ['Altersgruppe', 'Age Group'],
+    competitionDivision17: ['Division', 'Gruppe', 'Staffel', 'Spielgruppe'],
+    competitionPhase17: ['Wettbewerbsphase', 'Spielrunde', 'Saisonphase'],
+    officialImportLink17: ['Offizieller Spielbericht', 'Spiel-Link', 'Spielbericht-Link', 'Game URL'],
     number: ['Spielnummer', 'Spiel Nr', 'Spielnr', 'Spiel ID', 'Game ID', 'Game No', 'Match Number', 'Spiel-Nr.', 'Spiel-Nr', 'Nr des Spiels', 'Begegnungsnummer'],
     role: ['Schiedsrichterfunktion', 'Funktion', 'Rolle', 'Position', 'Einsatzart', 'Role'],
     system: ['Schiedsrichtersystem', 'System', 'SR System', 'Anzahl SR'],
@@ -176,8 +180,14 @@ globalThis.RefProImport = (() => {
     const season = readable(cell('season'));
     if (season && !normalizedSeason(season)) bad('season');
     put('season', season ? normalizedSeason(season) : game.date ? seasonFor(game.date) : '');
-    for (const key of ['home', 'away', 'league', 'association', 'number', 'role', 'system', 'venue', 'city', 'address', 'departure', 'colleagues', 'notes']) {
+    for (const key of ['home', 'away', 'league', 'association', 'competitionAge17','competitionDivision17','competitionPhase17',
+      'number', 'role', 'system', 'venue', 'city', 'address', 'departure', 'colleagues', 'notes']) {
       put(key, readable(cell(key)));
+    }
+    if (readable(cell('officialImportLink17'))) {
+      const link = RefProScheduleData.gameLink(readable(cell('officialImportLink17')));
+      if (link) game.officialImportLink17 = link.url;
+      else bad('officialImportLink17');
     }
     if (readable(cell('pairing')) && !(game.home && game.away)) {
       const [home, away] = pairing(cell('pairing'));

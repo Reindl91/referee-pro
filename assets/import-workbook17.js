@@ -38,7 +38,7 @@ globalThis.RefProWorkbook = (() => {
     if (/fahrtenbuch|fahrten|reisen|kilometerliste|streckenliste/.test(name)) return has(known.trips, 'date') ? 'trips' : 'ignore';
     if (/^ubersicht(?: \d.*)?$/.test(name) && !has(games, 'date')) return 'ignore';
     if (has(games, 'home', 'away', 'pairing', 'number', 'role', 'score') && !/einnahmen|zahlungen|auszahlungen/.test(name)) return 'games';
-    if (has(games, 'date') && (has(games, 'league') && has(games, 'city', 'venue', 'fee') ||
+    if (has(games, 'date') && (has(games, 'league','competitionAge17') && has(games, 'city', 'venue', 'fee') ||
         has(games, 'fee') && has(games, 'city', 'venue', 'km', 'hours', 'departure') ||
         /spiele|einteilungen|einsa?tze/.test(name))) return 'games';
     if (/einnahmen|zahlungen|auszahlungen|honorare|gutschriften/.test(name)) return 'income';
@@ -323,23 +323,63 @@ globalThis.RefProWorkbook = (() => {
     const included = [], review = [];
     const claimed = new Set(), existingByDate = indexByDate(existing, entry => entry.before.date), selectedByDate = new Map();
     const counts = {duplicates: 0, matched: 0, costOverlaps: 0};
+    const byOfficial = new Map(), selectedOfficial = new Set(), remoteCache = new WeakMap();
+    for (const entry of existing) {
+      const key = globalThis.RefProHistoryMatch?.localKey(entry.game);
+      if (key) byOfficial.set(key,[...(byOfficial.get(key) ?? []),entry]);
+    }
     for (const row of rows.filter(row => row.kind === 'games' && !row.problemFields.length)) {
-      const potential = duplicates(row.game, (existingByDate.get(row.game.date) ?? []).map(entry => entry.before), context.content);
-      const inFile = duplicates(row.game, selectedByDate.get(row.game.date) ?? [], context.content).length > 0;
-      const choice = draft.choices.get(row.key) ?? (potential.length || inFile ? 'skip' : 'add');
-      const target = potential.find(game => choice === 'use:' + game.id);
-      if (potential.length || inFile) {
-        counts.duplicates++;
-        review.push({...row, potential, inFile, choice, duplicateTarget: target && claimed.has(target.id)});
+      const answer = context.officialHistory && RefProHistoryMatch.inspect(row.game,context.officialHistory,context.content,remoteCache);
+      const selection = draft.choices.get('official:' + row.key);
+      const official = selection === 'skip' ? null : selection ?
+        answer?.choices?.find(match=>match.key===selection) : answer?.row;
+      const exact = official ? byOfficial.get(official.key) ?? [] : [];
+      const candidates = (existingByDate.get(row.game.date) ?? []).map(entry => entry.before);
+      const alternatives = duplicates(row.game,candidates,context.content);
+      if (context.officialHistory) for (const game of candidates) {
+        if (!alternatives.includes(game) && RefProHistoryMatch.possibleDuplicate(row.game,game,context.content)) alternatives.push(game);
       }
+      const potential = exact.length ? exact.map(entry=>entry.before) : alternatives.filter(game=>
+        !official || !RefProHistoryMatch.localKey(game) || RefProHistoryMatch.localKey(game) === official.key);
+      const inFile = Boolean(official && selectedOfficial.has(official.key)) ||
+        duplicates(row.game, selectedByDate.get(row.game.date) ?? [], context.content).length > 0;
+      let choice = draft.choices.get(row.key) ?? (exact.length===1 && !inFile ? 'use:' + exact[0].before.id :
+        potential.length || inFile ? 'skip' : 'add');
+      if (official && choice==='add' && (exact.length || selectedOfficial.has(official.key))) choice = 'skip';
+      const target = potential.find(game => choice === 'use:' + game.id);
+      if (potential.length || inFile) counts.duplicates++;
       let entry;
+      const conflicts = [];
       if (target && !claimed.has(target.id)) {
         claimed.add(target.id);
-        entry = existingByDate.get(target.date).find(item => item.before.id === target.id);
-        Object.assign(entry.game, row.game);
+        entry = (exact.length ? exact : existingByDate.get(target.date)).find(item => item.before.id === target.id);
+        for (const [key,value] of Object.entries(row.game)) {
+          if (['date','season','personalStatus15','feeSource','feeConfirmed','feeLocked','status','resultManual15','officialImportLink17'].includes(key)) continue;
+          if (blank(entry.game[key])) {
+            entry.game[key] = value;
+            if (key==='result15' && row.game.resultManual15) entry.game.resultManual15 = true;
+          }
+          else if (!equal(entry.game[key],value)) {
+            const decision = draft.choices.get('field:' + row.key + ':' + key) || 'keep';
+            conflicts.push({key,current:entry.game[key],incoming:value,choice:decision});
+            if (decision === 'replace') {
+              entry.game[key] = value;
+              if (key==='result15') entry.game.resultManual15 = true;
+            }
+          }
+        }
       } else if (choice === 'add') entry = {id: row.key, game: {...row.game}, before: null};
+      if (potential.length || inFile || answer?.choices?.length && (answer.state !== 'matched' || selection)) {
+        review.push({...row, potential:potential.length || inFile ? potential : null, inFile, choice, conflicts,
+          historyChoices:answer?.choices, historySelection:selection, exactDuplicate:Boolean(exact.length || official && selectedOfficial.has(official.key)),
+          duplicateTarget: target && !entry});
+      }
       if (entry) {
-        included.push(entry);
+        if (official) {
+          selectedOfficial.add(official.key);
+          if (!RefProHistoryMatch.localKey(entry.game)) entry.game=RefProHistoryMatch.apply(entry.game,official,context.content,context.officialChecked);
+        }
+        if (!entry.before || !equal(entry.before,entry.game)) included.push(entry);
         if (!selectedByDate.has(entry.game.date)) selectedByDate.set(entry.game.date, []);
         selectedByDate.get(entry.game.date).push(entry.game);
       }

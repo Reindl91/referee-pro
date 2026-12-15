@@ -12,6 +12,7 @@ globalThis.RP17Import = (() => {
     const batches = (db.historyImports17 ?? []).filter(batch => !batch.undone);
     const historyOpen = $('#main [data-import-history]')?.open;
     return '<section class="card"><h2>Bisherige Spiele und Ausgaben</h2><div class="row"><button onclick="RP17Import.open()">Bisherige Spiele importieren</button>' +
+      (db.games.some(RP17History.isImported) ? '<button class="secondary" onclick="RP17History.open()">Spieldaten vervollständigen</button>' : '') +
       '<button class="secondary" onclick="RP17Import.template()">Excel-Mustervorlage herunterladen</button></div>' +
       (batches.length ? '<details data-import-history' + (historyOpen ? ' open' : '') + '><summary>Importverlauf</summary>' + batches.slice().reverse().map(batch =>
         '<div class="row"><span>' + esc(batch.name) + ' · ' + esc(date(batch.date.slice(0, 10))) + ' · ' + batch.changes.length +
@@ -70,6 +71,10 @@ globalThis.RP17Import = (() => {
       draft = {name: file.name.slice(0, 180), owner, page: 0, corrections: new Map(), choices: new Map(),
         sheets: sheets.map(sheet => sheetSetup(sheet))};
       review();
+      const current = draft;
+      RefProOfficial.load().then(() => {
+        if (draft === current && RP17.uid === owner && $('#modal').open && $('#modal [data-history-import-review]')) review();
+      }).catch(() => {});
     } catch (error) {
       if (generation === readGeneration && message.isConnected) message.textContent = error.message;
     } finally { input.value = ''; }
@@ -81,7 +86,7 @@ globalThis.RP17Import = (() => {
   })[key] ?? fields[key]?.[0] ?? key;
   const gameLabel = game => [game.home && game.away ? game.home + ' – ' + game.away : game.home || game.away,
     game.date ? date(game.date) : '', game.time, game.city || game.league || game.number].filter(Boolean).join(' · ');
-  const getPlan = () => plan(draft, db, {today: today(), content: central15});
+  const getPlan = () => plan(draft, db, {today:today(),content:central15,officialHistory:RefProOfficial.historyIndex()});
   const columnName = column => column < 26 ? String.fromCharCode(65 + column) :
     String.fromCharCode(64 + Math.floor(column / 26)) + String.fromCharCode(65 + column % 26);
 
@@ -118,7 +123,7 @@ globalThis.RP17Import = (() => {
 
   function clearSheetCorrections(index) {
     for (const key of draft.corrections.keys()) if (key.startsWith(index + ':')) draft.corrections.delete(key);
-    for (const key of draft.choices.keys()) if (key.replace(/^(?:link|field):/, '').startsWith(index + ':')) draft.choices.delete(key);
+    for (const key of draft.choices.keys()) if (key.replace(/^(?:link|field|official):/, '').startsWith(index + ':')) draft.choices.delete(key);
     draft.page = 0;
   }
 
@@ -167,7 +172,7 @@ globalThis.RP17Import = (() => {
       body = '<p>Mögliche doppelte Ausgabe</p>' + decision(row.key, [['skip', 'Überspringen'], ['add', 'Als eigene Ausgabe übernehmen']], row.choice);
     } else if (row.potential) {
       body = '<p>' + (row.duplicateTarget ? 'Dieses Spiel wurde schon einer anderen Zeile zugeordnet.' : 'Mögliches doppeltes Spiel') + '</p>' +
-        decision(row.key, [['skip', 'Überspringen'], ['add', 'Als separates Spiel anlegen'], ...row.potential.map(game =>
+        decision(row.key, [['skip', 'Überspringen'], ...(row.exactDuplicate ? [] : [['add', 'Als separates Spiel anlegen']]), ...row.potential.map(game =>
           ['use:' + game.id, 'Vorhandenes Spiel aktualisieren · ' + gameLabel(game)])], row.choice);
     } else {
       body = '';
@@ -176,13 +181,18 @@ globalThis.RP17Import = (() => {
         if (row.links.length) body += decision('link:' + row.key, [['', 'Automatisch zuordnen'], ['skip', 'Überspringen'], ...row.links.map(entry =>
           [entry.id, gameLabel(entry.game) || 'Einsatz'])], row.chosen ?? '');
       }
-      for (const conflict of row.conflicts ?? []) {
+    }
+    if (row.historyChoices?.length) body += '<p>Offizielle Begegnung prüfen</p>' +
+      decision('official:' + row.key, [['', 'Automatische Auswahl'],['skip','Ohne Zuordnung übernehmen'],...row.historyChoices.map(match=>
+        [match.key,RefProOfficial.label(match)])],row.historySelection ?? '') +
+      row.historyChoices.map(match=>'<div class="rp17-club-title">' +
+        RefProClubs.title(match,central15,'import') + '</div>').join('');
+    for (const conflict of row.conflicts ?? []) {
         const key = 'field:' + row.key + ':' + conflict.key;
         const showValue = value => typeof value === 'object' ? RefProAddress.format(value) : String(value);
         body += '<label>' + esc(label(sheet, conflict.key)) + '<select onchange="RP17Import.choose(' + quote(key) + ',this.value)">' +
           option('keep', 'Vorhandenen Wert behalten · ' + showValue(conflict.current), conflict.choice === 'keep') +
           option('replace', 'Wert aus Tabelle verwenden · ' + showValue(conflict.incoming), conflict.choice === 'replace') + '</select></label>';
-      }
     }
     const caption = row.game?.home || row.game?.away ? RefProClubs.title(row.game, central15, 'import') : esc(name || 'Eintrag');
     return '<article class="rp17-import-review">' + origin + '<h3 class="rp17-club-title">' + caption + '</h3>' + body + '</article>';
@@ -218,13 +228,15 @@ globalThis.RP17Import = (() => {
     }).join('');
     const metric = (name, value) => '<div><dt>' + name + '</dt><dd>' + esc(value) + '</dd></div>';
     const next = newGames || updates || result.expenses.length;
-    display('<h2>Tabellenimport prüfen</h2><p class="muted rp17-import-name">' + esc(draft.name) + '</p>' +
+    const assigned = result.games.filter(entry=>entry.game.historyOfficial17 && !entry.before?.historyOfficial17).length;
+    display('<h2 data-history-import-review>Tabellenimport prüfen</h2><p class="muted rp17-import-name">' + esc(draft.name) + '</p>' +
       '<dl class="rp17-import-summary">' + [
         metric('Neue Spiele', newGames), metric('Einnahmen', money(RefProData.round(sum.income))),
         metric('Kilometer', roundImport(sum.km) + ' km'), metric('Fahrtkosten', money(RefProData.round(sum.travel))),
         metric('Weitere Ausgaben', money(RefProData.round(sum.other))), metric('Überschuss', money(RefProData.round(sum.net)))
       ].join('') + '</dl><p role="status">' + [updates ? updates + ' vorhandene Spiele werden aktualisiert.' : '',
         result.expenses.length ? result.expenses.length + ' Buchungen werden als berufliche Ausgaben gespeichert.' : '',
+        assigned ? assigned + ' Spiele werden mit offiziellen Spieldaten ergänzt.' : '',
         ...footnotes, !next ? 'Es sind noch keine Einträge zur Übernahme bereit.' : ''].filter(Boolean).join(' ') + '</p>' +
       (focus || result.review.length ? '<details data-import-review' + (reviewOpen ? ' open' : '') +
         '><summary>' + (result.columnIssues.length + result.review.length) + ' Zuordnungen oder Einträge prüfen</summary>' + focus +

@@ -6,6 +6,7 @@ on:
       - feature/rp-001-005
       - feature/refpro-rp006-011
       - feature/rp-012-game-link
+      - feature/rp-013-excel-release
 permissions:
   contents: read
 jobs:
@@ -22,7 +23,7 @@ jobs:
       - run: npm --prefix tests ci --ignore-scripts --no-audit --no-fund
       - run: npm --prefix tests test
       - name: Validate the isolated Worker bundle
-        if: github.ref == 'refs/heads/feature/rp-012-game-link'
+        if: github.ref == 'refs/heads/feature/rp-012-game-link' || github.ref == 'refs/heads/feature/rp-013-excel-release'
         run: |
           npm --prefix .github/refpro-test ci --ignore-scripts --no-audit --no-fund
           node .github/refpro-test/node_modules/wrangler/bin/wrangler.js deploy --dry-run --config worker/wrangler.test.toml --outdir "$RUNNER_TEMP/refpro-worker"

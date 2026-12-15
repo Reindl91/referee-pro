@@ -227,12 +227,14 @@ globalThis.RefProOfficial = (() => {
     if (!game.officialId15 && !game.calendarUid && !game.officialPending17 && !choices?.length) return '';
     return '<section class="rp17-navigation"><h3>Offizielle Spielzuordnung</h3>' +
       (game.officialId15 ? '<p>' + esc([metadata.org, game.officialLeague17, metadata.age, metadata.division, metadata.phase,
-        metadata.number ? 'Spielnummer ' + metadata.number : ''].filter(Boolean).join(' · ')) + '</p>' + links.map(([url, name]) =>
+      metadata.number ? 'Spielnummer ' + metadata.number : '',metadata.officialStatus].filter(Boolean).join(' · ')) + '</p>' + links.map(([url, name]) =>
         '<a class="btn secondary" target="_blank" rel="noopener noreferrer" href="' + esc(url) + '">' + name + '</a>').join(' ') :
         '<p>' + (choices?.length ? 'Wähle die passende Einteilung aus dem offiziellen Spielplan.' : esc(status(game) || 'Spielplanabruf ausstehend')) + '</p>' +
         (!choices?.length && message ? '<p class="muted">Der offizielle Abgleich wird später erneut versucht.</p>' : '')) +
       (choices ?? []).map(row => '<button type="button" class="secondary" onclick="RefProOfficial.select(' +
-        esc(JSON.stringify(game.id)) + ',' + esc(JSON.stringify(row.key)) + ')">' + esc(label(row)) + '</button>').join('') + retryButton(game) + '</section>';
+        esc(JSON.stringify(game.id)) + ',' + esc(JSON.stringify(row.key)) + ')">' + esc(label(row)) + '</button>').join('') + retryButton(game) +
+      (game.historyOfficial17 ? '<button type="button" class="secondary" onclick="RP17History.undo(' + esc(JSON.stringify(game.id)) +
+        ')">Offizielle Zuordnung rückgängig machen</button>' : '') + '</section>';
   }
 
   const eligible = game => game.officialId15 ?
@@ -291,5 +293,5 @@ globalThis.RefProOfficial = (() => {
     if (db.games.some(eligible)) refresh(db.games).catch(() => {});
     return summary;
   }
-  return {load, prioritize, candidates, select, details, status, sync, review, label, linkGame, retry, retryButton};
+  return {load, historyIndex:current, prioritize, candidates, select, details, status, sync, review, label, linkGame, retry, retryButton};
 })();

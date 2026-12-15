@@ -5,6 +5,9 @@ globalThis.RefProCoachFiles = (() => {
   const key = id => 'coach15:' + id;
   const quote = value => esc(JSON.stringify(value));
   const types = {'application/pdf':'.pdf','image/jpeg':'.jpg','image/png':'.png','image/heic':'.heic','image/heif':'.heif'};
+  const fileLabel = (label, required = false) => '<label>' + label +
+    '<input name="attachments" type="file" multiple ' + (required ? 'required ' : '') +
+    'accept=".jpg,.jpeg,.png,.heic,.heif,.pdf,image/jpeg,image/png,image/heic,image/heif,application/pdf"></label>';
   function filename(name, type) {
     const base = String(name ?? '').replace(/[\x00-\x1f\x7f/\\]/g,' ').replace(/\.[a-z0-9]+$/i,'').trim().slice(0,110);
     return (base || 'Coachingbogen') + types[type];
@@ -56,6 +59,7 @@ globalThis.RefProCoachFiles = (() => {
       field('Datum ohne Spielverknüpfung','date',coach.date || today(),'date') +
       field('Spiel oder Titel ohne Spielverknüpfung','match',coach.match,'text','maxlength="160"') +
       field('Coach (optional)','person',coach.person,'text','maxlength="120"') + area('Persönliche Notizen','ownNotes19',coach.ownNotes19) +
+      fileLabel('PDFs oder Fotos anhängen (optional)') +
       '<p role="status" data-upload-status></p><button>Speichern</button>' +
       '<button class="secondary" type="button" onclick="RP17Dialog.dismiss()">Abbrechen</button></form>');
   }
@@ -63,6 +67,8 @@ globalThis.RefProCoachFiles = (() => {
     event.preventDefault();
     if (!available()) return;
     const form = event.currentTarget;
+    const submit = form.querySelector('button');
+    if (submit.disabled) return;
     const values = Object.fromEntries(new FormData(form));
     const game = selectableGames().find(row=>row.id === values.game);
     const match = game ? [game.home,game.away].filter(Boolean).join(' – ') : values.match.trim();
@@ -70,19 +76,28 @@ globalThis.RefProCoachFiles = (() => {
     const status = form.querySelector('[data-upload-status]');
     if (!day || !match) { status.textContent = 'Wähle ein Spiel oder gib Datum und Titel ein.'; return; }
     const reportId = identifier || id();
+    const account = RP17.uid;
+    const files = [...form.elements.attachments.files];
+    submit.disabled = true;
+    form.setAttribute('aria-busy','true');
+    if (files.length) status.textContent = 'Anhänge werden vorbereitet …';
     try {
-      await RP17.savePrivateFiles([],next => {
+      const {entries,documents} = await prepareFiles(files);
+      if (!form.isConnected || RP17.uid!==account) return;
+      await RP17.savePrivateFiles(entries,next => {
         const existing = next.coaches.find(coach => coach.id === identifier);
         const row = {kind19:'received',id:reportId,date:day,match,person:values.person.trim(),
           ownNotes19:values.ownNotes19.trim(),gameId19:game?.id || '',notes:[]};
-        if (existing && received(existing)) Object.assign(existing,row);
-        else if (!identifier) next.coaches.push(row);
+        if (existing && received(existing)) Object.assign(existing,row,{documents15:[...docs(existing),...documents]});
+        else if (!identifier) next.coaches.push({...row,documents15:documents});
         else throw Error('Dieser Bericht ist nicht mehr verfügbar.');
       });
+      if (!form.isConnected || RP17.uid!==account) return;
       closeModal();
       pick('received');
       open(reportId);
     } catch (error) { status.textContent = error.message || 'Der Bericht konnte nicht gespeichert werden.'; }
+    finally { submit.disabled = false; form.removeAttribute('aria-busy'); }
   }
   async function deleteReport(identifier) {
     const coach = get(identifier);
@@ -130,7 +145,7 @@ globalThis.RefProCoachFiles = (() => {
       (isReceived ? (coach.ownNotes19 ? '<p>' + esc(coach.ownNotes19) + '</p>' : '') :
         '<p class="muted">Bitte verwende in der geschlossenen Beta nur fiktive oder anonymisierte Bewertungen anderer Personen.</p>') +
       '<form onsubmit="RefProCoachFiles.upload(event,' + quote(id) + ')">' +
-      '<label>Coachingbögen auswählen<input name="attachments" type="file" multiple required accept=".jpg,.jpeg,.png,.heic,.heif,.pdf,image/jpeg,image/png,image/heic,image/heif,application/pdf"></label>' +
+      fileLabel('Coachingbögen auswählen',true) +
       (isReceived ? '' : '<label>Zugehöriges Spiel (optional)<select name="game"><option value="">Ohne Spielverknüpfung</option>' +
         gameOptions(coach.gameId19,false) + '</select></label>') +
       '<button>' + (isReceived ? 'Dateien hinzufügen' : 'Coachingbogen hinzufügen') +
@@ -138,6 +153,17 @@ globalThis.RefProCoachFiles = (() => {
       '<button type="button" class="secondary" onclick="RP17Dialog.dismiss()">Schließen</button></section>');
     refresh();
   }
+  async function prepareFiles(files) {
+    const entries = [], documents = [];
+    for (const file of files) {
+      const blob = await prepareDocument15(file,true);
+      const doc = {id:id(),name:filename(blob.name,blob.type),type:blob.type,created:new Date().toISOString()};
+      documents.push(doc);
+      entries.push([key(doc.id),blob]);
+    }
+    return {entries,documents};
+  }
+
   async function upload(event, coachId) {
     event.preventDefault();
     const form = event.currentTarget, status = form.querySelector('[data-upload-status]'), submit = form.querySelector('button');
@@ -148,14 +174,7 @@ globalThis.RefProCoachFiles = (() => {
     submit.disabled = true;
     status.textContent = 'Dateien werden für den Upload vorbereitet …';
     try {
-      const entries = [];
-      const documents = [];
-      for (const file of files) {
-        const blob = await prepareDocument15(file,true);
-        const doc = {id:id(), name:filename(blob.name,blob.type), type:blob.type, created:new Date().toISOString()};
-        documents.push(doc);
-        entries.push([key(doc.id),blob]);
-      }
+      const {entries,documents} = await prepareFiles(files);
       if (!get(coachId) || RP17.uid !== account) return;
       await RP17.savePrivateFiles(entries,next => {
         const coach = next.coaches.find(row => row.id === coachId);
