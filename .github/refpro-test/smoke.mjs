@@ -11,7 +11,7 @@ const privacyClient = await readFile(new URL('../../assets/beta17.js', import.me
 const invitationClient = await readFile(new URL('../../assets/beta-admin17.js', import.meta.url), 'utf8');
 const releasePaths = [
   'sw.js', 'sw-recovery', 'assets/time19.js', 'assets/coaching-files19.js',
-  'assets/navigation17.js', 'assets/library17.js'
+  'assets/navigation17.js', 'assets/library17.js', 'assets/game-link17.js'
 ];
 const releaseSources = await Promise.all(releasePaths.map(path => readFile(
   new URL('../../' + (path === 'sw-recovery' ? 'sw-recovery.html' : path), import.meta.url), 'utf8'
@@ -93,6 +93,12 @@ for (const [index, response] of restrictedResponses.entries()) {
 }
 const scheduleCache = await fetchJSON(`${preview}/api/refpro/deb/feed?cache=only`);
 assert.equal(scheduleCache.status, 401, 'The test schedule cache route must require an active session.');
+const gameLink = await fetchJSON(`${preview}/api/refpro/deb/game-link`, {
+  method:'POST', headers:{'Content-Type':'application/json'},
+  body:JSON.stringify({url:'https://deb-online.live/spielbericht/?gameId=19b333aa-3702-4e94-8c3c-62932f6fa382&divisionId=21620'})
+});
+assert.equal(gameLink.status,401,'The game-link route must require an active session.');
+console.log('Live game-link asset and anonymous denial checked.');
 const settings = await fetchJSON(`${supabase}/auth/v1/settings`, {headers: {apikey: config.publishableKey}});
 assert.equal(settings.status, 200);
 assert.equal(settings.data?.external?.email, true, 'Test GoTrue must support email sign-in.');

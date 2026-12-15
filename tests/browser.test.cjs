@@ -1628,7 +1628,7 @@ test('handles Pages redirects and the auth lifecycle after the first service wor
     });
     await page.goto(url + '/index.html');
     assert.equal(page.url(), url + '/');
-    await visible(page.getByText('EISHOCKEY · 0.18.0-rc.7', {exact:true}));
+    await visible(page.getByText('EISHOCKEY · 0.18.0-rc.8', {exact:true}));
     const installedApp = await page.evaluate(async () => {
       const manifestURL = document.querySelector('link[rel=manifest]').href;
       const manifest = await (await fetch(manifestURL)).json();
@@ -1670,7 +1670,7 @@ test('handles Pages redirects and the auth lifecycle after the first service wor
     assert.equal(page.url(),url + '/');
     assert.deepEqual(unexpected,[]);
     const sheets = await page.evaluate(async () => {
-      const cache = await caches.open('refpro-shell-0.18.0-rc.7-12');
+      const cache = await caches.open('refpro-shell-0.18.0-rc.8-12');
       return Promise.all(['/','/admin/','/index.html','/admin/index.html'].map(async path => {
         const response = await cache.match(path);
         return response ? [response.status,response.redirected] : null;
@@ -1776,7 +1776,7 @@ test('automatically checks on launch and resume, defers and safely installs an u
     if (!source) return false;
     const updated = target.pathname === '/sw.js' ? newWorker : newApp;
     response.writeHead(200,{'Content-Type':'application/javascript','Cache-Control':'no-cache'});
-    response.end(updated ? source.replaceAll('0.18.0-rc.7','0.18.0-rc.8') : source);
+    response.end(updated ? source.replaceAll('0.18.0-rc.8','0.18.0-rc.9') : source);
     return true;
   });
   const executablePath = process.env.REFPRO_CHROMIUM || (existsSync('/usr/bin/chromium') ? '/usr/bin/chromium' : undefined);
@@ -1815,8 +1815,8 @@ test('automatically checks on launch and resume, defers and safely installs an u
     });
     const notice = page.getByRole('region',{name:'RefPro-Update'});
     await visible(notice);
-    await visible(notice.getByText('0.18.0-rc.7',{exact:true}));
     await visible(notice.getByText('0.18.0-rc.8',{exact:true}));
+    await visible(notice.getByText('0.18.0-rc.9',{exact:true}));
     assert.equal(await page.evaluate(() => window.refproUpdateChecks),checksBefore+1);
     await notice.getByRole('button',{name:'Später'}).click();
     await notice.waitFor({state:'hidden'});
@@ -1837,7 +1837,7 @@ test('automatically checks on launch and resume, defers and safely installs an u
     newApp = true;
     await Promise.all([page.waitForEvent('framenavigated',{timeout:10_000}),apply.click()]);
     await visible(page.locator('#nav button').first());
-    await page.waitForFunction(()=>RP17Beta.build === '0.18.0-rc.8' && RP17.active());
+    await page.waitForFunction(()=>RP17Beta.build === '0.18.0-rc.9' && RP17.active());
     assert.equal(await notice.count(),0);
     assert.deepEqual(await page.evaluate(async () => ({
       name:db.profile.name,file:await (await pdfAction('readonly','game15:update-fixture')).text()
@@ -1903,7 +1903,7 @@ test('keeps the RefPro home header, private profile photo and statistics usable 
     await modal.getByRole('button',{name:'Schließen',exact:true}).click();
     await page.waitForFunction(()=>!!navigator.serviceWorker.controller);
     assert.deepEqual(await page.evaluate(async () => {
-      const cache = await caches.open('refpro-shell-0.18.0-rc.7-12');
+      const cache = await caches.open('refpro-shell-0.18.0-rc.8-12');
       return [Boolean(await cache.match('/')),Boolean(await cache.match('/assets/profile18.js')),!!await cache.match('/api/refpro/health')];
     }),[true,true,false]);
     await mobile.setOffline(true);
