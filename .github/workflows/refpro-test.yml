@@ -13,8 +13,31 @@ concurrency:
   cancel-in-progress: false
 
 jobs:
+  storage-backup:
+    if: github.ref == 'refs/heads/test/refpro-0.17-isolated' && github.repository == 'Reindl91/referee-pro' && github.event.head_commit.message == 'Run read-only encrypted RefPro beta Storage backup'
+    runs-on: ubuntu-24.04
+    timeout-minutes: 10
+    environment: refpro-test
+    steps:
+      - uses: actions/checkout@34e114876b0b11c390a56381ad16ebd13914f8d5
+        with:
+          persist-credentials: false
+      - name: Read and verify private test files, then encrypt
+        env:
+          SUPABASE_BETA_STORAGE_KEY: ${{ secrets.SUPABASE_BETA_STORAGE_KEY }}
+        run: |
+          python3 -m py_compile .github/refpro-test/backup-storage.py
+          python3 .github/refpro-test/backup-storage.py beta "$RUNNER_TEMP/refpro-rc9-storage.tar.pgp"
+      - name: Store encrypted backup only
+        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02
+        with:
+          name: refpro-rc9-storage-encrypted
+          path: ${{ runner.temp }}/refpro-rc9-storage.tar.pgp
+          if-no-files-found: error
+          retention-days: 7
+
   deploy:
-    if: github.ref == 'refs/heads/test/refpro-0.17-isolated' && github.repository == 'Reindl91/referee-pro'
+    if: github.ref == 'refs/heads/test/refpro-0.17-isolated' && github.repository == 'Reindl91/referee-pro' && github.event.head_commit.message != 'Run read-only encrypted RefPro beta Storage backup'
     runs-on: ubuntu-24.04
     timeout-minutes: 15
     environment: refpro-test
