@@ -546,3 +546,73 @@ test('closed beta reserves two external places and expires only eligible retenti
     assert.equal((await call('rp17_beta_feedback_list(true)')).length,2);
   } finally { await db.close(); }
 });
+
+test('protects unpublished library contacts and files and lets only the assigned association retrieve a published document', async () => {
+  const db = new PGlite();
+  try {
+    await setup(db);
+    for (const name of ['202612090001_refpro_017','202612140001_refpro_library'])
+      await db.exec(fs.readFileSync(require.resolve('../supabase/migrations/'+name+'.sql'),'utf8'));
+    const act = async (id, role='authenticated') => {
+      await db.exec('reset role; set role '+role);
+      await db.query("select set_config('request.jwt.claim.sub',$1,false)",[id]);
+    };
+    const call=async (statement,params=[]) => (await db.query('select '+statement+' as value',params)).rows[0].value;
+    const pdf=Buffer.from('%PDF-1.4\nFixture').toString('base64');
+    await act(ids.a);
+    await call('rp17_push(0,$1)',[{db:{profile:{association:'DEB'}},files:{}}]);
+    await assert.rejects(call('rp17_library_save(null,$1,$2)',[{title:'File',kind:'document',scope:'DEB',published:true},pdf]),{code:'42501'});
+    await act(ids.admin);
+    const hidden=await call('rp17_library_save(null,$1,null)',[{title:'Testkontakt',kind:'contact',scope:'DEB',published:false}]);
+    const file=await call('rp17_library_save(null,$1,$2)',[{title:'PDF',kind:'document',scope:'DEB',published:true},pdf]);
+    await assert.rejects(call('rp17_library_save(null,$1,$2)',[{title:'Fake',kind:'document',scope:'DEB',published:true},'YWJj']),{code:'22023'});
+    const replacement=Buffer.from('%PDF-1.4\nReplaced').toString('base64');
+    await call('rp17_library_save($1,$2,$3)',[file,{title:'PDF',kind:'document',scope:'DEB',published:true},replacement]);
+    assert.equal((await call('rp17_library_list()')).length,2);
+    await act(ids.a);
+    assert.deepEqual((await call('rp17_library_list()')).map(row=>row.id),[file]);
+    assert.equal(await call('rp17_library_download($1)',[file]),replacement);
+    assert.equal(await call('rp17_library_download($1)',[hidden]),null);
+    await act(ids.b);
+    assert.deepEqual(await call('rp17_library_list()'),[]);
+    assert.equal(await call('rp17_library_download($1)',[file]),null);
+    await act(ids.pending);
+    await assert.rejects(call('rp17_library_list()'),{code:'42501'});
+    await act(ids.admin);
+    await call('rp17_library_remove($1)',[hidden]);
+    assert.equal((await call('rp17_library_list()')).length,1);
+  } finally { await db.close(); }
+});
+
+test('enqueues approval mail only on pending registration and claims confirmed users exactly once', async () => {
+  const db = new PGlite();
+  try {
+    await setup(db);
+    await db.exec("create function auth.role() returns text language sql as $$select current_setting('request.jwt.claim.role',true)$$;");
+    for (const name of ['202612090001_refpro_017','202612140002_refpro_approval_mail'])
+      await db.exec(fs.readFileSync(require.resolve('../supabase/migrations/'+name+'.sql'),'utf8'));
+    const pilot='00000000-0000-4000-8000-000000000022';
+    await db.query('insert into auth.users(id,email) values($1,$2)',[pilot,'pilot@example.invalid']);
+    await db.query("insert into public.rp_users(id,email,role,status) values($1,'pilot@example.invalid','referee','pending')",[pilot]);
+    await db.exec("set role authenticated; select set_config('request.jwt.claim.role','authenticated',false);");
+    await assert.rejects(db.query('select * from rp17_approval_mail_claim()'),{code:'42501'});
+    await db.exec("reset role; set role service_role; select set_config('request.jwt.claim.role','service_role',false);");
+    const claim=async()=>(await db.query('select * from rp17_approval_mail_claim()')).rows;
+    assert.deepEqual(await claim(),[]);
+    await db.exec('reset role');
+    await db.query('update auth.users set email_confirmed_at=now() where id=$1',[pilot]);
+    await db.exec('set role service_role');
+    const claimed=await claim();
+    assert.equal(claimed[0].id,pilot);
+    assert.equal(claimed[0].attempt,1);
+    assert.deepEqual(await claim(),[]);
+    await db.query("select rp17_approval_mail_finish($1,1,'retry')",[pilot]);
+    assert.deepEqual(await claim(),[]);
+    await db.exec('reset role');
+    await db.query("update rp17_private.approval_mail set next_attempt=now() where user_id=$1",[pilot]);
+    await db.exec('set role service_role');
+    assert.equal((await claim())[0].attempt,2);
+    await db.query("select rp17_approval_mail_finish($1,2,'accepted')",[pilot]);
+    assert.deepEqual(await claim(),[]);
+  } finally { await db.close(); }
+});

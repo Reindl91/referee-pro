@@ -506,7 +506,12 @@
       entries.push(box);
     };
     try {
-      add('Geladene App-Version','0.18.0-rc.4');
+      try {
+        const mail = await call('rp17_approval_mail_status');
+        if (mail) add('Freigabemails', number(mail.queued) + ' ausstehend · ' + number(mail.sent) +
+          ' angenommen · ' + number(mail.failed) + ' fehlgeschlagen');
+      } catch { /* Optional outbox migration. */ }
+      add('Geladene App-Version','0.18.0-rc.6');
       const [db, worker, account, beta] = await Promise.allSettled([
         call('rp17_admin_status'), RefProAuth.service('health'), call('rp17_pull'), call('rp17_beta_overview')
       ]);
@@ -586,6 +591,10 @@
             add('Wettbewerbe · Spielpläne', schedules + ' geladen · ' + (current.length-schedules) + ' offen');
             if (current.length !== competitions.length) add('Archivierte Gruppen ohne laufende Spielplanabrufe', number(competitions.length-current.length));
             add('Wettbewerbe · Ergebnisse', results + ' geprüft · ' + (competitions.length-results) + ' offen');
+            if (progress.pendingResults != null) add('Ergebnisse im gemeinsamen Cache',number(progress.completedResults) +
+              ' vollständig · ' + number(progress.pendingResults) + ' nach erwartetem Ende offen');
+            if (progress.nextResultsAt) add('Ergebnisprüfung frühestens fällig',date(progress.nextResultsAt));
+            add('Zielintervalle für priorisierte Ergebnisse','15 Min. nach erwartetem Ende · nach 2 Std. stündlich · nach 24 Std. alle 6 Std.');
             add('Wettbewerbe mit technischen Abruffehlern', number(competitions.filter(row => row.scheduleIssue || row.resultIssue).length));
             if (competitions.length) {
               const details = el('details');

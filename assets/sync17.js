@@ -171,6 +171,7 @@ globalThis.RefProSync = (() => {
       const manifest = await getManifest(uid);
       const referenced = [...data.games.flatMap(game => Array.isArray(game.documents15) ? game.documents15.filter(doc => typeof doc?.id === 'string').map(doc => 'game15:' + doc.id) : []),
         ...data.coaches.flatMap(coach => (coach.documents15 ?? []).map(doc => 'coach15:' + doc.id)),
+        ...(data.library17 ?? []).filter(row=>row.fileName).map(row=>'library17:'+row.id),
         ...data.receipts.map(row => 'receipt:' + row.id),
         ...(data.expenses ?? []).filter(row => row.attachment).map(row => 'expense:' + row.id)];
       const missing = [...new Set(referenced)].filter(key => !manifest[key]);

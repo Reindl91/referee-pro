@@ -6,6 +6,7 @@ import {browserDecision, browserLease, currentBrowserPolicy, finishBrowserLease,
 import {legacyFixtures, legacyPlan, mergeLegacyGames} from './legacy-schedule.mjs';
 import defaultDebSources from './deb-sources17.json' with {type:'json'};
 import {inviteByEmail, invitationMailConfigured} from './beta-invite-mail.mjs';
+import {approvalMailConfigured, sendApprovalMail} from './approval-mail.mjs';
 
 const limits = {
   deb: {config: 'DEB_DAILY_LIMIT', max: 50, perUser: 12},
@@ -467,10 +468,11 @@ async function refreshBrowserSchedule(storage, env, previous, now, settings, pri
     if (start >= now && start <= upcomingTo) upcoming.add(game.scheduleSource);
     if (start >= recentFrom && start <= now - 2*3600_000 && missingFinal(game)) recent.add(game.scheduleSource);
   }
-  function matchesOpen(matches) {
-    return matches.filter(game => RefProScheduleData.startAt(game)<=now && missingFinal(game)).map(game => game.scheduleSource);
-  }
-  const jobs = (sources, matches) => plan.sources.flatMap(source => {
+  const eligibleResult = game => missingFinal(game) && (RefProScheduleData.time(game.time) ?
+    RefProScheduleData.expectedEndAt(game) <= now : game.date < nowInBerlin);
+  const jobs = (sources, matches) => {
+    const openSources = new Set(matches.filter(eligibleResult).map(game=>game.scheduleSource));
+    return plan.sources.flatMap(source => {
     const url = source.url;
     if (archived.has(url)) {
       const key = 'results:' + url;
@@ -480,16 +482,18 @@ async function refreshBrowserSchedule(storage, env, previous, now, settings, pri
     const scheduleInterval = priorityWeight(url, 'schedule') ? legacyDay : refreshPeriod;
     const tasks = [{source, mode:'schedule', key:url, due:Math.max((sources[url] ?? 0) + scheduleInterval, failed[url] ?? 0)}];
     const wanted = priorityWeight(url, 'results');
-    if (sources[url] && (!results[url] || wanted || matchesOpen(matches).includes(url))) {
+    const waiting = openSources.has(url);
+    const upcomingEnd = (wanted || recent.has(url)) ? Math.min(Infinity,...matches.filter(game=>game.scheduleSource===url && missingFinal(game))
+      .map(game=>RefProScheduleData.resultDue(game,results[url],now))) : Infinity;
+    if (sources[url] && (waiting || Number.isFinite(upcomingEnd))) {
       const key = 'results:' + url;
       const interval = wanted || recent.has(url) ? 4*3600_000 : legacyDay;
-      const normalDue=results[url] ? results[url]+interval : sources[url];
-      const accelerated=wanted ? Math.min(Infinity,...matches.filter(game=>game.scheduleSource===url && missingFinal(game))
-        .map(game=>RefProScheduleData.resultDue(game,results[url],now))) : Infinity;
-      tasks.push({source, mode:'results', key, due:Math.max(Math.min(normalDue,accelerated), failed[key] ?? 0)});
+      const normalDue=waiting ? results[url] ? results[url]+interval : sources[url] : Infinity;
+      tasks.push({source, mode:'results', key, due:Math.max(sources[url],Math.min(normalDue,upcomingEnd), failed[key] ?? 0)});
     }
     return tasks;
-  }).sort((a,b) => a.due-b.due);
+    }).sort((a,b) => a.due-b.due);
+  };
   const pending = jobs(checked, opened);
   const warm = Object.keys(checked).length >= Math.min(2, plan.sources.length);
   const nextMode = snapshot.lastMode === 'schedule' ? 'results' : 'schedule';
@@ -554,11 +558,15 @@ async function refreshBrowserSchedule(storage, env, previous, now, settings, pri
     resultsChecked:results[url] ?? 0, scheduleError:Boolean(failed[url]), resultError:Boolean(failed['results:' + url]),
     resultErrorAt:failed['results:'+url] ? issues['results:'+url]?.at ?? 0 : 0,
     incomplete:Boolean(issues[url]) || matches.length > feed.games.length, ...windows.get(url)}));
+  const nextJobs = jobs(sources,matches);
   return storeSchedule(storage, previous, feed, {configured, sources, results, failed, issues, upstream, checked:now, lastMode:mode,
+    pendingResults:feed.games.filter(eligibleResult).length,
+    completedResults:feed.games.filter(game=>game.status==='Beendet' && !missingFinal(game)).length,
+    nextResultsAt:nextJobs.find(job=>job.mode==='results')?.due ?? null,
     lastAttempt:now, quotaModel:1, ...settings,
     adapterVersion, activeUntil:snapshot.activeUntil ?? 0,
     loadedGames:new Set(feed.games.map(game => game.key)).size, windowTrimmed:matches.length-feed.games.length,
-    expires:Math.max(now + spacing, jobs(sources,matches)[0]?.due ?? now + legacyDay), availableUntil:now + scheduleRetention});
+    expires:Math.max(now + spacing, nextJobs[0]?.due ?? now + legacyDay), availableUntil:now + scheduleRetention});
 }
 
 function legacyWindow(matches, coverage, today) {
@@ -654,7 +662,8 @@ export class Budget {
     }) ?? [];
     const newest = values => Math.max(0, ...Object.values(values ?? {})) || null;
     return response({upstream:info.upstream ?? null, scheduleAt:feed ? info.checked ?? null : newest(info.sources), resultsAt:newest(info.results),
-      loadedGames:info.loadedGames ?? 0, windowTrimmed:info.windowTrimmed ?? 0,
+      pendingResults:info.pendingResults ?? null, completedResults:info.completedResults ?? null,
+      nextResultsAt:info.nextResultsAt ?? null, loadedGames:info.loadedGames ?? 0, windowTrimmed:info.windowTrimmed ?? 0,
       activeUntil:info.activeUntil ?? null, nextAt:alarm ?? null, competitions,
       ...(info.problem ? {problem:info.problem, problemCode:info.problemCode} : {})});
   }
@@ -1037,7 +1046,7 @@ async function serviceHealth(env) {
     remaining:Math.max(0, Math.min(queueLimit-used.sharedDeb, quotas.deb?.remaining ?? 0))} : null;
   return response({healthSchema, workerVersion:env.REFPRO_VERSION?.id ?? null,
     deb:schedule.accessEnabled && (schedule.feedConfigured || schedule.browserWorkerConfigured), feed:schedule.accessEnabled && schedule.feedConfigured,
-    browserRun, betaDeletionReady:Boolean(env.SUPABASE_BETA_STORAGE_KEY), manualUsage:used?.manualUsage ?? null, schedule:{...schedule, progress, queueQuota, settings:storedSettings}, quotas, issues, timezone:'UTC'});
+    browserRun, approvalMailReady:approvalMailConfigured(env), betaDeletionReady:Boolean(env.SUPABASE_BETA_STORAGE_KEY), manualUsage:used?.manualUsage ?? null, schedule:{...schedule, progress, queueQuota, settings:storedSettings}, quotas, issues, timezone:'UTC'});
 }
 
 function deletionClient(env, authorization) {
@@ -1108,6 +1117,13 @@ async function finalizeDeletion(request,env,user) {
 export default {
   async scheduled(_event, env) {
     if (!env.SUPABASE_BETA_STORAGE_KEY) return;
+    if (approvalMailConfigured(env)) {
+      try { await sendApprovalMail(env,deletionClient(env),async () => {
+        const allowed = await budget(env,'reserve',{name:'inviteMail',uid:'approval-mail',limit:dailyLimit(env,'inviteMail')});
+        return allowed.ok;
+      }); }
+      catch { console.warn('refpro.approval_mail will retry'); }
+    }
     try {
       const result = await cleanDocuments(env);
       if (!result.done) console.warn('refpro.document_cleanup awaiting storage confirmation');

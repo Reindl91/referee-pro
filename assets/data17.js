@@ -1,6 +1,6 @@
 /* Shared validation, synchronization and reporting rules. */
 globalThis.RefProData = (() => {
-  const collections = ['games', 'receipts', 'expenses', 'rules', 'coaches', 'personalRates15', 'venues', 'personalRoutes17', 'historyImports17'];
+  const collections = ['games', 'receipts', 'expenses', 'rules', 'coaches', 'personalRates15', 'venues', 'personalRoutes17', 'historyImports17', 'library17'];
   const forbidden = new Set(['__proto__', 'constructor', 'prototype']);
   const plain = value => value !== null && typeof value === 'object' && Object.getPrototypeOf(value) === Object.prototype;
   const own = (value, key) => Object.hasOwn(value, key);

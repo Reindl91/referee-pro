@@ -35,6 +35,32 @@ globalThis.RefProTime = (() => {
       total: travel === null || arena === null ? null : travel + arena};
   }
 
+  function assignmentPhase(game, profile, now = Date.now()) {
+    if (['Abgesagt','Abgelehnt','Verschoben'].includes(game.status) ||
+        ['Abgesagt','Abgebrochen','Verschoben'].includes(game.result15?.status)) return 'excluded';
+    if (game.status === 'Absolviert' || game.personalStatus15 === 'confirmed' || game.result15?.status === 'Beendet')
+      return 'finished';
+    if (game.result15?.status === 'Läuft') return 'playing';
+    const currentDay = RefProScheduleData.berlinDay(now);
+    const start = RefProScheduleData.time(game.time) && RefProScheduleData.startAt(game);
+    if (!start) return game.date > currentDay ? 'before' : game.date < currentDay ? 'awaiting' : 'unknown';
+    if (start > now) return 'before';
+    if (game.timeActual19?.end) {
+      const actualEnd = RefProScheduleData.startAt({...game,time:game.timeActual19.end});
+      const followingDay = new Date(Date.parse(game.date + 'T00:00:00Z') + 86400_000).toISOString().slice(0,10);
+      const end = actualEnd < start ? RefProScheduleData.startAt({date:followingDay,time:game.timeActual19.end}) : actualEnd;
+      if (end <= now) return 'awaiting';
+    }
+    const p = plan(game,profile);
+    return p.end !== null && p.start !== null && start + (p.end - p.start) * 60_000 > now ? 'playing' : 'awaiting';
+  }
+
+  function nextAssignment(games, profile, now = Date.now()) {
+    return games.filter(game => ['Eingeteilt','Zugesagt'].includes(game.status) && !game.pendingCalendar14 &&
+      RefProScheduleData.time(game.time) && assignmentPhase(game,profile,now) === 'before')
+      .sort((a,b) => RefProScheduleData.startAt(a)-RefProScheduleData.startAt(b))[0];
+  }
+
   function actual(game) {
     const departure = time(game.depart), home = time(game.returnTime);
     const arrival = time(game.timeActual19?.arrival), end = time(game.timeActual19?.end);
@@ -178,5 +204,5 @@ globalThis.RefProTime = (() => {
       '</dl>' + (p.total === null ? '<p class="muted">Für die Planung fehlen Fahrzeiten oder Spielklassenvorgaben.</p>' : '') +
       (recorded.total === null ? '' : '<p>Tatsächlich erfasst · ' + esc(duration(recorded.total)) + '</p>') + '</details>';
   }
-  return {plan,actual,summarize,profileFields,saveProfile,gameFields,saveGame,duration,clock,panel};
+  return {plan,assignmentPhase,nextAssignment,actual,summarize,profileFields,saveProfile,gameFields,saveGame,duration,clock,panel};
 })();

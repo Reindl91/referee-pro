@@ -323,6 +323,11 @@ test('mobile and desktop app migrate, synchronize, resolve conflicts and export 
     await visible(page.getByText('Drittel · 1:0 · 1:2 · 1:1'));
     await visible(page.getByText('Penaltyschießen', {exact: false}));
     const finishedCard = page.locator('#glist [data-game-card]').filter({hasText:'Testheim'});
+    await visible(finishedCard.getByRole('link',{name:'Offizieller Spielbericht'}));
+    assert.equal(await finishedCard.getByRole('button',{name:'Abrechnung erstellen'}).isVisible(),false);
+    await finishedCard.getByText('Einsatzdetails',{exact:true}).click();
+    await visible(finishedCard.getByRole('button',{name:'Abrechnung erstellen'}));
+    await finishedCard.getByText('Einsatzdetails',{exact:true}).click();
     await finishedCard.locator('.rp17-score-team').first().click();
     const details = page.locator('#modal');
     await visible(details.getByRole('heading', {name:'Spieldetails'}));
@@ -841,7 +846,7 @@ test('mobile and desktop app migrate, synchronize, resolve conflicts and export 
     await visible(standings.locator('li').filter({hasText: 'EV Füssen'}).locator('img'));
     logoContext = pending.page.context();
     await pending.page.evaluate(() => {
-      db.games = [{id:'logo-test-game', date:'2027-01-08', season, home:'Tölzer Löwen', away:'Fiktive Gäste', status:'Eingeteilt'}];
+      db.games = [{id:'logo-test-game', date:'2027-01-08', time:'19:30', season, home:'Tölzer Löwen', away:'Fiktive Gäste', status:'Eingeteilt'}];
       go('Home');
     });
     const remoteLogo = pending.page.locator('#main [data-logo-club=bad-toelz] img');
@@ -1157,10 +1162,11 @@ test('resumes first-login setup and resolves new work with compact, dismissible 
     assert.equal(await card.getByRole('link',{name:'Offizieller Spielbericht'}).getAttribute('href'),
       'https://deb-online.live/spielbericht/?gameId=fixture-dfel');
     await card.getByRole('button',{name:'Route',exact:true}).click();
-    for (const [name,query] of [['Google Maps','origin'],['Apple Karten','saddr']]) {
-      const maps = new URL(await modal.getByRole('link',{name:'Route mit '+name}).getAttribute('href'));
-      assert.match(maps.searchParams.get(query),/Testweg 9/);
-    }
+    const google = new URL(await modal.getByRole('link',{name:'Route mit Google Maps'}).getAttribute('href'));
+    assert.match(google.searchParams.get('origin'),/Testweg 9/);
+    const apple = new URL(await modal.getByRole('link',{name:'Route mit Apple Karten'}).getAttribute('href'));
+    assert.equal(apple.searchParams.has('saddr'),false);
+    assert.equal(apple.searchParams.get('dirflg'),'d');
     await modal.getByRole('heading',{name:'Route zum Eisstadion'}).click();
     assert.equal(await modal.getAttribute('open'),'');
     let bounds = await modal.boundingBox();
@@ -1199,7 +1205,9 @@ test('resumes first-login setup and resolves new work with compact, dismissible 
       button => button.click());
     await mobile.getByRole('button',{name:'Einteilung',exact:true}).click();
     await visible(mobile.locator('[data-game-card=dfel-test]').getByText('120,00',{exact:false}));
-    await mobile.locator('[data-game-card=dfel-test]').getByRole('button',{name:'Route',exact:true}).tap();
+    const direct = mobile.locator('[data-game-card=dfel-test]').getByRole('link',{name:'Route in Apple Karten starten'});
+    assert.equal(new URL(await direct.getAttribute('href')).searchParams.has('saddr'),false);
+    await mobile.evaluate(() => RefProNavigation.open('dfel-test'));
     const mobileModal = mobile.locator('#modal');
     const mobileBounds = await mobileModal.boundingBox();
     await mobile.touchscreen.tap(mobileBounds.x - 3,mobileBounds.y + 3);
@@ -1608,7 +1616,7 @@ test('handles Pages redirects and the auth lifecycle after the first service wor
     });
     await page.goto(url + '/index.html');
     assert.equal(page.url(), url + '/');
-    await visible(page.getByText('EISHOCKEY · 0.18.0-rc.5', {exact:true}));
+    await visible(page.getByText('EISHOCKEY · 0.18.0-rc.6', {exact:true}));
     const installedApp = await page.evaluate(async () => {
       const manifestURL = document.querySelector('link[rel=manifest]').href;
       const manifest = await (await fetch(manifestURL)).json();
@@ -1650,7 +1658,7 @@ test('handles Pages redirects and the auth lifecycle after the first service wor
     assert.equal(page.url(),url + '/');
     assert.deepEqual(unexpected,[]);
     const sheets = await page.evaluate(async () => {
-      const cache = await caches.open('refpro-shell-0.18.0-rc.5-10');
+      const cache = await caches.open('refpro-shell-0.18.0-rc.6-11');
       return Promise.all(['/','/admin/','/index.html','/admin/index.html'].map(async path => {
         const response = await cache.match(path);
         return response ? [response.status,response.redirected] : null;
@@ -1756,7 +1764,7 @@ test('automatically checks on launch and resume, defers and safely installs an u
     if (!source) return false;
     const updated = target.pathname === '/sw.js' ? newWorker : newApp;
     response.writeHead(200,{'Content-Type':'application/javascript','Cache-Control':'no-cache'});
-    response.end(updated ? source.replaceAll('0.18.0-rc.5','0.18.0-rc.6') : source);
+    response.end(updated ? source.replaceAll('0.18.0-rc.6','0.18.0-rc.7') : source);
     return true;
   });
   const executablePath = process.env.REFPRO_CHROMIUM || (existsSync('/usr/bin/chromium') ? '/usr/bin/chromium' : undefined);
@@ -1795,8 +1803,8 @@ test('automatically checks on launch and resume, defers and safely installs an u
     });
     const notice = page.getByRole('region',{name:'RefPro-Update'});
     await visible(notice);
-    await visible(notice.getByText('0.18.0-rc.5',{exact:true}));
     await visible(notice.getByText('0.18.0-rc.6',{exact:true}));
+    await visible(notice.getByText('0.18.0-rc.7',{exact:true}));
     assert.equal(await page.evaluate(() => window.refproUpdateChecks),checksBefore+1);
     await notice.getByRole('button',{name:'Später'}).click();
     await notice.waitFor({state:'hidden'});
@@ -1817,7 +1825,7 @@ test('automatically checks on launch and resume, defers and safely installs an u
     newApp = true;
     await Promise.all([page.waitForEvent('framenavigated',{timeout:10_000}),apply.click()]);
     await visible(page.locator('#nav button').first());
-    await page.waitForFunction(()=>RP17Beta.build === '0.18.0-rc.6' && RP17.active());
+    await page.waitForFunction(()=>RP17Beta.build === '0.18.0-rc.7' && RP17.active());
     assert.equal(await notice.count(),0);
     assert.deepEqual(await page.evaluate(async () => ({
       name:db.profile.name,file:await (await pdfAction('readonly','game15:update-fixture')).text()
@@ -1874,7 +1882,7 @@ test('keeps the RefPro home header, private profile photo and statistics usable 
     await modal.getByRole('button',{name:'Schließen',exact:true}).click();
     await page.waitForFunction(()=>!!navigator.serviceWorker.controller);
     assert.deepEqual(await page.evaluate(async () => {
-      const cache = await caches.open('refpro-shell-0.18.0-rc.5-10');
+      const cache = await caches.open('refpro-shell-0.18.0-rc.6-11');
       return [Boolean(await cache.match('/')),Boolean(await cache.match('/assets/profile18.js')),!!await cache.match('/api/refpro/health')];
     }),[true,true,false]);
     await mobile.setOffline(true);
@@ -2232,5 +2240,76 @@ test('reruns the cache-only assignment for EasyRef games added during an in-flig
         if (JSON.stringify(await second) !== '[0,1]') throw Error('Unexpected game list when repeated');
       } finally { RefProOfficial.sync = original; }
     });
+  } finally { await browser.close(); instance.close(); }
+});
+
+test('stores a received report for an own completed assignment and keeps private library records isolated', {timeout:60_000}, async () => {
+  const {instance,url}=await server();
+  const executablePath=process.env.REFPRO_CHROMIUM || (existsSync('/usr/bin/chromium') ? '/usr/bin/chromium' : undefined);
+  const browser=await chromium.launch({executablePath,headless:true,args:['--no-sandbox']});
+  const fixture=mocks();
+  const pdf=Buffer.from('%PDF-1.4\n% Received coaching fixture\n%%EOF');
+  const played={id:'played-fixture',date:'2026-12-01',time:'19:30',home:'Heimverein',away:'Gastverein',
+    league:'DEB Oberliga',status:'Absolviert',season:'2026/27',role:'Linienrichter'};
+  const profile={season:'2026/27',name:'Fiktive Testperson',association:'DEB',setup17:{done:true}};
+  fixture.snapshots.set(ids.a,{revision:1,snapshot:{db:{profile,games:[played],coaches:[],rules:[],receipts:[],rates:{}},files:{}}});
+  fixture.snapshots.set(ids.b,{revision:1,snapshot:{db:{profile:{...profile,association:'BEV'},games:[],coaches:[],rules:[],receipts:[],rates:{}},files:{}}});
+  async function connect(device,label) {
+    const context=await browser.newContext(device);
+    await context.route('https://ltvfbktnretrccmqotbv.supabase.co/**', route=>{
+      if (new URL(route.request().url()).pathname.endsWith('/rp17_library_list')) return route.fulfill({headers:{
+        'access-control-allow-origin':'*','access-control-allow-headers':'*','access-control-allow-methods':'POST,OPTIONS'},json:label==='a'?
+        [{id:'deb-note',kind:'link',title:'Spielnotiz – DEB',published:true,url:'https://survey.questionstar.com/Spielnotiz-DEB',
+          note:'Spieldauer-Disziplinarstrafe, 5 + Spieldauer-Disziplinarstrafe, Matchstrafe'}]:[]});
+      return fixture.intercept(route);
+    });
+    await context.route('**/api/refpro/**',route=>route.fulfill({json:{games:[],venues:[],logos:[]}}));
+    const page=await context.newPage();
+    await login(page,url,label,true);
+    await nav(page,'Profil');
+    await waitSynced(page);
+    return page;
+  }
+  try {
+    const mobile=await connect({...devices['iPhone 13'],colorScheme:'dark'},'a');
+    await nav(mobile,'Coaching');
+    await mobile.getByRole('button',{name:'Erhaltene Coachings'}).click();
+    await mobile.getByRole('button',{name:'Bericht hinzufügen'}).click();
+    await mobile.getByLabel('Absolviertes Spiel (optional)').selectOption('played-fixture');
+    await mobile.getByLabel('Coach (optional)').fill('Beispielcoach');
+    await mobile.locator('#modal').getByRole('button',{name:'Speichern',exact:true}).click();
+    const picker=mobile.getByLabel('Coachingbögen auswählen');
+    await picker.setInputFiles([{name:'Bewertung.pdf',mimeType:'',buffer:pdf},
+      {name:'Screenshot.png',mimeType:'',buffer:await fs.readFile(path.join(root,'icon-192.png'))}]);
+    await mobile.getByRole('button',{name:'Dateien hinzufügen'}).click();
+    await visible(mobile.locator('[data-coaching-list] .card').filter({hasText:'Bewertung.pdf'}).getByText('Synchronisiert',{exact:true}));
+    await mobile.getByRole('button',{name:'Schließen',exact:true}).click();
+    await nav(mobile,'Regelwerk');
+    await visible(mobile.getByText('Spielnotiz – DEB',{exact:true}));
+    assert.equal(await mobile.locator('[data-library-central] a').getAttribute('href'),'https://survey.questionstar.com/Spielnotiz-DEB');
+    await mobile.locator('#rp-private-library').getByRole('button',{name:'+ Hinzufügen'}).click();
+    await mobile.getByLabel('Art',{exact:true}).selectOption('contact');
+    await mobile.getByLabel('Titel oder vollständiger Name').fill('Privater Testkontakt');
+    await mobile.getByText('Kontaktdaten',{exact:true}).click();
+    await mobile.getByLabel('Telefon',{exact:true}).fill('+49 123 456');
+    await mobile.getByLabel('E-Mail',{exact:true}).fill('test@example.invalid');
+    await mobile.locator('#modal').getByRole('button',{name:'Speichern',exact:true}).click();
+    await visible(mobile.getByRole('link',{name:'Telefon +49 123 456'}));
+    assert.equal(await mobile.getByRole('link',{name:'E-Mail test@example.invalid'}).getAttribute('href'),'mailto:test@example.invalid');
+    await mobile.evaluate(()=>RP17.syncNow());
+
+    const desktop=await connect({viewport:{width:1250,height:850},colorScheme:'light'},'a');
+    await nav(desktop,'Coaching');
+    await desktop.getByRole('button',{name:'Erhaltene Coachings'}).click();
+    await visible(desktop.getByText('Heimverein – Gastverein',{exact:true}));
+    await desktop.getByRole('button',{name:'Bericht öffnen'}).click();
+    await visible(desktop.getByText('Screenshot.png',{exact:true}));
+    await desktop.getByRole('button',{name:'Schließen',exact:true}).click();
+    await nav(desktop,'Regelwerk');
+    await visible(desktop.getByText('Privater Testkontakt',{exact:true}));
+    const other=await connect({viewport:{width:950,height:700}},'b');
+    await nav(other,'Regelwerk');
+    assert.equal(await other.getByText('Privater Testkontakt',{exact:true}).count(),0);
+    assert.equal(await other.getByText('Spielnotiz – DEB',{exact:true}).count(),0);
   } finally { await browser.close(); instance.close(); }
 });

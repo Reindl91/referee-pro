@@ -987,10 +987,22 @@ const RP17 = (() => {
       if (event === 'SIGNED_OUT' && uid && !recovery && !loggingOut) setTimeout(restartApp, 0);
       if (session?.user?.id && uid && session.user.id !== uid) setTimeout(restartApp, 0);
     });
+    let timeline = '';
     const resume = () => {
       if (document.hidden || authLink || recovery) return;
       engine?.run();
       if (viewReady()) {
+        if (['Home','Spiele'].includes(tab)) {
+          const value = JSON.stringify([tab,...games().map(game => [game.id,state12(game)])]);
+          if (timeline && timeline !== value) {
+            const search = $('#search')?.value;
+            if (document.activeElement?.id !== 'search') {
+              render();
+              if (search && $('#search')) { $('#search').value = search; filterGames(); }
+              timeline = value;
+            }
+          } else timeline = value;
+        }
         refreshContent();
         if (active()) RP17Features.background();
       }

@@ -793,3 +793,31 @@ test('native beta invitation mail is admin-only, restricted to test, and preserv
     assert.deepEqual(calls,['invite','mail','invite','mail']);
   } finally {global.fetch=originalFetch;}
 });
+
+test('approval mail reuses Resend with a fixed recipient, stable idempotency key and retry outcomes', async () => {
+  const {sendApprovalMail} = await import('../worker/approval-mail.mjs');
+  const previous = global.fetch, messages=[], completions=[];
+  const id='00000000-0000-4000-8000-000000000022';
+  const env={SUPABASE_URL:'https://ltvfbktnretrccmqotbv.supabase.co',SUPABASE_BETA_STORAGE_KEY:'fixture',
+    RESEND_INVITE_API_KEY:'re_fixture',RESEND_INVITE_FROM:'mail@example.invalid',RP17_APPROVAL_MAIL_TO:'admin@example.invalid'};
+  const call=async (path,options)=>{
+    if (path.endsWith('_claim')) return [{id,attempt:1,email:'pilot@example.invalid',display_name:'Testperson',registered_at:'2026-12-13T10:00:00Z'}];
+    completions.push(options.body.p_outcome);
+  };
+  global.fetch=async (url,options)=>{
+    assert.equal(url,'https://api.resend.com/emails');
+    messages.push(options);
+    return new Response(null,{status:messages.length===1?429:200});
+  };
+  try {
+    await sendApprovalMail(env,call,async()=>false);
+    await sendApprovalMail(env,call,async()=>true);
+    await sendApprovalMail(env,call,async()=>true);
+    assert.deepEqual(completions,['deferred','retry','accepted']);
+    assert.equal(messages[0].headers['Idempotency-Key'],messages[1].headers['Idempotency-Key']);
+    const sent=JSON.parse(messages[0].body);
+    assert.deepEqual(sent.to,['admin@example.invalid']);
+    assert.match(sent.text,/pilot@example.invalid/);
+    assert.match(sent.text,/\/admin\//);
+  } finally { global.fetch=previous; }
+});

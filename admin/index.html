@@ -7,7 +7,7 @@
   <meta name="theme-color" content="#151515">
   <title>RefPro · Administration</title>
   <link rel="stylesheet" href="../assets/admin17.css?v=018rc3-beta1">
-<link rel="apple-touch-icon" sizes="180x180" href="../apple-touch-icon.png?v=official-1"><link rel="icon" type="image/png" sizes="192x192" href="../icon-192.png?v=official-1"><link rel="stylesheet" href="../assets/release18.css?v=0.18.0-rc.5"></head>
+<link rel="apple-touch-icon" sizes="180x180" href="../apple-touch-icon.png?v=official-1"><link rel="icon" type="image/png" sizes="192x192" href="../icon-192.png?v=official-1"><link rel="stylesheet" href="../assets/release18.css?v=0.18.0-rc.6"></head>
 <body>
   <header class="rp18-header" data-refpro-header></header>
   <main>
@@ -73,7 +73,7 @@
           <button id="add" class="secondary">Eintrag hinzufügen</button>
         </div>
         <p id="content-details"></p>
-        <label id="content-filter-label">In diesem Bereich suchen<input id="content-filter" type="search"></label>
+        <label id="content-filter-label">In diesem Bereich suchen<input id="content-filter" type="search" aria-label="In diesem Bereich suchen"></label>
         <label id="club-logo-switch" hidden><input id="club-logos-enabled" type="checkbox"> Einzeln freigegebene Vereinslogos anzeigen</label>
         <button id="venue-review" class="secondary" type="button" hidden>Neue Spielorte zur Prüfung laden</button>
         <fieldset id="schedule-upload" hidden>
@@ -95,6 +95,10 @@
           <button id="reload" class="secondary">Veröffentlichte Inhalte laden</button>
           <label class="file-label">Öffentliche Inhaltsdatei importieren<input id="import" type="file" accept=".json,application/json"></label>
         </div>
+        <details class="card" ontoggle="if(this.open)RefProLibrary.adminLoad()">
+          <summary>Dokumente, Links und Kontakte</summary>
+          <div data-library-admin></div>
+        </details>
       </section>
       <section id="beta" hidden>
         <h2>Beta-Verwaltung</h2>
@@ -180,7 +184,8 @@
   <script src="../assets/schedule17.js?v=018rc2"></script>
   <script src="../assets/schedule-import17.js?v=018rc2"></script>
   <script src="../assets/beta-admin17.js?v=018rc3-invite-mail1"></script>
-  <script src="../assets/profile18.js?v=0.18.0-rc.5"></script>
-  <script src="../assets/admin17.js?v=0.18.0-rc.5"></script>
+  <script src="../assets/profile18.js?v=0.18.0-rc.6"></script>
+  <script src="../assets/library17.js?v=0.18.0-rc.6"></script>
+  <script src="../assets/admin17.js?v=0.18.0-rc.6"></script>
 </body>
 </html>

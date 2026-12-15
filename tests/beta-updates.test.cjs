@@ -4,6 +4,7 @@ require('../assets/data17.js');
 require('../assets/address17.js');
 require('../assets/fees17.js');
 require('../assets/time19.js');
+require('../assets/schedule-data17.js');
 require('../assets/trips17.js');
 
 test('uses separate opt-in salutations and titles while archived billing profiles keep their original names', () => {
@@ -93,4 +94,19 @@ test('release build agrees across service worker, recovery page, beta metadata a
   assert.equal(read('sw-recovery.html').match(/event\.data === '([^']+)'/)?.[1],version);
   assert.equal(read('assets/beta17.js').match(/const build = '([^']+)'/)?.[1],version);
   assert.ok(read('assets/profile18.js').includes(" · "+version+"'"));
+  assert.ok(read('assets/admin17.js').includes("add('Geladene App-Version','"+version+"')"));
+});
+
+test('selects the next Berlin kickoff without waiting for a same-day final score', () => {
+  const games = ['11:15','18:00','20:00'].map((time,index)=>({id:String(index),
+    date:index<2?'2026-12-13':'2026-12-14',time,league:'DEB Oberliga',status:'Zugesagt'}));
+  assert.equal(RefProTime.nextAssignment(games,{},Date.parse('2026-12-13T15:00:00Z')).id,'1');
+  assert.equal(RefProTime.nextAssignment(games,{},Date.parse('2026-12-13T20:01:00Z')).id,'2');
+  assert.equal(RefProTime.nextAssignment(games.slice(0,2),{},Date.parse('2026-12-13T20:01:00Z')),undefined);
+  assert.equal(RefProTime.assignmentPhase(games[1],{},Date.parse('2026-12-13T18:50:00Z')),'playing');
+  assert.equal(RefProTime.assignmentPhase(games[1],{},Date.parse('2026-12-13T20:01:00Z')),'awaiting');
+  assert.equal(RefProTime.assignmentPhase({...games[1],status:'Verschoben'}, {}, Date.now()),'excluded');
+  const summer = {...games[0],date:'2027-08-03',time:'23:30',timePlan19:{duration:120}};
+  assert.equal(RefProTime.assignmentPhase(summer,{},Date.parse('2027-08-03T22:30:00Z')),'playing');
+  assert.equal(RefProTime.assignmentPhase(summer,{},Date.parse('2027-08-03T23:32:00Z')),'awaiting');
 });

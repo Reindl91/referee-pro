@@ -145,6 +145,16 @@ test('opens the full rink destination with iPhone, desktop and explicit preferen
   assert.equal(desktop.order[0][0], 'Google Maps');
   assert.equal(new URL(desktop.order[0][1]).searchParams.get('destination'), apple.address);
   assert.equal(RefProNavigation.links(match, content, 'google', phone).order[0][0], 'Google Maps');
+  const profile = {street:'Heimatweg 1',city:'83646 Bad Tölz'};
+  const fromAway = RefProNavigation.links(match, content, '', phone, profile);
+  const appleURL = new URL(fromAway.order[0][1]);
+  assert.equal(appleURL.searchParams.get('dirflg'),'d');
+  assert.equal(appleURL.searchParams.has('saddr'),false);
+  assert.equal(appleURL.searchParams.has('source'),false);
+  assert.equal(new URL(fromAway.order[1][1]).searchParams.get('origin'),'Heimatweg 1, 83646 Bad Tölz, Deutschland');
+  const coords = RefProNavigation.links({venue:'Eisfläche',venueCoordinates:{latitude:47.1,longitude:11.2}},null,'apple',phone);
+  assert.equal(new URL(coords.order[0][1]).searchParams.get('daddr'),'47.1,11.2');
+  assert.equal(RefProNavigation.links({venueCoordinates:{latitude:100,longitude:11.2}},null,'apple',phone),null);
   assert.equal(RefProNavigation.links({venue: 'Unbekannte Halle'}, content, '', phone), null);
 });
 

@@ -426,8 +426,8 @@ globalThis.RP17Trips = (() => {
         const maps = RefProNavigation.links(row.game,central15,db.profile.mapsPreference17,navigator,db.profile);
         return '<article><h3>' + esc(row.name) + '</h3><address>' +
           esc(RefProAddress.fullAddress(row.address) ? format(row.address) : 'Vollständige Stadionadresse fehlt.') + '</address>' +
-          (maps && start ? '<div class="row">' + maps.order
-            .map(([label,url]) => '<a class="btn secondary" target="_blank" rel="noopener noreferrer" href="' + esc(url) + '">Route berechnen · ' + label + '</a>').join('') + '</div>' : '') +
+          (maps ? '<div class="row">' + maps.order
+            .filter(([label]) => label === 'Apple Karten' || start).map(([label,url]) => '<a class="btn secondary" ' + RefProNavigation.attributes(label,url) + '>Route berechnen · ' + label + '</a>').join('') + '</div>' : '') +
           '<form oninput="RP17Trips.previewDistance(this)" onsubmit="RP17Trips.storeDistance(event,' + quote(row.id) + ')">' +
           '<div class="rp17-fields"><label>Streckenangabe<select name="mode"><option value="oneway">Einfache Strecke</option>' +
           '<option value="return">Hin- und Rückfahrt</option></select></label>' + field('Kilometer', 'distance', '', 'number', 'min="0" step="0.01" required') +
