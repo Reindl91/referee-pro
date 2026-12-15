@@ -7,14 +7,20 @@ create table if not exists rp17_private.library_entries (
 alter table rp17_private.library_entries enable row level security;
 revoke all on rp17_private.library_entries from public, anon, authenticated;
 
+create table if not exists rp17_private.library_access (
+  user_id uuid not null references auth.users(id) on delete cascade,
+  association text not null check (association in ('DEB','BEV')),
+  primary key(user_id,association)
+);
+alter table rp17_private.library_access enable row level security;
+revoke all on rp17_private.library_access from public,anon,authenticated;
+
 create or replace function rp17_private.library_visible(p_content jsonb)
 returns boolean language sql stable security definer set search_path='' as $$
   select rp17_private.active_user() and
     (rp17_private.active_admin() or (p_content->>'published'='true' and
-      (p_content->>'scope'='all' or exists (select 1 from rp17_private.workspaces w
-        where w.user_id=auth.uid() and
-          (w.snapshot#>>'{db,profile,association}') ~*
-            (case p_content->>'scope' when 'DEB' then '\mDEB\M' when 'BEV' then '\mBEV\M' else '$^' end)
+      (p_content->>'scope'='all' or exists (select 1 from rp17_private.library_access r
+        where r.user_id=auth.uid() and r.association=p_content->>'scope'
       ))));
 $$;
 revoke all on function rp17_private.library_visible(jsonb) from public, anon, authenticated;
@@ -87,6 +93,36 @@ begin
   delete from rp17_private.library_entries where id=p_id;
 end;
 $$;
+
+create or replace function public.rp17_library_access_list()
+returns jsonb language plpgsql stable security definer set search_path='' as $$
+begin
+  if not rp17_private.active_admin() then raise exception 'Administration erforderlich.' using errcode='42501'; end if;
+  return coalesce((select jsonb_agg(jsonb_build_object('id',u.id,'name',coalesce(nullif(u.display_name,''),u.email),
+    'deb',exists(select 1 from rp17_private.library_access a where a.user_id=u.id and a.association='DEB'),
+    'bev',exists(select 1 from rp17_private.library_access a where a.user_id=u.id and a.association='BEV'))
+    order by u.display_name,u.email) from public.rp_users u where u.status::text='active' and u.role::text<>'admin'),'[]');
+end;
+$$;
+
+create or replace function public.rp17_library_access_set(p_user uuid,p_association text,p_enabled boolean)
+returns void language plpgsql security definer set search_path='' as $$
+begin
+  if not rp17_private.active_admin() then raise exception 'Administration erforderlich.' using errcode='42501'; end if;
+  if p_user is null or p_enabled is null or p_association is null or p_association not in ('DEB','BEV') then
+    raise exception 'Ungültige Verbandsfreigabe.' using errcode='22023';
+  end if;
+  if p_enabled then
+    insert into rp17_private.library_access(user_id,association)
+      select id,p_association from public.rp_users where id=p_user and status::text='active' on conflict do nothing;
+  else
+    delete from rp17_private.library_access where user_id=p_user and association=p_association;
+  end if;
+end;
+$$;
+
+revoke all on function public.rp17_library_access_list(),public.rp17_library_access_set(uuid,text,boolean) from public,anon,authenticated;
+grant execute on function public.rp17_library_access_list(),public.rp17_library_access_set(uuid,text,boolean) to authenticated;
 
 revoke all on function public.rp17_library_list(),public.rp17_library_download(uuid),
   public.rp17_library_save(uuid,jsonb,text),public.rp17_library_remove(uuid) from public,anon,authenticated;

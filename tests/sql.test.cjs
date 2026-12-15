@@ -570,6 +570,11 @@ test('protects unpublished library contacts and files and lets only the assigned
     await call('rp17_library_save($1,$2,$3)',[file,{title:'PDF',kind:'document',scope:'DEB',published:true},replacement]);
     assert.equal((await call('rp17_library_list()')).length,2);
     await act(ids.a);
+    assert.deepEqual(await call('rp17_library_list()'),[]);
+    await assert.rejects(call('rp17_library_access_set($1,$2,true)',[ids.a,'DEB']),{code:'42501'});
+    await act(ids.admin);
+    await call('rp17_library_access_set($1,$2,true)',[ids.a,'DEB']);
+    await act(ids.a);
     assert.deepEqual((await call('rp17_library_list()')).map(row=>row.id),[file]);
     assert.equal(await call('rp17_library_download($1)',[file]),replacement);
     assert.equal(await call('rp17_library_download($1)',[hidden]),null);

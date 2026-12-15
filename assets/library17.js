@@ -203,11 +203,26 @@ globalThis.RefProLibrary = (() => {
     const root=document.querySelector('[data-library-admin]');
     if (!root) return;
     try {
-      const rows=await RefProAuth.request('rp17_library_list');
+      const [rows,members]=await Promise.all([RefProAuth.request('rp17_library_list'),RefProAuth.request('rp17_library_access_list')]);
       adminRows=Array.isArray(rows)?rows:[];
-      root.innerHTML='<button onclick="RefProLibrary.adminEdit()">+ Neuer Eintrag</button><div data-library-edit></div>' +
+      const groups=(members??[]).map(member=>'<fieldset><legend>'+escape(member.name)+'</legend>' + ['DEB','BEV'].map(group=>
+        '<label class="rp17-check"><input type="checkbox"' + (member[group.toLowerCase()]?' checked':'') +
+        ' onchange="RefProLibrary.authorize(this,' + quote(member.id) + ',' + quote(group) + ')"> ' + group + '</label>').join('') + '</fieldset>');
+      root.innerHTML='<details><summary>Verbandseinträge für Konten freigeben</summary>' +
+        (groups.join('')||'<p>Keine aktiven Benutzer.</p>') + '</details>' +
+        '<button onclick="RefProLibrary.adminEdit()">+ Neuer Eintrag</button><div data-library-edit></div>' +
         '<div>' + filteredRows(adminRows,'admin') + '</div>';
     } catch(error) { root.textContent=error.message||'Die Bibliothek konnte nicht geladen werden.'; }
+  }
+  async function authorize(control,id,group) {
+    const checked=control.checked;
+    control.disabled=true;
+    try {
+      await RefProAuth.request('rp17_library_access_set',{p_user:id,p_association:group,p_enabled:checked});
+    } catch (error) {
+      control.checked=!checked;
+      alert(error.message || 'Die Freigabe konnte nicht geändert werden.');
+    } finally { control.disabled=false; }
   }
   function adminEdit(identifier = '') {
     const row=adminRows.find(item=>item.id===identifier)||{};
@@ -216,5 +231,5 @@ globalThis.RefProLibrary = (() => {
       '<button class="secondary" type="button" onclick="this.closest(\'form\').remove()">Abbrechen</button></form>';
     target.querySelector('[name=title]')?.focus();
   }
-  return {panel,search,edit,save,showFile,share,remove,adminLoad,adminEdit};
+  return {panel,search,edit,save,showFile,share,remove,adminLoad,adminEdit,authorize};
 })();
