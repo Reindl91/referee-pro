@@ -110,3 +110,22 @@ test('selects the next Berlin kickoff without waiting for a same-day final score
   assert.equal(RefProTime.assignmentPhase(summer,{},Date.parse('2027-08-03T22:30:00Z')),'playing');
   assert.equal(RefProTime.assignmentPhase(summer,{},Date.parse('2027-08-03T23:32:00Z')),'awaiting');
 });
+
+test('counts accepted past assignments without requiring personal or fee confirmation', () => {
+  const now=Date.parse('2026-12-15T12:00:00Z');
+  const past={date:'2026-12-13',time:'19:30',league:'DEB Oberliga',status:'Eingeteilt',calendarUid:'test',personalStatus15:'pending',fee:230};
+  const state=g=>RefProTime.statisticsState(g,{},now);
+  assert.equal(state(past),'done');
+  assert.equal(state({...past,status:'Zugesagt'}),'done');
+  assert.equal(state({...past,date:'2026-12-15',time:'08:00'}),'done');
+  assert.equal(state({...past,date:'2026-12-15',time:'12:00'}),'live');
+  assert.equal(state({...past,date:'2026-12-16'}),'future');
+  assert.equal(state({...past,status:'Angefragt'}),'unconfirmed');
+  assert.equal(state({...past,pendingCalendar14:true}),'unconfirmed');
+  for(const status of ['Abgesagt','Abgelehnt','Verschoben']) assert.equal(state({...past,status}),'excluded');
+  assert.equal(state({...past,result15:{status:'Abgesagt'}}),'excluded');
+  assert.equal(state({...past,date:'2026-12-15',time:'12:00',league:'Unbekannt'}),'unconfirmed');
+  assert.equal(state({...past,date:'2026-12-15',result15:{status:'Beendet'}}),'done');
+  assert.equal(past.personalStatus15,'pending');
+  assert.equal(past.feeConfirmed,undefined);
+});
