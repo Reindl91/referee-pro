@@ -13,6 +13,106 @@ concurrency:
   cancel-in-progress: false
 
 jobs:
+  preflight:
+    if: github.ref == 'refs/heads/test/refpro-0.17-isolated' && github.repository == 'Reindl91/referee-pro' && github.event.head_commit.message == 'Check RefPro cutover readiness without deployment' && github.event.before == '74ab31c698797f7aced6c79ade4c53b8690afb32' && github.run_attempt == 1
+    runs-on: ubuntu-24.04
+    timeout-minutes: 5
+    environment: refpro-test
+    steps:
+      - uses: actions/checkout@34e114876b0b11c390a56381ad16ebd13914f8d5
+        with:
+          persist-credentials: false
+      - name: Compare isolated object contents in RAM only
+        env:
+          STORAGE_KEY: ${{ secrets.SUPABASE_BETA_STORAGE_KEY }}
+        run: |
+          ulimit -c 0
+          python3 -B - <<'PY'
+          import hashlib,io,json,os,runpy,tarfile,sys
+          try:
+              lib=runpy.run_path('.github/refpro-test/backup-storage.py')
+              project=lib['PROJECTS']['beta']
+              if project!='ltvfbktnretrccmqotbv': raise ValueError()
+              lib['export'].__globals__.update(PROJECT=project, STORAGE='https://'+project+'.supabase.co/storage/v1')
+              storage=lib['build_opener'](lib['NoRedirect']())
+              key=os.environ.pop('STORAGE_KEY')
+              if not key: raise ValueError()
+              memory=io.BytesIO()
+              with tarfile.open(fileobj=memory,mode='w|') as tar: lib['export'](tar,storage,key)
+              memory.seek(0)
+              with tarfile.open(fileobj=memory,mode='r:') as tar:
+                  rows=json.load(tar.extractfile('manifest.json'))['objects']
+                  for r in rows:
+                      d=tar.extractfile(r['archiveMember']).read()
+                      if len(d)!=r['size'] or hashlib.sha256(d).hexdigest()!=r['sha256']: raise ValueError()
+              lines=['|'.join((r['id'],r['name'],str(r['size']),r['name'].split('/')[0])) for r in sorted(rows,key=lambda x:x['name'])]
+              print('BATCH_CHECK='+hashlib.sha256((hashlib.sha256(chr(10).join(lines).encode()).hexdigest()+os.environ['GITHUB_RUN_ID']).encode()).hexdigest())
+          except Exception:
+              sys.exit('Isolated file verification unavailable')
+          PY
+      - name: Fingerprint live rollback targets using GET only
+        if: always()
+        env:
+          CF_READ: ${{ secrets.CLOUDFLARE_API_TOKEN }}
+        run: |
+          node --input-type=module <<'JS'
+          import {readFileSync} from 'node:fs';
+          import {createHash} from 'node:crypto';
+          const hash=v=>createHash('sha256').update(v).digest('hex');
+          const id=readFileSync('.github/refpro-test/deploy.mjs','utf8').match(/const account = '([a-f0-9]{32})'/)?.[1];
+          async function get(path){
+            if(!id||!process.env.CF_READ)return null;
+            const r=await fetch('https://api.cloudflare.com/client/v4/accounts/'+id+path,
+              {redirect:'error',headers:{Authorization:'Bearer '+process.env.CF_READ},signal:AbortSignal.timeout(15000)});
+            return r.ok?(await r.json()).result:null;
+          }
+          try{
+            const p=await get('/pages/projects/ref-pro');
+            const d=p?.canonical_deployment;
+            if(p?.production_branch==='main' && d?.environment==='production' && d.id && d.latest_stage?.status==='success')
+              console.log('PAGES_CHECK='+hash(d.id));
+            else console.log('Pages rollback reference unavailable');
+            const binding=p?.deployment_configs?.production?.services?.REFPRO_API;
+            console.log('SERVICE_STATE='+(!binding?'absent':binding.service==='refpro-api'?'matched':'review'));
+            const w=await get('/workers/scripts/refpro-api/deployments');
+            const current=w?.deployments?.[0];
+            if(current?.id && current.versions?.length)
+              console.log('WORKER_CHECK='+hash(current.id+'|'+JSON.stringify(current.versions)));
+            else console.log('Worker rollback reference unavailable');
+          }catch{ console.log('Rollback reference incomplete'); }
+          JS
+      - name: Single authorized RefPro operator delivery only
+        if: always()
+        env:
+          MAIL: ${{ secrets.RESEND_INVITE_API_KEY }}
+          FROM_ADDRESS: ${{ secrets.RESEND_INVITE_FROM }}
+          MAILBOX: ${{ secrets.RP17_APPROVAL_MAIL_TO }}
+        run: |
+          node --input-type=module <<'JS'
+          import {readFileSync} from 'node:fs';
+          async function probe(){
+            const {MAIL,FROM_ADDRESS,MAILBOX}=process.env;
+            if(!MAIL || !FROM_ADDRESS || !MAILBOX) return 'unavailable';
+            if(!/^[a-z0-9._+-]+@ref-pro\.de$/i.test(FROM_ADDRESS)||!/^[a-z0-9._+-]+@outlook\.de$/i.test(MAILBOX))return 'configuration';
+            const apikey=readFileSync('assets/config17.js','utf8').match(/publishableKey:\s*'(sb_publishable_[a-zA-Z0-9_-]+)'/)?.[1];
+            if(!apikey)return 'configuration';
+            const r=await fetch('https://ltvfbktnretrccmqotbv.supabase.co/rest/v1/rpc/rp17_beta_public',
+              {method:'POST',headers:{apikey,'Content-Type':'application/json'},body:'{}',redirect:'error',signal:AbortSignal.timeout(10000)});
+            if(!r.ok)return 'verification';
+            const contact=(await r.json()).legal?.contact?.match(/[a-z0-9._%+-]+@[a-z0-9.-]+\.[a-z]{2,}/i)?.[0];
+            if(contact?.toLowerCase()!==MAILBOX.toLowerCase())return 'verification';
+            const sent=await fetch('https://api.resend.com/emails',{
+              method:'POST',redirect:'error',signal:AbortSignal.timeout(10000),
+              headers:{Authorization:'Bearer '+MAIL,'Content-Type':'application/json',
+                'Idempotency-Key':'refpro-preflight-'+new Date().toISOString().slice(0,10)},
+              body:JSON.stringify({from:'RefPro <'+FROM_ADDRESS+'>',to:[MAILBOX],subject:'RefPro · Zustellprobe 0.18.0',
+                text:'Interne Zustellprobe an den Betreiber. Keine Anmeldung oder Freischaltung erforderlich.'})
+            });
+            return sent.ok?'accepted':'rejected';
+          }
+          console.log('PROBE_STATE='+await probe().catch(()=>'indeterminate'));
+          JS
+
   storage-backup:
     if: github.ref == 'refs/heads/test/refpro-0.17-isolated' && github.repository == 'Reindl91/referee-pro' && github.event.head_commit.message == 'Run read-only encrypted RefPro beta Storage backup'
     runs-on: ubuntu-24.04
@@ -37,7 +137,7 @@ jobs:
           retention-days: 7
 
   deploy:
-    if: github.ref == 'refs/heads/test/refpro-0.17-isolated' && github.repository == 'Reindl91/referee-pro' && github.event.head_commit.message != 'Run read-only encrypted RefPro beta Storage backup'
+    if: github.ref == 'refs/heads/test/refpro-0.17-isolated' && github.repository == 'Reindl91/referee-pro' && github.event.head_commit.message != 'Check RefPro cutover readiness without deployment' && github.event.head_commit.message != 'Run read-only encrypted RefPro beta Storage backup'
     runs-on: ubuntu-24.04
     timeout-minutes: 15
     environment: refpro-test
