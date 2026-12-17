@@ -1,0 +1,16 @@
+name: RefPro isolated rehearsal
+on:
+  push:
+    branches: [test/refpro-018-rehearsal]
+permissions:
+  contents: read
+jobs:
+  synthetic:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 12
+    steps:
+      - uses: actions/checkout@34e114876b0b11c390a56381ad16ebd13914f8d5
+        with:
+          persist-credentials: false
+      - name: Test password migration, Auth, PostgREST, private Storage and rollback
+        run: bash tests/rehearsal/start.sh
