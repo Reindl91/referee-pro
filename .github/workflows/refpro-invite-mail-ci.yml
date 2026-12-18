@@ -28,6 +28,7 @@ jobs:
         if: github.ref == 'refs/heads/feature/rp-012-game-link' || github.ref == 'refs/heads/feature/rp-013-excel-release' || github.ref == 'refs/heads/feature/rp-014-history-fetch' || github.ref == 'refs/heads/feature/refpro-018-release-preparation'
         run: |
           npm --prefix .github/refpro-test ci --ignore-scripts --no-audit --no-fund
+          npm --prefix worker ci --ignore-scripts --no-audit --no-fund
           node .github/refpro-test/node_modules/wrangler/bin/wrangler.js deploy --dry-run --config worker/wrangler.test.toml --outdir "$RUNNER_TEMP/refpro-worker"
       - name: Verify the beta update on desktop and a mobile viewport
         if: github.ref != 'refs/heads/feature/refpro-beta-invite-email'

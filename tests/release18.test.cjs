@@ -108,8 +108,8 @@ test('stages the final Pages files with the production binding and a closed Auth
     await assert.rejects(stageProduction(out,'service_role_sample'));
     await stageProduction(out,'sb_publishable_fictional-development-fixture');
     const read=relative=>readFile(path.join(out,relative),'utf8');
-    assert.equal(JSON.parse(await read('pages/version.json')).version,'0.18.0');
-    assert.match(await read('pages/sw.js'),/BUILD = '0\.18\.0'/);
+    assert.equal(JSON.parse(await read('pages/version.json')).version,'0.18.1');
+    assert.match(await read('pages/sw.js'),/BUILD = '0\.18\.1'/);
     assert.match(await read('pages/assets/config17.js'),/ricpnsfulcepzcseylnm\.supabase\.co/);
     const route=await read('pages/functions/api/refpro/[[path]].js');
     assert.match(route,/env\.REFPRO_API\.fetch/);

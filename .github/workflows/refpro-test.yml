@@ -52,6 +52,7 @@ jobs:
         run: |
           npm --prefix tests ci --ignore-scripts --no-audit --no-fund
           npm --prefix .github/refpro-test ci --ignore-scripts --no-audit --no-fund
+          npm --prefix worker ci --ignore-scripts --no-audit --no-fund
       - name: Run regression tests
         run: npm --prefix tests test
       - name: Run the complete browser suite in Chromium

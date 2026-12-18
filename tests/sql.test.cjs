@@ -706,3 +706,63 @@ test('rehearses manual public registration on the full isolated release schema w
     assert.equal((await query('select role from public.rp_users where id=$1',[ids.admin])).rows[0].role,'admin');
   } finally {await db.close();}
 });
+
+test('181: deduplicate openings, restrict reports to admins and purge expired data',async()=>{
+  const db=new PGlite();
+  try {
+    await setup(db);
+    await db.exec(migration);
+    await db.exec(fs.readFileSync(require.resolve('../supabase/migrations/202612180001_usage181.sql'),'utf8'));
+    await db.query("insert into rp17_private.opens181 values(gen_random_uuid(),$1,now()-interval '14 days')",[ids.b]);
+    const act=async uid=>db.query("select set_config('request.jwt.claim.sub',$1,false)",[uid]);
+    await db.exec('set role authenticated');
+    await act(ids.a);
+    for(let i=0;i<2;i++) await db.query('select public.rp181_open($1)',[ids.a]);
+    await assert.rejects(db.query('select public.rp181_usage()'),{code:'42501'});
+    await act(ids.admin);
+    assert.equal((await db.query('select public.rp181_usage() as rows')).rows[0].rows[0].opens,1);
+    await db.exec('reset role');
+    assert.equal((await db.query('select * from rp17_private.opens181')).rows.length,1);
+  } finally {await db.close();}
+});
+
+test('181: revision-locked result updates preserve historical money, notes and manual corrections',async()=>{
+  const db=new PGlite();
+  try{
+    await setup(db);
+    await db.exec(migration);
+    await db.exec(fs.readFileSync(require.resolve('../supabase/migrations/202612180002_results181.sql'),'utf8'));
+    const original={id:'a',date:'2020-01-02',paid:true,fee:71,km:88,notes:'private',cost:.32,travelTime:99,extra:23,receipt:'fixed'};
+    const manual={...original,id:'b',resultManual15:true,result15:{status:'Beendet',hs:8}};
+    const snapshot={db:{games:[original,manual]},files:{}};
+    await db.query('insert into rp17_private.workspaces(user_id,revision,snapshot) values($1,1,$2)',[ids.a,snapshot]);
+    await db.exec('set role authenticated');
+    await assert.rejects(db.query('select public.rp181_candidates()'),{code:'42501'});
+    await db.exec('reset role;set role service_role');
+    const inputs=(await db.query('select public.rp181_candidates() items')).rows[0].items;
+    assert.equal(inputs[0].games[0].notes,undefined);
+    const result15={id:'match',status:'Beendet',hs:3,as:1,checked:'2026'};
+    const change={fee:99,km:8,notes:'override',result15,paid:false,officials181:[{name:'Test'}]};
+    const run=async rev=>(await db.query('select public.rp181_enrich($1,$2,$3) n',[ids.a,rev,{a:change,b:change}])).rows[0].n;
+    assert.equal(await run(1),2);
+    assert.equal(await run(1),-1);
+    result15.checked='later';
+    assert.equal(await run(2),0);
+    await db.exec('reset role');
+    const games=(await db.query('select snapshot from rp17_private.workspaces')).rows[0].snapshot.db.games;
+    assert.deepEqual(games,[{...original,officials181:change.officials181,result15:{...result15,checked:'2026'}},{...manual,officials181:change.officials181}]);
+  }finally{await db.close();}
+});
+
+test('181: central content import remains scoped and never replaces an existing record',async()=>{
+ const db=new PGlite();
+ try{
+  await setup(db);await db.exec(migration);
+  await db.exec(fs.readFileSync(require.resolve('../supabase/migrations/202612140001_refpro_library.sql'),'utf8'));
+  await db.exec(fs.readFileSync(require.resolve('../supabase/release/0181-library.sql'),'utf8'));
+  const load=async scope=>(await db.query('select pg_temp.restore181($1) n',[JSON.stringify([{id:ids.a,content:{kind:'contact',title:'Example',scope,published:true}}])])).rows[0].n;
+  assert.equal(await load('DEB'),1);
+  assert.equal(await load('DEB'),0);
+  await assert.rejects(load('all'));
+ }finally{await db.close();}
+});

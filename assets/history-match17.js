@@ -5,7 +5,7 @@ globalThis.RefProHistoryMatch = (() => {
   const contains = (full,part) => Boolean(part && (' ' + full + ' ').includes(' ' + part + ' '));
   const localKey = game => game.officialKey17 || (game.officialId15 ? 'deb-online.live:' + game.officialId15 : '');
   const tracked = ['home','away','homeClub17','awayClub17','time','number','league','officialKey17','officialId15',
-    'officialLeague17','deb16','competitionPhase17','venue','city','address','address17','arenaId17','result15','officialPending17'];
+    'officialLeague17','deb16','competitionPhase17','venue','city','address','address17','arenaId17','officials181','result15','officialPending17'];
 
   function competition(game) {
     const meta = RefProFees.competitionFields(game);

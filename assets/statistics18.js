@@ -73,7 +73,69 @@ globalThis.RefProStatistics = (() => {
       }))};
   }
 
-  if (typeof document === 'undefined') return {calculate, finance};
+  const normalized = name => String(name || '').normalize('NFC').trim().replace(/\s+/g,' ').toLocaleLowerCase('de');
+  function partners(game,profile) {
+    const manual = String(game.colleagues || '').trim();
+    const entries = manual ? manual.split(/[;\n]+/).map(entry => {
+      const match = /^(HSR|LSR)\s*[: ]\s*(.+)$/i.exec(entry.trim());
+      return match ? {role:match[1],name:match[2]} : {name:entry};
+    }) : game.officials181;
+    const self = normalized(profile?.name);
+    return RefProScheduleData.crew(entries).filter(person => normalized(person.name)!==self);
+  }
+  function ranking(games,profile) {
+    const people = new Map(), seen = new Set();
+    for (const game of [...games].sort((a,b)=>String(b.date).localeCompare(String(a.date)))) {
+      const key = game.officialKey17 || game.officialId15 || game.id;
+      if (seen.has(key)) continue;
+      const crew = partners(game,profile);
+      if (crew.length) seen.add(key);
+      for (const person of crew) {
+        const id = person.id ? 'id:'+person.id : 'name:'+normalized(person.name);
+        if (!people.has(id)) people.set(id,{...person,matches:[]});
+        people.get(id).matches.push({game,role:person.role});
+      }
+    }
+    return [...people.values()].sort((a,b)=>b.matches.length-a.matches.length || a.name.localeCompare(b.name,'de'));
+  }
+  if (typeof document === 'undefined') return {calculate, finance, ranking};
+  function crewPanel(done) {
+    const rows = ranking(done.map(r=>r.game),db.profile);
+    return '<section class="card"><h2>Gemeinsame Einsätze</h2>' +
+      (rows.length ? rows.map(({name,id,matches},i)=>{
+        const count = role=>matches.filter(m=>m.role===role).length;
+        return '<details><summary>'+ (i+1)+'. '+esc(name)+(id?' · '+esc(id):'')+' · '+matches.length+
+          ' Spiele · zuletzt '+esc(matches[0].game.date)+'</summary><p>'+count('HSR')+' HSR · '+count('LSR')+' LSR · '+count('')+' ohne Rolle</p>'+
+          matches.map(({game:g,role})=>'<button type="button" class="secondary" onclick="editGame('+esc(JSON.stringify(g.id))+')">'+
+            esc([g.date,g.season,g.league,g.home+' – '+g.away,role].filter(Boolean).join(' · '))+'</button>').join('')+'</details>';
+      }).join('') : '<p>Noch keine Kollegen für diese Auswahl.</p>')+'</section>';
+  }
+  function widgetOrder(key,labels) {
+    const stored = db.ui17?.[key];
+    return [...new Set([...(Array.isArray(stored)?stored:[]),...Object.keys(labels)])].filter(k=>Object.hasOwn(labels,k));
+  }
+  function widgets(key,items) {
+    const order=widgetOrder(key,items);
+    const hidden=Array.isArray(db.ui17?.[key+'Hidden']) ? db.ui17[key+'Hidden'] : [];
+    return '<details class="card"><summary>Ansicht anpassen</summary>'+order.map((k,i)=>
+      `<div class="row"><label><input type="checkbox" style="width:auto" ${hidden.includes(k)?'':'checked'} onchange="RefProStatistics.configure('${key}','${k}',0)"> ${esc(items[k][0])}</label>`+
+      (i?`<button type="button" class="secondary" aria-label="${esc(items[k][0])} nach oben" onclick="RefProStatistics.configure('${key}','${k}',-1)">↑</button>`:'')+'</div>').join('')+
+      '</details><div class="'+(key==='home181'?'grid':'')+'">'+order.filter(k=>!hidden.includes(k)).map(k=>items[k][1]).join('')+'</div>';
+  }
+  function configure(key,k,move) {
+    const names=key==='home181'?['games','fees','net','cost']:['crew','time','months'];
+    const order=widgetOrder(key,Object.fromEntries(names.map(n=>[n,true])));
+    const hidden=new Set(Array.isArray(db.ui17?.[key+'Hidden'])?db.ui17[key+'Hidden']:[]);
+    const i=order.indexOf(k);
+    if(move && i>0) [order[i-1],order[i]]=[order[i],order[i-1]];
+    if(!move) hidden.has(k)?hidden.delete(k):hidden.add(k);
+    const previous=db.ui17;
+    db.ui17={...previous,[key]:order,[key+'Hidden']:[...hidden]};
+    if(!save()) db.ui17=previous;
+    render();
+    const settings=document.querySelector('#main details:has(input[onchange*="RefProStatistics.configure"])');
+    if(settings) settings.open=true;
+  }
   const filters = {};
   let group = 'league';
   const selection = () => calculate({games:db.games,expenses:db.expenses || [],filters,
@@ -156,13 +218,13 @@ globalThis.RefProStatistics = (() => {
       '<details><summary>Bestätigte Beträge</summary><p>Bestätigte Honorare plus Erstattungen abzüglich erfasster Ausgaben · ' +
       esc(amount(actual.surplusRecorded)) + '.</p><p>Als bezahlt markierte Honorare · ' + esc(amount(actual.paidFee)) + '.</p></details>' +
       (future.length ? `<p><button class="stat-link" onclick="RefProStatistics.details('future')">Prognose öffnen</button> · ${esc(amount(planned.fee))} bekannte Honorare · ${planned.missingFees} offen</p>` : '') + '</section>' +
-      timeSection(timing,months,rows,personal) +
-      '<section class="card rp18-statistics"><h2>Monatsverlauf</h2>' + bars + '</section>' +
+      widgets('stats181',{crew:['Gemeinsame Einsätze',crewPanel(done)],time:['Zeitaufwand',timeSection(timing,months,rows,personal)],
+        months:['Monatsverlauf','<section class="card rp18-statistics"><h2>Monatsverlauf</h2>' + bars + '</section>']}) +
       '<section class="card rp18-statistics"><h2>Einsätze vergleichen</h2><label>Auswertung nach<select onchange="RefProStatistics.select(\'group\',this.value)">' +
       opts(Object.entries(dimensions),group) + '</select></label>' + (grouped.length ? table(['Gruppe','Spiele','Geplant','Ø Honorar','Ø Überschuss'],grouped.map(row=>[
         `<button class="stat-link" onclick="RefProStatistics.details('group',${esc(JSON.stringify(row.label))})">${esc(row.label)}</button>`, row.done.length, row.future.length,
         amount(row.actual.averageFee), amount(row.actual.averageSurplus)])) : '<p>In dieser Auswahl liegen keine Einsätze vor.</p>') +
       '</section>';
   }
-  return {calculate,panel,select,details,visibleGames,exportRows:() => selection().rows.map(row => row.game),exportExpenses:() => selection().personal,exportSeason:() => filters.season || ''};
+  return {widgets,configure,calculate,panel,select,details,visibleGames,exportRows:() => selection().rows.map(row => row.game),exportExpenses:() => selection().personal,exportSeason:() => filters.season || ''};
 })();

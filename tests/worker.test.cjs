@@ -66,7 +66,7 @@ test('reconciles delayed browser billing and drops only the legacy estimated pau
   assert.equal(browserDecision(sample,legacy,now).ok,true);
   const settled = finishBrowserLease(browserLease(sample,legacy,now),now+11_000);
   const next = {...sample,checkedAt:now+300_000,usedSeconds:209.4};
-  assert.equal(projectedBrowserSeconds(next,settled),289.4);
+  assert.equal(projectedBrowserSeconds(next,settled),284.4);
   assert.equal(browserDecision({...next,activeSessions:1},settled,next.checkedAt).reason,'inFlight');
   assert.equal(browserDecision({...next,usedSeconds:null},settled,next.checkedAt).reason,'unavailable');
   assert.equal(browserDecision({...next,usedSeconds:466},settled,next.checkedAt).reason,'reserve');

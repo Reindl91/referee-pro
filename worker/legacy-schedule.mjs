@@ -124,7 +124,7 @@ export function mergeLegacyGames(previous, incoming) {
     const finished = old.status === 'Beendet' && row.status !== 'Beendet';
     const end = finished ? old : row;
     const sameScore = end.hs === old.hs && end.as === old.as;
-    games.set(row.key, {...old, ...row, hs:end.hs, as:end.as, status:end.status,
+    games.set(row.key, {...old, ...row, officials:end.officials?.length ? end.officials : old.officials, hs:end.hs, as:end.as, status:end.status,
       finish:end.finish || (sameScore ? old.finish : ''), periods:end.periods || (sameScore ? old.periods : ''),
       overtime:end.overtime || (sameScore ? old.overtime : ''), shootout:end.shootout || (sameScore ? old.shootout : ''),
       report:row.report || old.report, number:row.number || old.number, address:row.address || old.address,

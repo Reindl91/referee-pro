@@ -511,7 +511,7 @@
         if (mail) add('Freigabemails', number(mail.queued) + ' ausstehend · ' + number(mail.sent) +
           ' angenommen · ' + number(mail.failed) + ' fehlgeschlagen');
       } catch { /* Optional outbox migration. */ }
-      add('Geladene App-Version','0.18.0-rc.10');
+      add('Geladene App-Version','0.18.1-beta.1');
       const [db, worker, account, beta] = await Promise.allSettled([
         call('rp17_admin_status'), RefProAuth.service('health'), call('rp17_pull'), call('rp17_beta_overview')
       ]);
@@ -591,6 +591,11 @@
             add('Wettbewerbe · Spielpläne', schedules + ' geladen · ' + (current.length-schedules) + ' offen');
             if (current.length !== competitions.length) add('Archivierte Gruppen ohne laufende Spielplanabrufe', number(competitions.length-current.length));
             add('Wettbewerbe · Ergebnisse', results + ' geprüft · ' + (competitions.length-results) + ' offen');
+            if(progress.background) {
+              const b=progress.background;
+              add('Letzter Hintergrundlauf',date(b.at)+(b.failed?' · Fehler beim Abgleich':' · Cache HTTP '+b.cache));
+              if(b.changed!=null) add('Abgleich mit dem Spielplan',b.changed+' ergänzt · '+b.conflicts+' Versionskonflikte · '+b.missing+' ohne Endstand im Cache · '+b.missingCrew+' ohne Besetzung im Cache · '+b.ambiguous+' zu prüfen');
+            }
             if (progress.pendingResults != null) add('Ergebnisse im gemeinsamen Cache',number(progress.completedResults) +
               ' vollständig · ' + number(progress.pendingResults) + ' nach erwartetem Ende offen');
             if (progress.nextResultsAt) add('Ergebnisprüfung frühestens fällig',date(progress.nextResultsAt));
@@ -722,6 +727,34 @@
       }
       panel.append(...entries);
       list.replaceChildren(panel);
+      const usage = el('section',undefined,'card');
+      const days = el('select'), summary = el('div');
+      days.setAttribute('aria-label','Zeitraum in Tagen');
+      for(const d of [14,7,1]) days.add(new Option(d===1?'Heute':d+' Tage',String(d)));
+      usage.append(el('h3','Nutzung · aktive Konten und App-Aufrufe'),days,summary);
+      list.append(usage);
+      days.onchange = async () => {
+        days.disabled=true;
+        try {
+          const rows=await call('rp181_usage',{p_days:Number(days.value)});
+          const dates=new Map(), people=new Map();
+          for(const row of rows) {
+            const day=dates.get(row.day) || {users:0,opens:0};
+            day.users++; day.opens+=row.opens; dates.set(row.day,day);
+            const person=people.get(row.account) || {...row,opens:0};
+            person.opens+=row.opens; people.set(row.account,person);
+          }
+          summary.replaceChildren(el('p',people.size+' unterschiedliche Konten'));
+          const max=Math.max(1,...Array.from(dates.values(),d=>d.opens));
+          for(const [date,d] of dates) {
+            const bar=el('meter');bar.max=max;bar.value=d.opens;bar.setAttribute('aria-label',date);
+            summary.append(el('p',date+' · '+d.users+' aktiv · '+d.opens+' Aufrufe'),bar);
+          }
+          for(const p of people.values()) summary.append(el('p',(p.name||'Ohne Namen')+' · '+p.opens+' · zuletzt '+new Date(p.latest).toLocaleString('de-DE')));
+        } catch {summary.textContent='Nutzungsstatistik derzeit nicht verfügbar.';}
+        finally {days.disabled=false;}
+      };
+      days.onchange();
     } finally { $('refresh-status').disabled = false; }
   }
 

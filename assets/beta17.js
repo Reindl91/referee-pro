@@ -1,5 +1,5 @@
 globalThis.RP17Beta = (() => {
-  const build = '0.18.0-rc.10';
+  const build = '0.18.1-beta.1';
   const categories = {error:'Fehler melden',idea:'Verbesserung vorschlagen',club:'Fehlender Verein',venue:'Fehlende Eishalle',
     result:'Falsches Spielergebnis',game:'Falsche Spieldaten',sync:'Synchronisationsproblem',other:'Sonstiges'};
   const states = {new:'Neu',review:'In Prüfung',working:'In Bearbeitung',fixed:'Behoben',closed:'Geschlossen'};
@@ -20,7 +20,7 @@ globalThis.RP17Beta = (() => {
 
   function legal() {
     const sections = Object.entries(legalLabels).filter(([key])=>publicInfo.legal?.[key]);
-    show('<h2>Informationen zu RefPro</h2>' +
+    show('<h2>Informationen zu RefPro</h2><p>Interne Nutzungsstatistik – aktive Administratoren sehen je Konto die Anzahl angemeldeter App-Aufrufe und den letzten Aufruf für 14 Kalendertage. Dabei werden keine Spiel-, Finanz- oder Coachingdaten erfasst.</p>' +
       (!publicInfo.legal?.privacy?.trim() ? '<p>Die Datenschutzerklärung ist derzeit nicht abrufbar.</p>' : '') + sections.map(([key,label])=>'<h3>' + label +
       '</h3><div class="rp17-legal-text">' + esc(publicInfo.legal[key]) + '</div>').join('') +
       '<button class="secondary" onclick="closeModal()">Schließen</button>');
@@ -30,8 +30,17 @@ globalThis.RP17Beta = (() => {
     return '<button class="secondary" type="button" onclick="RP17Beta.legal()">Impressum und Datenschutz</button>';
   }
 
+  const recorded = new Set();
+  function recordOpen() {
+    const uid = currentAccount?.id;
+    if (!uid || recorded.has(uid) || !enabled() || !RP17.active() || document.visibilityState!=='visible' || !navigator.onLine) return;
+    recorded.add(uid);
+    RefProAuth.request('rp181_open',{p_event:crypto.randomUUID()}).catch(()=>{});
+  }
+  document.addEventListener('visibilitychange',recordOpen);
   function activity(state) {
     if (!enabled() || !RP17.active() || !navigator.onLine || !['ok','offline','error','conflict'].includes(state)) return;
+    recordOpen();
     const now = Date.now();
     if (now-lastActivity<60_000 || state===lastState && now-lastActivity<15*60_000) return;
     lastState = state;

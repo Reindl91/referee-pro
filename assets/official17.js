@@ -256,7 +256,7 @@ globalThis.RefProOfficial = (() => {
     const updated = [];
     for (const game of originals) {
       let next = game;
-      if (eligible(game) || game.linkImport17) {
+      if (eligible(game) || game.linkImport17 || game.officialKey17 && current().byKey.has(game.officialKey17)) {
         const answer = candidates(game);
         if (answer.state === 'matched' && !RefProSchedule.claimed(answer.row, game.id, updated)) next = review(game, answer.row);
         else if (eligible(game)) {

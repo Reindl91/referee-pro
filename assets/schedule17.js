@@ -246,7 +246,8 @@ globalThis.RefProSchedule = (() => {
       if (proposed.fee != null || game.feeSource) Object.assign(next, proposed);
     }
     if (game.historyOfficial17 && row.status) next.deb16.officialStatus = row.status;
-    const correction = game.linkImport17 && row.status === 'Beendet' && complete({...game,result15:{...row,
+    if (row.status==='Beendet' && row.officials?.length) next.officials181 = row.officials;
+    const correction = (game.linkImport17 || game.officialKey17===row.key) && row.status === 'Beendet' && complete({...game,result15:{...row,
       source:row.report,officialComplete17:row.complete}});
     if ((!complete(game) || correction) && !game.resultManual15 && row.status !== 'Geplant' &&
         (!game.historyOfficial17 || row.status === 'Beendet') &&

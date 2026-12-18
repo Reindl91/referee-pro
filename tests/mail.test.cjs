@@ -21,3 +21,22 @@ test('all Auth subjects and templates render the approved RefPro design and no o
   assert.throws(() => buildMailTemplates('https://user:password@test-refpro.example.invalid'), /without a path or credentials/);
   assert.throws(() => buildMailTemplates('http://test-refpro.example.invalid'), /HTTPS/);
 });
+
+test('181: signed inbox events only, deduplicated and without original metadata',async()=>{
+ const {receive,notify}=await import('../worker/inbox181.mjs');
+ const {createHmac}=require('node:crypto'), sent=[], prior=global.fetch;
+ const cache=new Map(),storage={get:k=>cache.get(k),put:(k,v)=>cache.set(k,v),transaction:f=>f(storage)};
+ const env={RP181_SIGNING_SECRET:'whsec_'+btoa('fixture'),RP181_INBOX:'true',RP181_SEND_KEY:'fixture',
+  RP181_MAIL_LIMIT:'2',RP181_CONFIRMED_OUTLOOK:'fixture@example.invalid',BUDGET:{idFromName:s=>s,get:()=>({fetch:(_,o)=>notify(storage,env,o.body)})}};
+ const body=JSON.stringify({type:'email.received',data:{to:['kontakt@ref-pro.de'],from:'private@example.invalid',subject:'private',email_id:crypto.randomUUID()}});
+ const ts=Math.floor(Date.now()/1000), sig=createHmac('sha256','fixture').update('id.'+ts+'.'+body).digest('base64');
+ const run=signature=>receive(new Request('https://example.invalid',{method:'POST',body,headers:{'svix-id':'id','svix-timestamp':ts,'svix-signature':'v1,'+signature}}),env);
+ try {
+   global.fetch=async(_,o)=>{sent.push(o.body);return Response.json({});};
+   assert.equal((await run('bad')).status,401);
+   assert.equal((await run(sig)).status,204);
+   assert.equal((await run(sig)).status,204);
+   assert.equal(sent.length,1);
+   assert.ok(!sent[0].includes('private'));
+ }finally{global.fetch=prior;}
+});

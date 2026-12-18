@@ -85,3 +85,24 @@ test('folds a sparse historical row into the same official EasyRef game and prot
   assert.equal(selected.games[0].game.fee,70);
   assert.equal(selected.games[0].game.paid,true);
 });
+
+test('181: report, backfill, final correction and shared assignments',async()=>{
+  const {readSheet}=await import('../worker/report181.mjs');
+  const {changesFor}=await import('../worker/backfill181.mjs');
+  const link='https://deb-online.live/spielbericht/?gameId=a87654b3-2b33-4f68-9880-55f6abc3bedb';
+  const sheet=['6 : 2','Team A','Spiel beendet','Team B','Spielstand','3:0','2:1','1:1','0:0','Geplantes Datum','13.12.26','Geplante Uhrzeit','18:45','1. Schiedsrichter','Meier F','2. Schiedsrichter','Ich','1. Linienrichter','Test A','2. Linienrichter','Test B'].join('\n');
+  const row=readSheet(sheet,link);
+  assert.equal(row.officials.length,4);
+  assert.equal(readSheet(sheet.replace('6 : 2','6 : 1'),link),null);
+  const g={id:'a',date:row.date,officialKey17:row.key,officialId15:row.id,paid:true,fee:71};
+  const patch=changesFor([g],archive([row]),Date.now()).a;
+  assert.equal(patch.result15.hs,6);
+  assert.equal(patch.fee,undefined);
+  require('../assets/statistics18.js');
+  const rank=RefProStatistics.ranking([{...g,...patch},{...g,...patch},{id:'b',date:g.date,colleagues:'HSR: Meier F; HSR: Meier F'}],{name:'Ich'});
+  assert.equal(rank.length,3);
+  assert.equal(rank[0].matches.length,2);
+  const next=RefProScheduleData.resultDue(row,0,Date.parse('2026-12-13T21:00Z'));
+  assert.equal(new Date(next).toISOString(),'2026-12-14T07:00:00.000Z');
+  assert.equal(RefProScheduleData.resultDue(row,next,next),Infinity);
+});

@@ -66,6 +66,18 @@ globalThis.RefProScheduleData = (() => {
     const shootout = pair(input.shootout) || (finish === 'Penaltyschießen' && scores.length >= 4 ? scores.at(-1) || '' : '');
     return {hs, as, status, finish, periods, overtime, shootout, complete: input.complete === true};
   }
+  function crew(input) {
+    const people = new Map();
+    for (const raw of Array.isArray(input) ? input.slice(0,12) : []) {
+      const name = text(raw?.name,100).normalize('NFC').replace(/\s+/g,' ');
+      const role = /^(H|HSR|referee|Hauptschiedsrichter)$/i.test(raw?.role) ? 'HSR' :
+        /^(L|LSR|linesman|linesperson|Linienrichter)$/i.test(raw?.role) ? 'LSR' : '';
+      if (!name) continue;
+      const key = id(raw.id) ? 'id:'+id(raw.id) : 'name:'+name.toLowerCase();
+      if (!people.has(key)) people.set(key,{name,role,id:id(raw.id)});
+    }
+    return [...people.values()];
+  }
   function row(input) {
     if (!input || typeof input !== 'object') return null;
     const report = url(input.report || input.source, 'report');
@@ -86,7 +98,7 @@ globalThis.RefProScheduleData = (() => {
       homeAliases:names(input.homeAliases), awayAliases:names(input.awayAliases), homeClub:id(input.homeClub), awayClub:id(input.awayClub),
       league, org, age:/^(?:U\s?\d{1,2}|Senioren|Frauen)$/i.test(age) ? age.toUpperCase().replace(/\s/g, '') : '',
       division, phase:text(input.phase, 80), number:text(String(input.number ?? ''), 50),
-      venue:text(input.venue), city:text(input.city, 80), address:text(input.address,260), report, scheduleSource:schedule, ...result(input)};
+      venue:text(input.venue), city:text(input.city, 80), address:text(input.address,260), report, officials:crew(input.officials ?? input.referees), scheduleSource:schedule, ...result(input)};
   }
   function coverage(input) {
     const from = day(input?.from), to = day(input?.to);
@@ -140,13 +152,21 @@ globalThis.RefProScheduleData = (() => {
   }
   // The competition results request is shared by all assignments and referees.
   function resultDue(game, last, now) {
-    if (!time(game.time) || ['Beendet','Abgesagt','Abgebrochen','Verschoben'].includes(game.status)) return Infinity;
+    if (['Abgesagt','Verschoben'].includes(game.status)) return Infinity;
+    if (!time(game.time)) return day(game.date) && game.date < berlinDay(now) ? (last || 0)+86400000 : Infinity;
     const end = expectedEndAt(game);
-    if (!Number.isFinite(end) || now > end + 7 * 86400_000) return Infinity;
+    if (!Number.isFinite(end)) return Infinity;
+    if (game.status==='Beendet' && game.report && Number.isInteger(game.hs) && Number.isInteger(game.as) &&
+        (game.complete || game.periods?.split(' · ').length>=3)) {
+      const tomorrow = new Date(Date.parse(berlinDay(end)+'T00:00:00Z')+86400000).toISOString().slice(0,10);
+      const review = startAt({date:tomorrow,time:'08:00'});
+      return last >= review ? Infinity : review;
+    }
+    if (now > end + 7 * 86400_000) return (last || 0)+86400000;
     if (now < end) return end;
     const age = now - end;
     const interval = age < 2 * 3600_000 ? 15 * 60_000 : age < 86400_000 ? 3600_000 : 6 * 3600_000;
-    return Math.max(end, (last || 0) + interval);
+    return last < end || !last ? end : last + interval;
   }
-  return {day, time, url, row, feed, coverage, gameLink, linkMatches, localOfficialId, berlinDay, startAt, expectedEndAt, resultPhase, resultDue};
+  return {crew, day, time, url, row, feed, coverage, gameLink, linkMatches, localOfficialId, berlinDay, startAt, expectedEndAt, resultPhase, resultDue};
 })();

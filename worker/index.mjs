@@ -1,3 +1,6 @@
+import {browserSheet} from './report181.mjs';
+import {receive,notify} from './inbox181.mjs';
+import {backfill} from './backfill181.mjs';
 import '../assets/schedule-data17.js';
 import '../assets/address17.js';
 import '../assets/arenas17.js';
@@ -485,15 +488,15 @@ async function refreshBrowserSchedule(storage, env, previous, now, settings, pri
       const tasks = [{source, mode:'schedule', key:url, due:Math.max((sources[url] ?? 0) + scheduleInterval, failed[url] ?? 0)}];
       const wanted = priorityWeight(url, 'results');
       const waiting = openSources.has(url);
-      const upcomingEnd = (wanted || recent.has(url)) ? Math.min(Infinity,...matches.filter(game=>game.scheduleSource===url && missingFinal(game))
-        .map(game=>RefProScheduleData.resultDue(game,results[url],now))) : Infinity;
+      const upcomingEnd = Math.min(Infinity,...matches.filter(game=>game.scheduleSource===url)
+        .map(game=>RefProScheduleData.resultDue(game,results[url],now)));
       // Upcoming schedules can exclude finished games. Load the historical result feed
       // once when a source is first cached, independently of any future kickoff.
       const needsHistory = !results[url];
       if (sources[url] && (needsHistory || waiting || Number.isFinite(upcomingEnd))) {
         const key = 'results:' + url;
         const interval = wanted || recent.has(url) ? 4*3600_000 : legacyDay;
-        const normalDue = needsHistory ? sources[url] : waiting ? results[url]+interval : Infinity;
+        const normalDue = needsHistory ? sources[url] : Infinity;
         tasks.push({source, mode:'results', key, due:Math.max(sources[url],Math.min(normalDue,upcomingEnd), failed[key] ?? 0)});
       }
       return tasks;
@@ -680,7 +683,7 @@ export class Budget {
         ...(info.issues?.['results:' + url] ? {resultIssue:info.issues['results:' + url]} : {})};
     }) ?? [];
     const newest = values => Math.max(0, ...Object.values(values ?? {})) || null;
-    return response({upstream:info.upstream ?? null, scheduleAt:feed ? info.checked ?? null : newest(info.sources), resultsAt:newest(info.results),
+    return response({background:await this.storage.get('monitor181') ?? null,upstream:info.upstream ?? null, scheduleAt:feed ? info.checked ?? null : newest(info.sources), resultsAt:newest(info.results),
       pendingResults:info.pendingResults ?? null, completedResults:info.completedResults ?? null,
       nextResultsAt:info.nextResultsAt ?? null, loadedGames:info.loadedGames ?? 0, windowTrimmed:info.windowTrimmed ?? 0,
       activeUntil:info.activeUntil ?? null, nextAt:alarm ?? null, competitions,
@@ -858,6 +861,31 @@ export class Budget {
     return response({windows,nextAt:nextAt ?? null});
   }
 
+  async sheet(url) {
+    const link=RefProScheduleData.gameLink(url);
+    if(!link || this.env.RP181_REPORTS!=='true' || this.env.DEB_ACCESS_ENABLED!=='true') return response({game:null});
+    const key='sheet181:'+link.id, now=Date.now();
+    const saved=await this.storage.get(key);
+    if(saved?.expires>now) return response({game:saved.game});
+    const lease=await budget(this.env,'browser-start');
+    if(!lease.ok) return response({game:null,pause:lease.reason});
+    let started=false,uncertain=false;
+    try {
+      await reserve(this.env,'deb',{id:sharedScheduleAccount});
+      started=true;
+      const game=await browserSheet(this.env,link.url);
+      const expires=now+(game?.officials?.length>=2 ? 86400000 : 6*3600000);
+      await this.storage.put(key,{game,expires});
+      return response({game});
+    } catch {
+      uncertain=started;
+      if(started) await this.storage.put(key,{game:null,expires:now+3600000});
+      return response({game:null});
+    } finally {
+      await budget(this.env,'browser-finish',{leaseId:lease.leaseId,started,uncertain}).catch(()=>{});
+    }
+  }
+
   async gameLink(body) {
     const link = RefProScheduleData.gameLink(body.url);
     if (!link) return response({state:'invalid'},400);
@@ -879,6 +907,10 @@ export class Budget {
       const games = cached.filter(row => RefProScheduleData.linkMatches(link,row));
       if (games.length === 1) return response({state:'matched', game:games[0], checked:info.checked});
       if (cached.length) return response({state:'conflict'});
+    }
+    if(this.env.RP181_REPORTS==='true' && body.weight){
+      const {game}=await (await this.sheet(link.url)).json();
+      if(game) return response({state:'matched',game,checked:Date.now()});
     }
     const match = body.source;
     if (match && !info.issues?.[match] && !info.issues?.['results:'+match] && body.weight &&
@@ -934,6 +966,8 @@ export class Budget {
 
   async fetch(request) {
     const action = new URL(request.url).pathname;
+    if(action==='/monitor181') {await this.storage.put('monitor181',await request.json());return response({ok:true});}
+    if(action==='/mail-notice')return notify(this.storage,this.env,await request.text());
     if (action === '/official-schedule' && request.method === 'GET') return this.schedule(request);
     if (action === '/official-schedule-status' && request.method === 'GET') return this.scheduleStatus();
     if (['/official-schedule-cached','/official-schedule-read'].includes(action) && request.method === 'GET') {
@@ -946,6 +980,7 @@ export class Budget {
       }) : response({games:[]});
     }
     const body = await request.json();
+    if (action === '/official-sheet') return this.sheet(body.url);
     if (action === '/official-history') return this.history(body);
     if (action === '/official-game-link') return this.gameLink(body);
     if (action === '/venues-public' || action === '/venues-review') {
@@ -1209,6 +1244,21 @@ async function finalizeDeletion(request,env,user) {
 
 export default {
   async scheduled(_event, env) {
+    if (env.RP181_BACKGROUND === 'true' && env.DEB_ACCESS_ENABLED === 'true' && env.BUDGET &&
+        configuredPlan(env) && env.DEB_UPSTREAM_TOKEN && !asHttps(env.DEB_FEED_URL)) {
+      try {
+        const queue = env.BUDGET.get(env.BUDGET.idFromName(browserScheduleCacheName));
+        const res = await queue.fetch('https://budget.invalid/official-schedule');
+        await res.body?.cancel();
+        if (!res.ok) console.warn('refpro.schedule',res.status);
+        const status={at:_event.scheduledTime,cache:res.status};
+        try {
+          if (env.RP181_BACKFILL === 'true' && env.SUPABASE_BETA_STORAGE_KEY)
+            Object.assign(status,await backfill(queue,deletionClient(env),_event.scheduledTime,env.RP181_REPORTS==='true'));
+        } catch {status.failed=true;}
+        await queue.fetch('https://budget.invalid/monitor181',{method:'POST',body:JSON.stringify(status)});
+      } catch { console.warn('refpro.schedule unavailable'); }
+    }
     if (!env.SUPABASE_BETA_STORAGE_KEY) return;
     if (approvalMailConfigured(env)) {
       try { await sendApprovalMail(env,deletionClient(env),async () => {
@@ -1221,6 +1271,10 @@ export default {
       const result = await cleanDocuments(env);
       if (!result.done) console.warn('refpro.document_cleanup awaiting storage confirmation');
     } catch { console.warn('refpro.document_cleanup will retry'); }
+    if (env.RP181_USAGE === 'true' && new Date(_event.scheduledTime).getUTCMinutes()===0) {
+      try { await deletionClient(env)('/rest/v1/rpc/rp181_purge',{admin:true,body:{}}); }
+      catch { console.warn('refpro.usage retention failed'); }
+    }
     // A daily batch keeps the operational records separate from long-lived admission counters.
     if (new Date(_event.scheduledTime).getUTCHours() === 3 && new Date(_event.scheduledTime).getUTCMinutes() === 0) {
       try {
@@ -1233,6 +1287,7 @@ export default {
       const url = new URL(request.url);
       const endpoint = url.pathname.replace(/^\/api\/refpro\//, '');
       const [service, mode] = endpoint.split('/');
+      if(endpoint==='inbox/resend')return await receive(request,env);
       const user = await profile(request, env);
       if (endpoint === 'logos' && request.method === 'POST') return await provisionLogos(request, env, {jsonBody, response, requireValue, boundedBody});
       if (endpoint === 'calendar' && request.method === 'POST') return await calendar(request, env, user);

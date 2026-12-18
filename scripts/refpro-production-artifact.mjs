@@ -23,8 +23,8 @@ export async function stageProduction(output,publishable) {
   for (const path of versionFiles) {
     const file=join(pages,path);
     const original=await readFile(file,'utf8');
-    if (!original.includes('0.18.0-rc.10')) throw new Error('Unexpected base version in '+path);
-    await writeFile(file,original.replaceAll('0.18.0-rc.10','0.18.0'));
+    if (!original.includes('0.18.1-beta.1')) throw new Error('Unexpected base version in '+path);
+    await writeFile(file,original.replaceAll('0.18.1-beta.1','0.18.1'));
   }
   await writeFile(join(pages,'assets/config17.js'),
     'globalThis.RefProConfig = Object.freeze('+JSON.stringify({supabase:project,publishableKey:publishable,

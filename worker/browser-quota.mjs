@@ -80,14 +80,16 @@ export function reconcileUsage(reading, state = {}) {
   const sameDay = state.usageDay === reading.resetAt;
   const sampleUsed = sameDay ? Math.max(state.sampleUsed ?? reading.usedSeconds, reading.usedSeconds) : reading.usedSeconds;
   const observed = sampleUsed - (sameDay ? state.sampleUsed ?? sampleUsed : sampleUsed);
-  const pending = Math.max(0, (sameDay ? state.pendingSeconds ?? 0 : 0) - observed);
+  // A lost completion must be charged conservatively once the lease expires.
+  const lost = state.leaseId && state.inFlightUntil <= reading.checkedAt ? estimatedSeconds : 0;
+  const pending = Math.max(0, (sameDay ? (state.pendingSeconds ?? 0) + lost : 0) - observed);
   return {sampleUsed,pendingSeconds:pending};
 }
 
 export function projectedBrowserSeconds(reading, state = {}) {
   if (reading.usedSeconds === null) return null;
   const {sampleUsed,pendingSeconds} = reconcileUsage(reading,state);
-  return sampleUsed + pendingSeconds + (state.inFlightUntil > reading.checkedAt ? estimatedSeconds : 0) + estimatedSeconds;
+  return sampleUsed + pendingSeconds + (state.leaseId && state.inFlightUntil > reading.checkedAt ? estimatedSeconds : 0) + estimatedSeconds;
 }
 
 export function browserLease(reading, state, now = Date.now()) {
@@ -100,5 +102,5 @@ export function finishBrowserLease(state, now = Date.now(), uncertain = false, s
   const elapsed = Math.ceil(Math.max(0, now - state.startedAt) / 1000);
   return {...state, inFlightUntil:uncertain ? state.inFlightUntil : 0, leaseId:null, finishedAt:now,
     lastDurationSeconds:started ? elapsed : state.lastDurationSeconds,
-    pendingSeconds:(state.pendingSeconds ?? 0) + (started ? Math.min(estimatedSeconds, elapsed + (uncertain ? 25 : 5)) : 0)};
+    pendingSeconds:(state.pendingSeconds ?? 0) + (started ? uncertain ? estimatedSeconds : Math.min(estimatedSeconds, elapsed) : 0)};
 }
