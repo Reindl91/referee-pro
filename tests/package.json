@@ -1,0 +1,14 @@
+{
+  "name": "refpro-017-tests",
+  "private": true,
+  "scripts": {
+    "test": "node --test data.test.cjs import.test.cjs history-match.test.cjs season.test.cjs schedule.test.cjs sql.test.cjs worker.test.cjs mail.test.cjs contact.test.cjs release18.test.cjs owner-review.test.cjs beta-updates.test.cjs",
+    "test:transfer": "node --test transfer18.test.mjs transfer18-handover.test.mjs transfer18-ui.test.mjs transfer18-pair.test.mjs transfer18-cutoff.test.mjs publication18.test.mjs provider18.test.mjs channel18.test.mjs freeze18.test.mjs download18.test.mjs",
+    "browser": "node --test browser.test.cjs"
+  },
+  "devDependencies": {
+    "@electric-sql/pglite": "0.3.14",
+    "openpgp": "6.3.3",
+    "playwright": "1.62.1"
+  }
+}

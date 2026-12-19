@@ -1,0 +1,50 @@
+{
+  "retrievedOn": "2026-12-15",
+  "sourceUrl": "https://deb-online.live/liga/lev/bev/senioren/?divisionId=21620",
+  "divisionId": "21620",
+  "games": [
+    {
+      "id": "1e893e09-33e5-476a-a8fd-ec81367b3bab",
+      "cells": [
+        "18.12.2026",
+        "19:00",
+        "18.12.202619:00",
+        "EHC Waldkraiburg „Die Löwen“",
+        "WKB",
+        "",
+        ":",
+        "",
+        "EAS",
+        "EA im TSV Schongau",
+        "Waldkraiburg - Raiffeisen Arena",
+        "",
+        ""
+      ],
+      "status": "Spielplan",
+      "divisionId": "21620",
+      "source": "https://deb-online.live/spielbericht/?gameId=1e893e09-33e5-476a-a8fd-ec81367b3bab&divisionId=21620"
+    },
+    {
+      "id": "19b333aa-3702-4e94-8c3c-62932f6fa382",
+      "cells": [
+        "13.12.2026",
+        "EHC Königsbrunn",
+        "KÖN",
+        "",
+        "6",
+        ":",
+        "1",
+        "",
+        "",
+        "ESCD",
+        "ESC Dorfen",
+        "(1:1,4:0,1:0)",
+        "",
+        ""
+      ],
+      "status": "Beendet",
+      "divisionId": "21620",
+      "source": "https://deb-online.live/spielbericht/?gameId=19b333aa-3702-4e94-8c3c-62932f6fa382&divisionId=21620"
+    }
+  ]
+}

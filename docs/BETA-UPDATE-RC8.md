@@ -1,0 +1,3 @@
+# RefPro 0.18.0-rc.8
+
+RP-012: Unter Spiel hinzufügen → Über Spiel-Link hinzufügen einen offiziellen DEB-LIVE-Spielbericht einfügen, Einsatzdaten kontrollieren und speichern. DEB- und BEV-Quellen verwenden den gemeinsamen Cache und die bestehende begrenzte Warteschlange. Bestehende Spiele können geöffnet werden; persönliche Daten bleiben erhalten. Die Statistik-Korrektur aus rc.7 ist enthalten. Keine neue Datenbankmigration. Die vorhandenen rc.6-Schemaberechtigungen werden erneut geprüft. Live-Funktionsabnahme mit berechtigtem Konto und realem iPhone bleibt erforderlich. Details: [RP-012](RP-012-SPIEL-LINK.md).

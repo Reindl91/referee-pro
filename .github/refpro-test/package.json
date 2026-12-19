@@ -1,0 +1,7 @@
+{
+  "name": "refpro-test-deployment",
+  "private": true,
+  "devDependencies": {
+    "wrangler": "4.172.1"
+  }
+}

@@ -1,0 +1,50 @@
+name: RefPro isolated branch CI
+on:
+  push:
+    branches:
+      - feature/refpro-beta-invite-email
+      - feature/rp-001-005
+      - feature/refpro-rp006-011
+      - feature/rp-012-game-link
+      - feature/rp-013-excel-release
+      - feature/rp-014-history-fetch
+      - feature/refpro-018-release-preparation
+permissions:
+  contents: read
+jobs:
+  test:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@34e114876b0b11c390a56381ad16ebd13914f8d5
+        with:
+          persist-credentials: false
+      - uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020
+        with:
+          node-version: '24.22.3'
+      - run: npm --prefix tests ci --ignore-scripts --no-audit --no-fund
+      - run: npm --prefix tests test
+      - name: Validate the isolated Worker bundle
+        if: github.ref == 'refs/heads/feature/rp-012-game-link' || github.ref == 'refs/heads/feature/rp-013-excel-release' || github.ref == 'refs/heads/feature/rp-014-history-fetch' || github.ref == 'refs/heads/feature/refpro-018-release-preparation'
+        run: |
+          npm --prefix .github/refpro-test ci --ignore-scripts --no-audit --no-fund
+          node .github/refpro-test/node_modules/wrangler/bin/wrangler.js deploy --dry-run --config worker/wrangler.test.toml --outdir "$RUNNER_TEMP/refpro-worker"
+      - name: Verify the beta update on desktop and a mobile viewport
+        if: github.ref != 'refs/heads/feature/refpro-beta-invite-email'
+        run: |
+          export REFPRO_CHROMIUM="$(command -v google-chrome || command -v chromium)"
+          set +e
+          node --test --test-reporter=tap tests/browser.test.cjs | tee "$RUNNER_TEMP/refpro-browser.tap"
+          result=${PIPESTATUS[0]}
+          if [ "$result" -ne 0 ]; then
+            node --input-type=module - "$RUNNER_TEMP/refpro-browser.tap" <<'JS'
+          import {readFileSync} from 'node:fs';
+          const clean = text => text.replace(/%/g, '%25').replace(/[\r\n]+/g, ' ');
+          const report = readFileSync(process.argv[2], 'utf8');
+          for (const failed of report.matchAll(/^not ok \d+ - (.+)\n([\s\S]*?)(?=^# Subtest:|^1\.\.|$(?![\s\S]))/gm)) {
+            const line = failed[2].match(/tests\/browser\.test\.cjs:(\d+):\d+/g)?.at(-1)?.split(':')[1] ?? '1';
+            console.log('::error file=tests/browser.test.cjs,line=' + line + '::' + clean(failed[1]));
+          }
+          JS
+          fi
+          exit "$result"

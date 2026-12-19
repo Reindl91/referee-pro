@@ -1,0 +1,13 @@
+name = "refpro-inbound-notice"
+main = "notify181.mjs"
+compatibility_date = "2026-01-10"
+workers_dev = false
+preview_urls = false
+[observability]
+enabled = false
+[[durable_objects.bindings]]
+name = "NOTICES"
+class_name = "Notices"
+[[migrations]]
+tag = "notice-v1"
+new_sqlite_classes = ["Notices"]

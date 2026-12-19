@@ -1,0 +1,247 @@
+import test from 'node:test';
+import assert from 'node:assert/strict';
+import {createHash} from 'node:crypto';
+import {createRequire} from 'node:module';
+import {PGlite} from '@electric-sql/pglite';
+import {stageLibrary,insertLibrary,requireCompleteLibrary} from '../scripts/update181/library.mjs';
+const require=createRequire(import.meta.url);
+for(const name of ['data17','address17','clubs17-data','catalog17-data','clubs17','schedule-data17','fees17','schedule17','history-match17','import-core17','import-workbook17','home181','crew181'])require('../assets/'+name+'.js');
+const content=RefProClubs.withDefaults(require('../data/content.json'));
+test('single-cell Excel game, officials and financial lock',()=>{
+  const sheet=RefProWorkbook.sheetSetup({name:'Spiele',rows:[['Spiel','HSR 1','LSR','Honorar'],['U17-Spiel in Garmisch am 13.10.2026','Beispiel, Eva','Tim Test','88,50']]});
+  const {game,problems}=RefProImport.parseRow(sheet.rows[1],sheet.mapping,{headings:sheet.rows[0],today:'2026-12-19',content});
+  assert.deepEqual(problems,[]);
+  assert.equal(game.date,'2026-10-13');
+  assert.match(game.city,/Garmisch/);
+  assert.equal(game.league,'U17');
+  assert.equal(game.colleagues,'HSR Eva Beispiel; LSR Tim Test');
+  assert.equal(game.fee,88.5); assert.equal(game.feeLocked,true);
+});
+test('role-aware schedule, corrections, team officials excluded, unique played assignments',t=>{
+  const {official}=require('./fixtures/deb-live-easyref-2026-12-10.json').cases[0];
+  const row=RefProScheduleData.row({...official,report:'https://deb-online.live/spielbericht/?gameId='+official.id,scheduleSource:official.schedule,officials:[{name:'Eva Beispiel',role:'referee'},{name:'Eva Beispiel',role:'HSR'},{name:'A B',role:'coach'},{name:'Test Self',role:'HSR'}],linesmen:['Jörg Muster']});
+  assert.equal(row.officials.length,3);
+  const base={date:row.date,home:row.home,away:row.away,fee:27,paid:true};
+  assert.equal(RefProSchedule.apply(base,row,content).colleagues,undefined);
+  assert.equal(RefProCrew.teammates(row,'Not Listed'),'');
+  assert.equal(RefProCrew.teammates({...row,officials:[...row.officials,{name:'Self Test',role:'LSR'}]},'Test Self'),'');
+  const prior=globalThis.db;
+  t.after(()=>{if(prior===undefined)delete globalThis.db;else globalThis.db=prior});
+  globalThis.db={profile:{name:'Self Test'}};
+  assert.equal(RefProSchedule.apply({...base,status:'Abgebrochen'},row,content).colleagues,undefined);
+  assert.equal(RefProSchedule.apply(base,{...row,report:''},content).colleagues,undefined);
+  const game=RefProSchedule.apply(base,row,content);
+  assert.equal(game.colleagues,'HSR Eva Beispiel; LSR Jörg Muster');
+  assert.equal(RefProSchedule.crew({...game,colleagues:'edited'},row).colleagues,'edited');
+  assert.equal(RefProSchedule.crew({...game,colleagues:'',crewManual181:true},row).colleagues,'');
+  assert.equal(RefProSchedule.crew({...base,date:'2025-10-13'},row).colleagues,undefined);
+  const stats=RefProCrew.ranking([game,game,{id:'x',colleagues:'LSR Muster, Joerg'}],'Beispiel Eva');
+  assert.equal(stats.length,1);assert.equal(stats[0].LSR,2);
+  assert.equal(game.fee,27);
+});
+test('no individual report requests for duplicates, disputed games or abandoned matches',async()=>{
+ const {backfill}=await import('../worker/backfill181.mjs');
+ const {official}=require('./fixtures/deb-live-easyref-2026-12-10.json').cases[0];
+ const row={...official,status:'Beendet',hs:1,as:0,periods:'1:0 · 0:0 · 0:0',report:'https://deb-online.live/spielbericht/?gameId='+official.id};
+ const base={id:'a',date:row.date,officialId15:row.id};
+ for(const games of [[base,{...base,id:'b'}],[{...base,officialRecheck17:true}],[{...base,status:'Abgebrochen'}]]){
+   const queue={fetch:async url=>{
+     assert.ok(url.endsWith('schedule-cached'));
+     return Response.json({games:[row]});
+   }};
+   const result=await backfill(queue,async path=>{
+     assert.ok(path.endsWith('candidates'));
+     return [{games,reports:true,self:'Test Self'}];
+   },Date.now(),true);
+   assert.equal(result.changed,0);
+ }
+});
+test('home widget order always enumerates stable ids',()=>{
+ assert.deepEqual(RefProHome.settings({home181:{order:[2,2,1,8],hidden:[0,'x']}}),{order:[2,1,0,3],hidden:[0]});
+});
+test('library drafts are pinned, idempotent and preserve edited content and publication',async()=>{
+ const db=await PGlite.create();
+ try {
+  await db.exec('create schema rp17_private; create table rp17_private.library_entries (id uuid primary key, content jsonb, attachment bytea)');
+  const pins=['link','confirmed','review','review'].map((type,i)=>({type,id:crypto.randomUUID(),digest:String(i)}));
+  const rows=pins.map(({id,digest},i)=>({id,digest,content:{scope:'DEB',published:true,...(i?{kind:'contact',mobile:'0000000'+i,title:'Test '+i}:{kind:'link',title:'Spielnotiz',url:'https://survey.questionstar.com/demo'})}}));
+  const src={query:async()=>({rows})};
+  const bytes=Buffer.from('%PDF-1.4 test'),sha256=createHash('sha256').update(bytes).digest('hex');
+  const drafts=await stageLibrary(src,pins,[{bytes,sha256}]);
+  assert.throws(()=>requireCompleteLibrary(drafts));
+  assert.match(drafts[4].content.title,/SpD-Zusatzmeldung/);
+  const fake=await stageLibrary(src,pins,Array(3).fill({bytes,sha256}));
+  assert.throws(()=>requireCompleteLibrary(fake));
+  assert.equal((await db.transaction(tx=>insertLibrary(tx,drafts))).inserted,5);
+  await db.exec("update rp17_private.library_entries set content=content||'{\"title\":\"edited\",\"published\":true}' where content->>'kind'='link'");
+  assert.equal((await db.transaction(tx=>insertLibrary(tx,drafts))).skipped,5);
+  assert.equal((await db.query("select count(*) n from rp17_private.library_entries where content->>'published'='true' and content->>'title'='edited'")).rows[0].n,1);
+  await assert.rejects(stageLibrary(src,pins,[{bytes,sha256:'wrong'}]));
+  rows[1].digest='changed';await assert.rejects(stageLibrary(src,pins,[]));
+ }finally{await db.close()}
+});
+test('authorized calendar only takes explicit roles and cannot replace local corrections',()=>{
+ require('../assets/easyref17.js');
+ const names=RefProCrew.calendar('HSR: Eva Beispiel\nLSR 1: Test, Tim\nLSR 2: Jörg Muster\nE-Mail: private@example.invalid','Tim Test');
+ assert.deepEqual(names,{colleagues:'HSR Eva Beispiel; LSR Jörg Muster'});
+ assert.deepEqual(RefProCrew.calendar('Kollegin Eva Beispiel ist dabei',''),{});
+ const row={uid:'demo',home:'A',away:'B',date:'2026-10-13',status:'Eingeteilt',sequence17:2,...names};
+ const game={id:'x',calendarUid:'demo',home:'A',away:'B',date:row.date,status:'Absolviert',fee:66,paid:true};
+ const plan=g=>RefProEasyRef.plan([row],[g],content,()=>null,()=>true);
+ const updated=RefProEasyRef.apply(plan(game),[game],null,content).games[0];
+ assert.equal(updated.colleagues,names.colleagues);assert.equal(updated.fee,66);
+ assert.equal(plan({...game,crewManual181:true,colleagues:'Korrektur'})[0].patch?.colleagues,undefined);
+});
+test('scoped pre-update snapshot decrypts and rejects corrupt storage before writes',async()=>{
+ const {snapshotScope,hash}=await import('../scripts/update181/preflight.mjs');
+ const pgp=await import('openpgp');
+ const {privateKey,publicKey}=await pgp.generateKey({type:'ecc',curve:'curve25519Legacy',userIDs:[{name:'Synthetic test'}]});
+ const fixture={query:async sql=>sql.includes('legal,registration')?{rows:[{legal:{privacy:'Example'},registration:'closed'}]}:{rows:[{content:{published:false},pdf:'fixture'}]}};
+ let bytes;
+ const vault={putIfAbsent:async(digest,data)=>{bytes=data},read:async()=>bytes};
+ const info=await snapshotScope(fixture,pgp,publicKey,hash(publicKey),vault);
+ assert.equal(hash(bytes),info.digest);
+ const restored=await pgp.decrypt({message:await pgp.readMessage({binaryMessage:bytes}),decryptionKeys:await pgp.readPrivateKey({armoredKey:privateKey})});
+ assert.equal(JSON.parse(restored.data).library[0].pdf,'fixture');
+ await assert.rejects(snapshotScope(fixture,pgp,publicKey,hash(publicKey),{...vault,read:async()=>bytes.slice(0,-1)}));
+});
+test('activation refuses an unscheduled database and an unverified project',async()=>{
+ const {prepareUsage,hash}=await import('../scripts/update181/preflight.mjs');
+ const {assertDatabase}=await import('../scripts/update181/library.mjs');
+ const {readFile}=await import('node:fs/promises');
+ const privacy=await readFile(new URL('../supabase/release/texte/datenschutz.txt',import.meta.url),'utf8');
+ assert.throws(()=>assertDatabase({connectionParameters:{host:'example.invalid'}},'test'));
+ const db=await PGlite.create();
+ try{
+  await db.exec("create schema rp17_private; create table rp17_private.beta_settings (singleton boolean,registration text,legal jsonb);insert into rp17_private.beta_settings values(true,'closed','{}')");
+  await assert.rejects(prepareUsage(db,hash('{}'),privacy,hash(privacy)));
+  assert.equal((await db.query("select to_regclass('rp17_private.usage_day') as table_name")).rows[0].table_name,null);
+  assert.deepEqual((await db.query('select legal from rp17_private.beta_settings')).rows[0].legal,{});
+ }finally{await db.close()}
+});
+test('maintenance preflight blocks the frozen source and accepts only inert cutover guards',async()=>{
+ const {requireOpenTarget}=await import('../scripts/update181/preflight.mjs');
+ const db=await PGlite.create();
+ try{
+  await db.exec(`
+   create role authenticated;
+   create schema auth;
+   create schema rp17_private;
+   create schema rp18_stop;
+   create table auth.users(id int);
+   create table auth.identities(id int);
+   create table rp17_private.workspaces(id int);
+   create function rp17_private.active_user() returns boolean language sql as 'select true';
+   create function public.rp17_profile() returns boolean language sql as 'select true';
+   create function rp18_stop.guard() returns trigger language plpgsql as $$begin raise exception 'maintenance'; end$$;
+   create trigger refpro018_stop after insert or update or delete on auth.users for each row execute function rp18_stop.guard();
+   create trigger refpro018_stop after insert or update or delete on rp17_private.workspaces for each row execute function rp18_stop.guard();
+  `);
+  await assert.rejects(requireOpenTarget(db),/Datenbankfreigabe/);
+  await db.exec('create or replace function rp18_stop.guard() returns trigger language plpgsql as $$begin return null; end$$');
+  await requireOpenTarget(db);
+  await db.exec('revoke execute on function rp17_private.active_user() from public,authenticated');
+  await assert.rejects(requireOpenTarget(db),/Datenbankfreigabe/);
+ }finally{await db.close()}
+});
+test('a transactional scheduler installation never replaces an existing job or targets another database',async()=>{
+ const {ensureScheduler}=await import('../scripts/update181/preflight.mjs');
+ for(const scenario of ['ready','new','other','occupied','timezone','absent']){
+   const writes=[];
+   const client={async query(sql){
+     if(sql.startsWith('create'))return writes.push(sql);
+     if(sql.includes('cron.job'))return {rows:[{n:scenario==='occupied'?1:0}]};
+     return {rows:scenario==='absent'?[]:[{installed:scenario!=='new',utc:scenario!=='timezone',local_db:scenario!=='other'}]};
+   }};
+   if(['ready','new'].includes(scenario))await ensureScheduler(client);
+   else await assert.rejects(ensureScheduler(client));
+   assert.deepEqual(writes,scenario==='new'?['create extension pg_cron']:[]);
+ }
+});
+
+test('official report integration uses the current colleague format and protects locked accounts and settled finances',async t=>{
+ const {readSheet}=await import('../worker/report181.mjs');
+ const {backfill}=await import('../worker/backfill181.mjs');
+ const {readFile}=await import('node:fs/promises');
+ const link='https://deb-online.live/spielbericht/?gameId=a87654b3-2b33-4f68-9880-55f6abc3bedb';
+ const lines=['6 : 2','Team A','Spiel beendet','Team B','Spielstand','3:0','2:1','1:1','0:0','Geplantes Datum','13.12.26','Geplante Uhrzeit','18:45','1. Schiedsrichter','Test Self','2. Schiedsrichter','Ref Other','1. Linienrichter','Line One','2. Linienrichter','Line Two'].join('\n');
+ const row=readSheet(lines,link);
+ assert.equal(row.officials.length,4);
+ assert.equal(readSheet(lines.replace('6 : 2','6 : 1'),link),null);
+ const pg=new PGlite(); t.after(()=>pg.close());
+ await pg.exec(`create role service_role;create role authenticated;create role anon;
+ create schema rp17_private;create table public.rp_users(id uuid primary key,status text);
+ create table rp17_private.workspaces(user_id uuid primary key,revision bigint,snapshot jsonb,updated_at timestamptz);`);
+ await pg.exec(await readFile(new URL('../supabase/release/0181-results.sql',import.meta.url),'utf8'));
+ const id=crypto.randomUUID(), game={id:'a',date:row.date,officialKey17:row.key,officialId15:row.id,paid:true,fee:71};
+ const add=async(uid,status,g)=>{
+  await pg.query('insert into rp_users values ($1,$2)',[uid,status]);
+  await pg.query('insert into rp17_private.workspaces values ($1,1,$2,now())',[uid,{db:{games:[g],profile:{name:'Test Self'}}}]);
+ };
+ await add(id,'active',game);
+ await add(crypto.randomUUID(),'blocked',game);
+ const manual=crypto.randomUUID();
+ await add(manual,'active',{...game,colleagues:'Own Crew',resultManual15:true,result15:{hs:9,as:9}});
+ const rpc=async(path,{body:b})=>(await (path.endsWith('candidates')?pg.query('select rp181_candidates() as value'):
+  pg.query('select rp181_enrich($1,$2,$3) as value',[b.p_user,b.p_revision,b.p_changes]))).rows[0].value;
+ const queue={fetch:async url=>url.endsWith('sheet')?Response.json({game:row}):Response.json({games:[{...row,officials:[]}]})};
+ const run=()=>backfill(queue,rpc,Date.now(),true);
+ assert.equal((await run()).changed,0);
+ await pg.exec('update rp17_private.result_control181 set enabled=true,reports=true');
+ await run();
+ const rows=(await pg.query('select user_id,revision::int,snapshot from rp17_private.workspaces')).rows;
+ const enriched=rows.find(x=>x.user_id===id).snapshot.db.games[0];
+ assert.equal(enriched.result15.hs,6);
+ assert.equal(enriched.result15.periods,'3:0 · 2:1 · 1:1');
+ assert.equal(enriched.colleagues,'HSR Ref Other; LSR Line One; LSR Line Two');
+ assert.equal(enriched.fee,71);assert.equal(enriched.paid,true);
+ const own=rows.find(x=>x.user_id===manual).snapshot.db.games[0];
+ assert.equal(own.result15.hs,9);assert.equal(own.colleagues,'Own Crew');
+ assert.equal(rows.find(x=>![manual,id].includes(x.user_id)).revision,1);
+ assert.equal((await run()).changed,0);
+ assert.equal(await rpc('enrich',{body:{p_user:id,p_revision:1,p_changes:{a:{fee:12}}}}),-1);
+});
+
+test('private backfill activation verifies a fresh recoverable workspace and independent report evidence',async t=>{
+ const {activateBackfill,hash}=await import('../scripts/update181/preflight.mjs');
+ const {schemaDigest}=await import('../scripts/update181/release.mjs');
+ const pgp=await import('openpgp');
+ const {publicKey,privateKey}=await pgp.generateKey({type:'ecc',curve:'curve25519Legacy',userIDs:[{name:'Test'}]});
+ const db=await PGlite.create();t.after(()=>db.close());
+ await db.exec(`create role authenticated;create schema auth;create schema rp17_private;
+   create table auth.users(id int);create table auth.identities(id int);
+   create function rp17_private.active_user() returns boolean language sql as 'select true';
+   create function public.rp17_profile() returns boolean language sql as 'select true';
+   create table rp17_private.workspaces(user_id int, revision bigint, snapshot jsonb);
+   insert into rp17_private.workspaces values(1,1,'{"value":9007199254740993}');
+   create table rp17_private.beta_settings(singleton boolean,registration text);
+   insert into rp17_private.beta_settings values(true,'closed');
+   create table rp17_private.result_control181(singleton boolean,enabled boolean,reports boolean);
+   insert into rp17_private.result_control181 values(true,false,false)`);
+ const project='ricpnsfulcepzcseylnm',commit='a'.repeat(40);
+ const schema=await schemaDigest('enabled','disabled');
+ const target={connectionParameters:{host:'db.'+project+'.supabase.co',database:'postgres',ssl:{rejectUnauthorized:true}},
+   connection:{stream:{authorized:true}},query:(...args)=>db.query(...args)};
+ const approval={project,commit,schema,action:'start-0181',expires:Date.now()+60000,easyref:'disabled',reports:false};
+ const live={schema,commit,version:'0.18.1',domain:'ref-pro.de',ready:true,results:true,crewAuthorized:true};
+ let bytes;
+ const vault={putIfAbsent:async(id,data)=>{bytes=data},read:async()=>bytes};
+ const run=opts=>activateBackfill({target,approval,pgp,operator:publicKey,operatorDigest:hash(publicKey),vault,verifyRelease:async()=>live,...opts});
+ await assert.rejects(run({approval:{...approval,reports:true}}));
+ await assert.rejects(run({verifyRelease:async()=>({...live,ready:false})}));
+ assert.equal(bytes,undefined);
+ await assert.rejects(run({vault:{...vault,read:async()=>bytes.slice(0,-1)}}));
+ await assert.rejects(run({vault:{...vault,read:async()=>{
+   await db.query('update rp17_private.workspaces set revision=revision+1');
+   return bytes;
+ }}}));
+ const control=async()=>(await db.query('select enabled,reports from rp17_private.result_control181')).rows[0];
+ assert.deepEqual(await control(),{enabled:false,reports:false});
+ const receipt=await run();
+ assert.equal(hash(bytes),receipt.digest);
+ const opened=await pgp.decrypt({message:await pgp.readMessage({binaryMessage:bytes}),decryptionKeys:await pgp.readPrivateKey({armoredKey:privateKey})});
+ assert.match(opened.data,/9007199254740993/);
+ assert.equal(JSON.parse(opened.data).rows[0].revision,2);
+ assert.deepEqual(await control(),{enabled:true,reports:false});
+ await assert.rejects(run());
+});

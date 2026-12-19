@@ -1,0 +1,85 @@
+name: RefPro guarded update
+on:
+  push:
+    branches: [main]
+    paths: [.github/workflows/refpro181.yml]
+  workflow_dispatch:
+    inputs:
+      publish:
+        description: 'Livefreigabe für den geprüften Stand'
+        type: boolean
+        default: false
+permissions:
+  contents: read
+concurrency:
+  group: refpro-pages-production
+  cancel-in-progress: false
+# Both builds use one policy. Activation still requires the installed schema receipt.
+env:
+  STATISTICS: enabled
+  REFPRO_EASYREF: disabled
+jobs:
+  access:
+    if: github.repository == 'Reindl91/referee-pro' && github.ref == 'refs/heads/main' && github.actor == 'Reindl91' && github.triggering_actor == 'Reindl91'
+    environment: refpro-pages-production
+    runs-on: ubuntu-24.04
+    timeout-minutes: 3
+    steps:
+      - uses: actions/checkout@34e114876b0b11c390a56381ad16ebd13914f8d5
+        with:
+          persist-credentials: false
+      - uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020
+        with:
+          node-version: '24.22.3'
+      - name: Lesezugriffe prüfen
+        env:
+          MAIN_READ_TOKEN: ${{ github.token }}
+          WORKER_TOKEN: ${{ secrets.WORKER_TOKEN }}
+          PAGES_TOKEN: ${{ secrets.PAGES_TOKEN }}
+        run: node scripts/update181/access.mjs
+  verify:
+    needs: access
+    if: github.event_name == 'workflow_dispatch'
+    runs-on: ubuntu-24.04
+    timeout-minutes: 20
+    outputs:
+      digest: ${{ steps.build.outputs.digest }}
+    steps:
+      - uses: actions/checkout@34e114876b0b11c390a56381ad16ebd13914f8d5
+        with:
+          persist-credentials: false
+      - uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020
+        with:
+          node-version: '24.22.3'
+      - run: npm ci --prefix tests --ignore-scripts --no-audit --no-fund
+      - name: Isolierte Tests
+        run: |
+          export REFPRO_CHROMIUM="$(command -v google-chrome || command -v chromium)"
+          cd tests
+          node --test --test-concurrency=2 data.test.cjs import.test.cjs history-match.test.cjs season.test.cjs schedule.test.cjs sql.test.cjs worker.test.cjs mail.test.cjs contact.test.cjs browser.test.cjs update181.test.mjs preview181.test.mjs notify181.test.mjs release181.test.mjs
+      - id: build
+        run: node scripts/update181/build.mjs "$RUNNER_TEMP/release"
+  release:
+    needs: verify
+    if: github.event_name == 'workflow_dispatch' && inputs.publish && github.ref == 'refs/heads/main' && github.actor == 'Reindl91' && github.triggering_actor == 'Reindl91'
+    runs-on: ubuntu-24.04
+    timeout-minutes: 12
+    environment: refpro-pages-production
+    steps:
+      - uses: actions/checkout@34e114876b0b11c390a56381ad16ebd13914f8d5
+        with:
+          persist-credentials: false
+      - uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020
+        with:
+          node-version: '24.22.3'
+      - run: npm ci --prefix .github/refpro-test --ignore-scripts --no-audit --no-fund
+      - run: npm ci --prefix worker --ignore-scripts --no-audit --no-fund
+      - name: Geschützte Freigabe und Rückfall
+        env:
+          APPROVED_SHA: ${{ github.sha }}
+          APPROVED_DIGEST: ${{ needs.verify.outputs.digest }}
+          MAIN_READ_TOKEN: ${{ github.token }}
+          WORKER_TOKEN: ${{ secrets.WORKER_TOKEN }}
+          PAGES_TOKEN: ${{ secrets.PAGES_TOKEN }}
+          RELEASE_GATE: ${{ secrets.REFPRO_RECEIPT }}
+        run: node scripts/update181/release.mjs

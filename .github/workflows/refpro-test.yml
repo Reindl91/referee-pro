@@ -1,0 +1,81 @@
+name: RefPro isolated test deployment
+
+on:
+  push:
+    branches:
+      - test/refpro-0.17-isolated
+
+permissions:
+  contents: read
+
+concurrency:
+  group: refpro-isolated-test-deployment
+  cancel-in-progress: false
+
+jobs:
+  storage-backup:
+    if: github.ref == 'refs/heads/test/refpro-0.17-isolated' && github.repository == 'Reindl91/referee-pro' && github.event.head_commit.message == 'Run read-only encrypted RefPro beta Storage backup'
+    runs-on: ubuntu-24.04
+    timeout-minutes: 10
+    environment: refpro-test
+    steps:
+      - uses: actions/checkout@34e114876b0b11c390a56381ad16ebd13914f8d5
+        with:
+          persist-credentials: false
+      - name: Read and verify private test files, then encrypt
+        env:
+          SUPABASE_BETA_STORAGE_KEY: ${{ secrets.SUPABASE_BETA_STORAGE_KEY }}
+        run: |
+          python3 -m py_compile .github/refpro-test/backup-storage.py
+          python3 .github/refpro-test/backup-storage.py beta "$RUNNER_TEMP/refpro-rc9-storage.tar.pgp"
+      - name: Store encrypted backup only
+        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02
+        with:
+          name: refpro-rc9-storage-encrypted
+          path: ${{ runner.temp }}/refpro-rc9-storage.tar.pgp
+          if-no-files-found: error
+          retention-days: 7
+
+  deploy:
+    if: github.ref == 'refs/heads/test/refpro-0.17-isolated' && github.repository == 'Reindl91/referee-pro' && github.event.head_commit.message != 'Run read-only encrypted RefPro beta Storage backup'
+    runs-on: ubuntu-24.04
+    timeout-minutes: 15
+    environment: refpro-test
+    steps:
+      - uses: actions/checkout@34e114876b0b11c390a56381ad16ebd13914f8d5 # v4.3.1
+        with:
+          persist-credentials: false
+      - uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020 # v4.4.0
+        with:
+          node-version: '24.22.3'
+      - name: Install locked dependencies
+        run: |
+          npm --prefix tests ci --ignore-scripts --no-audit --no-fund
+          npm --prefix .github/refpro-test ci --ignore-scripts --no-audit --no-fund
+      - name: Run regression tests
+        run: npm --prefix tests test
+      - name: Run the complete browser suite in Chromium
+        run: |
+          export REFPRO_CHROMIUM="$(command -v google-chrome || command -v chromium)"
+          npm --prefix tests run browser
+      - name: Apply and verify the two rc.6 migrations in the test project
+        env:
+          SUPABASE_ACCESS_TOKEN: ${{ secrets.SUPABASE_ACCESS_TOKEN }}
+        run: node .github/refpro-test/migrate-rc6.mjs
+      - name: Deploy test Worker and Pages preview
+        env:
+          CLOUDFLARE_API_TOKEN: ${{ secrets.CLOUDFLARE_API_TOKEN }}
+        run: node .github/refpro-test/deploy.mjs
+      - name: Verify live Pages and Supabase test endpoints
+        run: node .github/refpro-test/smoke.mjs
+      - name: Verify test Auth and SMTP and sync German email templates
+        env:
+          SUPABASE_ACCESS_TOKEN: ${{ secrets.SUPABASE_ACCESS_TOKEN }}
+          RESEND_DOMAIN_READ_KEY: ${{ secrets.RESEND_DOMAIN_READ_KEY }}
+        run: node .github/refpro-test/supabase-auth.mjs
+      - name: Verify live Storage in closed mode or defer safely during active beta
+        env:
+          CLOUDFLARE_API_TOKEN: ${{ secrets.CLOUDFLARE_API_TOKEN }}
+          SUPABASE_ACCESS_TOKEN: ${{ secrets.SUPABASE_ACCESS_TOKEN }}
+          SUPABASE_BETA_STORAGE_KEY: ${{ secrets.SUPABASE_BETA_STORAGE_KEY }}
+        run: node .github/refpro-test/live-storage.mjs

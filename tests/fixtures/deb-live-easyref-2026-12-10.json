@@ -1,0 +1,165 @@
+{
+  "retrieved": "2026-12-10",
+  "cases": [
+    {
+      "calendar": {
+        "home": "SC Riessersee",
+        "away": "SC Bietigheim-Bissingen",
+        "date": "12.12.2026"
+      },
+      "official": {
+        "schedule": "https://deb-online.live/liga/herren/u17/?divisionId=22668",
+        "id": "34542133-790e-481d-b992-2eaaa77100b6",
+        "home": "SC Riessersee",
+        "away": "SC Bietigheim-Bissingen",
+        "date": "12.12.2026",
+        "time": "16:30",
+        "venue": "Garmisch-Partenkirchen - Olympia-Eissport-Zentrum"
+      }
+    },
+    {
+      "calendar": {
+        "home": "EC Bad Tölz",
+        "away": "ESC Dresden",
+        "date": "19.12.2026"
+      },
+      "official": {
+        "schedule": "https://deb-online.live/liga/herren/u17/?divisionId=22655",
+        "id": "76e6a252-f69d-47a4-9874-e015abca1bfe",
+        "home": "EC Bad Tölz",
+        "away": "ESC Dresden",
+        "date": "19.12.2026",
+        "time": "17:00",
+        "venue": "Bad Tölz - Hacker-Pschorr Arena"
+      }
+    },
+    {
+      "calendar": {
+        "home": "EC Bad Tölz",
+        "away": "Starbulls Rosenheim",
+        "date": "19.12.2026"
+      },
+      "official": {
+        "schedule": "https://deb-online.live/liga/herren/u20-dnl/?divisionId=22654",
+        "id": "9a44af8f-066e-4145-bfbc-2764bfdf10d3",
+        "home": "EC Bad Tölz",
+        "away": "Starbulls Rosenheim",
+        "date": "19.12.2026",
+        "time": "20:00",
+        "venue": "Bad Tölz - Hacker-Pschorr Arena"
+      }
+    },
+    {
+      "calendar": {
+        "home": "EC Bad Tölz",
+        "away": "ESC Dresden",
+        "date": "20.12.2026"
+      },
+      "official": {
+        "schedule": "https://deb-online.live/liga/herren/u17/?divisionId=22655",
+        "id": "64259ee0-2f42-4297-b6d9-c8cec07243ea",
+        "home": "EC Bad Tölz",
+        "away": "ESC Dresden",
+        "date": "20.12.2026",
+        "time": "11:00",
+        "venue": "Bad Tölz - Hacker-Pschorr Arena"
+      }
+    },
+    {
+      "calendar": {
+        "home": "EC Bad Tölz",
+        "away": "Starbulls Rosenheim",
+        "date": "20.12.2026"
+      },
+      "official": {
+        "schedule": "https://deb-online.live/liga/herren/u20-dnl/?divisionId=22654",
+        "id": "4cc19eda-43b2-4053-beef-74418c67e4bc",
+        "home": "EC Bad Tölz",
+        "away": "Starbulls Rosenheim",
+        "date": "20.12.2026",
+        "time": "13:00",
+        "venue": "Bad Tölz - Hacker-Pschorr Arena Trainingshalle"
+      }
+    },
+    {
+      "calendar": {
+        "home": "ESV Kaufbeuren",
+        "away": "EV Lindau Islanders",
+        "date": "28.12.2026"
+      },
+      "official": {
+        "schedule": "https://deb-online.live/liga/herren/oberliga-sued/?divisionId=21614",
+        "id": "d02bfb84-b76f-4f01-9da6-75fb3eaec7ef",
+        "home": "ESV Kaufbeuren",
+        "away": "EV Lindau Islanders",
+        "date": "28.12.2026",
+        "time": "19:30",
+        "venue": "Kaufbeuren - Energie Schwaben Arena"
+      }
+    },
+    {
+      "calendar": {
+        "home": "EC Bad Tölz",
+        "away": "Augsburger EV",
+        "date": "02.01.2027"
+      },
+      "official": {
+        "schedule": "https://deb-online.live/liga/herren/u20-dnl/?divisionId=22654",
+        "id": "a7aa36a3-9478-4a7d-bde8-6c0de46b22ba",
+        "home": "EC Bad Tölz",
+        "away": "Augsburger EV",
+        "date": "02.01.2027",
+        "time": "17:00",
+        "venue": "Bad Tölz - Hacker-Pschorr Arena"
+      }
+    },
+    {
+      "calendar": {
+        "home": "Starbulls Rosenheim",
+        "away": "ERC Ingolstadt",
+        "date": "06.01.2027"
+      },
+      "official": {
+        "schedule": "https://deb-online.live/liga/herren/u17/?divisionId=22655",
+        "id": "4733fe4f-b0ad-476f-a6f4-4cadb427b480",
+        "home": "Starbulls Rosenheim",
+        "away": "ERC Ingolstadt",
+        "date": "06.01.2027",
+        "time": "19:30",
+        "venue": "Rosenheim - Spie Arena"
+      }
+    },
+    {
+      "calendar": {
+        "home": "EC Bad Tölz",
+        "away": "Eisbären Juniors Berlin",
+        "date": "09.01.2027"
+      },
+      "official": {
+        "schedule": "https://deb-online.live/liga/herren/u17/?divisionId=22655",
+        "id": "bd1d8fea-bdf6-4f79-b9ff-b0b6e0d16122",
+        "home": "EC Bad Tölz",
+        "away": "Eisbären Juniors Berlin",
+        "date": "09.01.2027",
+        "time": "17:00",
+        "venue": "Bad Tölz - Hacker-Pschorr Arena"
+      }
+    },
+    {
+      "calendar": {
+        "home": "ESV Kaufbeuren",
+        "away": "Tölzer Löwen",
+        "date": "10.01.2027"
+      },
+      "official": {
+        "schedule": "https://deb-online.live/liga/herren/oberliga-sued/?divisionId=21614",
+        "id": "f407037d-e8d5-4cd4-9b0a-bb65939c7ce9",
+        "home": "ESV Kaufbeuren",
+        "away": "Tölzer Löwen",
+        "date": "10.01.2027",
+        "time": "18:00",
+        "venue": "Kaufbeuren - Energie Schwaben Arena"
+      }
+    }
+  ]
+}

@@ -1,0 +1,13 @@
+\set ON_ERROR_STOP on
+-- No automatic installation or extension changes. Fails closed without pg_cron.
+begin;
+do $$ begin
+  if current_setting('refpro.usage_approved',true) is distinct from '0.18.1'
+    or not exists(select from pg_extension where extname='pg_cron') then
+    raise exception 'Approval and existing scheduler required';
+  end if;
+end $$;
+\ir 0181-usage.sql
+-- Midnight Berlin is 22:00 or 23:00 UTC. The extra run cannot remove a current day.
+select cron.schedule('refpro-181-purge','0 22,23 * * *','select rp17_private.usage_purge()');
+commit;
