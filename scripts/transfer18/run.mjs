@@ -4,6 +4,26 @@
 import {prepare,ensure,sha} from './prepare.mjs';
 import {provider} from './provider.mjs';
 
+// With fetch_types:false postgres.js cannot encode plain JS arrays as SQL
+// arrays. Bind JSON text and expand it on the server, retaining typed UUID
+// comparisons. Never interpolate a PostgreSQL array literal or an IN list.
+export async function destinationMatches(q,projection,credentials,pending){
+  ensure(credentials.length===3 && pending.length===3);
+  const [x]=await q`select exists(select from pg_stat_ssl where pid=pg_backend_pid()
+    and ssl and version in ('TLSv1.2','TLSv1.3')) and
+    exists(select from rp17_private.workspaces w join public.rp_users u on u.id=w.user_id
+     where w.user_id=${projection.admin}::uuid and u.role='admin' and u.status='active'
+     and w.revision=${projection.revision} and w.snapshot=${q.json(projection.previous)}) and
+    not exists(select from auth.users where id in
+      (select value::uuid from jsonb_array_elements_text(${JSON.stringify(credentials.map(c=>c.id))}::text::jsonb))
+     or lower(email) in
+      (select value from jsonb_array_elements_text(${JSON.stringify(credentials.map(c=>c.email.toLowerCase()))}::text::jsonb))) and
+    not exists(select from storage.objects where bucket_id='rp-documents'
+     and name in
+      (select value from jsonb_array_elements_text(${JSON.stringify(pending.map(x=>x.path))}::text::jsonb))) as ok`;
+  return x?.ok===true;
+}
+
 export async function transfer(input,pins,host){
   try{
     const plan=prepare(input,pins);
@@ -17,19 +37,7 @@ export async function transfer(input,pins,host){
     ensure(await host.restoreAndFallbackConfirmed(batch)===true);
     const pending=objects.filter(f=>!f.existing);
     ensure(await host.storageSafe()===true);
-    // Compare the destination with the independently approved, frozen original.
-    await sql.begin('read only',async q=>{
-      const [x]=await q`select exists(select from pg_stat_ssl where pid=pg_backend_pid()
-        and ssl and version in ('TLSv1.2','TLSv1.3')) and
-        exists(select from rp17_private.workspaces w join public.rp_users u on u.id=w.user_id
-         where w.user_id=${projection.admin}::uuid and u.role='admin' and u.status='active'
-         and w.revision=${projection.revision} and w.snapshot=${q.json(projection.previous)}) and
-        not exists(select from auth.users where id=any(${credentials.map(c=>c.id)}::uuid[])
-         or lower(email)=any(${credentials.map(c=>c.email.toLowerCase())}::text[])) and
-        not exists(select from storage.objects where bucket_id='rp-documents'
-         and name=any(${pending.map(x=>x.path)}::text[])) as ok`;
-      ensure(x?.ok===true);
-    });
+    ensure(await sql.begin('read only',q=>destinationMatches(q,projection,credentials,pending)));
     for(const f of objects.filter(f=>f.existing))await service.verify(f);
     await current();
     ensure(await host.storageSafe()===true);

@@ -2753,7 +2753,7 @@ test('0.18.1 approved EasyRef resumes only after fresh consent and stops when th
     assert.equal(await page.evaluate(()=>{RP17Features.background();return RP17Features.calendarSettings().includes(' checked')}),false);
     assert.equal(calls,0);
     page.once('dialog',d=>d.accept());
-    const called=page.waitForRequest(r=>r.url().endsWith('/api/refpro/calendar'),{timeout:5000});
+    const called=page.waitForResponse(r=>r.url().endsWith('/api/refpro/calendar')&&r.ok(),{timeout:5000});
     await page.evaluate(()=>RP17Features.changeSetting('autoCalendar',true));await called;
     assert.equal(calls,1);
     assert.equal(await page.evaluate(()=>db.ui17.calendarConsent181),true);

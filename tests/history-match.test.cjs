@@ -1,6 +1,6 @@
 const test = require('node:test');
 const assert = require('node:assert/strict');
-for (const name of ['data17','address17','clubs17-data','catalog17-data','clubs17','schedule-data17','fees17','schedule17',
+for (const name of ['data17','address17','clubs17-data','catalog17-data','clubs17','schedule-data17','fees17','crew181','schedule17',
   'history-match17','import-core17','import-workbook17']) require('../assets/'+name+'.js');
 const content = {...require('../data/content.json')};
 const historicalFixture = extra => {
@@ -110,9 +110,12 @@ test('0.18.1 backfill, 76 imported rows without time and three linked assignment
   }
 });
 
-test('older linked Excel assignment accepts a late final once, without repricing or replacing corrections',()=>{
+test('older linked Excel assignment accepts a late final once, without repricing or replacing corrections',t=>{
+  const original=globalThis.db;
+  t.after(()=>{if(original===undefined)delete globalThis.db;else globalThis.db=original});
+  globalThis.db={profile:{name:'Andere Person'}};
   const planned=historicalFixture({status:'Geplant'});
-  const row=historicalFixture({status:'Beendet',hs:2,as:1,periods:'1:0 · 1:0 · 0:1',complete:true,report:'https://deb-online.live/spielbericht/?gameId='+planned.id,linesmen:['Max Test']});
+  const row=historicalFixture({status:'Beendet',hs:2,as:1,periods:'1:0 · 1:0 · 0:1',complete:true,report:'https://deb-online.live/spielbericht/?gameId='+planned.id,referees:['Demo Selbst'],linesmen:['Max Test']});
   const directory=RefProClubs.withDefaults(content);
   const old={id:'old',date:row.date,league:'U17',historyImport17:'batch',fee:67,paid:true,km:48,notes:'kept',status:'Absolviert'};
   const g=RefProHistoryMatch.apply(old,planned,directory);
@@ -120,6 +123,8 @@ test('older linked Excel assignment accepts a late final once, without repricing
   const window={state:'available',from:row.date,to:row.date,games:[row]};
   idx.historyWindows=new Map([[key,window]]);
   const apply=x=>RefProHistoryMatch.supplement(x,idx,directory);
+  assert.equal(apply(g).colleagues,undefined);
+  globalThis.db.profile.name='Demo Selbst';
   const result=apply(g);
   assert.equal(result.result15.hs,2);
   assert.equal(result.colleagues,'LSR Max Test');

@@ -28,6 +28,8 @@ test('private demonstration · widgets, calendar, library, usage, installed offl
   const errors=[],outside=[];
   page.on('pageerror',e=>errors.push(e.message));
   c.on('request',req=>{if(/^https?:/.test(req.url())&&!req.url().startsWith(url))outside.push(req.url())});
+  // Establish the fixture clock before the first schedule cache read.
+  await page.clock.setFixedTime(new Date('2026-12-18T09:00:00Z'));
   await page.goto(url);
   await page.getByText('Demo öffnen',{exact:true}).click();
   await page.locator('#rp181-home summary').click();
@@ -88,7 +90,6 @@ test('private demonstration · widgets, calendar, library, usage, installed offl
 async function checkLinks(page){
  await page.addLocatorHandler(page.locator('#modal').getByRole('button',{name:'Später erledigen'}),button=>button.click());
  await page.getByRole('button',{name:/Übersicht/}).first().click();
- await page.clock.setFixedTime(new Date('2026-12-18T09:00:00Z'));
  const reports=await page.evaluate(()=>globalThis.demoReports);
  assert.deepEqual(reports.map(g=>[g.org,g.status]),[['BEV','Geplant'],['BEV','Beendet'],['DEB','Geplant'],['DEB','Beendet']]);
  const dialog=page.locator('#modal');
@@ -137,7 +138,7 @@ async function checkLinks(page){
      if(new URL(String(input)).pathname.endsWith('/deb/feed')){
        calls++;
        const official={...row,status:'Beendet',hs:2,as:1,periods:'1:0 · 1:0 · 0:1',complete:true,
-         referees:['Eva Beispiel'],linesmen:['Kai Test']};
+         referees:['Demo Administration','Eva Beispiel'],linesmen:['Kai Test']};
        const other='22222222-2222-4222-8222-222222222222';
        const manual={...official,id:other,date:'2026-12-17',report:row.report.replace(row.id,other)};
        return Response.json({officialRolling:true,games:[official,manual]},{headers:{'X-RefPro-Schedule-Checked':String(Date.now())}});
