@@ -2774,14 +2774,31 @@ test('0.18.1 approved EasyRef resumes only after fresh consent and stops when th
 
 test('result sync on iPhone PWA merges clocks and shows real differences in German', {timeout: 55000}, async()=>{
  const browser=await browserForSafariRegression();
- const {instance,url}=await server();
+ // Use a real local HTTP transport for authentication and sync. In WebKit
+ // intercepted requests may not include the full fetch body after navigation.
+ const fixture=mocks();
+ const {instance,url}=await server(async (target,res)=>{
+   if(target.pathname==='/assets/config17.js'){
+     const config=await fs.readFile(path.join(root,'assets/config17.js'),'utf8');
+     res.writeHead(200,{'Content-Type':'application/javascript'}).end(config.replace('https://ltvfbktnretrccmqotbv.supabase.co',url));
+     return true;
+   }
+   if(!/^\/(auth|rest)\/v1\//.test(target.pathname))return false;
+   const req=res.req, chunks=[];
+   for await (const part of req)chunks.push(part);
+   const request={url:()=>target.href,headers:()=>req.headers,method:()=>req.method,
+     postDataJSON:()=>JSON.parse(Buffer.concat(chunks).toString()||'{}')};
+   await fixture.intercept({request:()=>request,fulfill:({status=200,json,headers})=>{
+     res.writeHead(status,{...headers,'Content-Type':'application/json'}).end(JSON.stringify(json));
+   }});
+   return true;
+ });
  try{
-   const fixture=mocks();
    const g={id:'hidden-record-key',date:'2026-10-10',league:'DNL',home:'Test Heim',away:'Test Gast',season:'2026/27',fee:90,km:34,status:'Beendet'};
    fixture.snapshots.set(ids.a,{revision:1,snapshot:{db:{games:[g],profile:{name:'Test Konto',season:'2026/27',setup17:{done:true}},receipts:[],coaches:[],rules:[],rates:{}},files:{}}});
    const context=await browser.newContext({...devices['iPhone 13']});
    await context.addInitScript(()=>Object.defineProperty(navigator,'standalone',{get:()=>true,configurable:true}));
-   await context.route('https://ltvfbktnretrccmqotbv.supabase.co/**',fixture.intercept);
+   await context.route('https://**',r=>r.abort());
    await context.route('**/api/refpro/**',r=>r.fulfill({status:503,body:'{}'}));
    const page=await context.newPage();
    page.setDefaultTimeout(10500);
