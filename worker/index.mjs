@@ -774,7 +774,7 @@ export class Budget {
       // Internal DO calls only. Store counters and a closed vocabulary, never RPC payloads.
       const error=['configuration','read','write','auth','access','transport','processing'].includes(body.error)?body.error:null;
       const run={at:Date.now(),revision:this.env.REFPRO_VERSION?.id,ok:body.ok===true&&!error,error};
-      for(const field of ['changed','conflicts','missing','ambiguous','queued','waitingSheets'])
+      for(const field of ['changed','conflicts','missing','ambiguous','queued','waitingSheets','requested','windows','completeWindows'])
         if(Number.isSafeInteger(body[field]) && body[field]>=0)run[field]=body[field];
       if(['idle','empty','confirmed','identity','disagreement','blocked','cooldown','quota','failed','recent'].includes(body.sheet))
         run.sheet=body.sheet;
@@ -979,7 +979,8 @@ export class Budget {
 
   async history(body) {
     const now=Date.now();
-    const {windows,wakeAt}=await archiveDemand(this.storage,archiveCatalog(this.env),body.windows,now,true);
+    const dates=Array.isArray(body.dates) && body.dates.length<=3660 ? new Set(body.dates) : undefined;
+    const {windows,wakeAt}=await archiveDemand(this.storage,archiveCatalog(this.env),body.windows,now,true,dates);
     if (Number.isFinite(wakeAt)) {
       await this.storage.transaction(async tx=>{
         const info=await tx.get('schedule:info') ?? {};

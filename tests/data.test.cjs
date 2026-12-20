@@ -271,3 +271,34 @@ test('matches no arena safely when account data arrives before the public venue 
   assert.deepEqual(identify(game,undefined),identify(game,[]));
   assert.ok(identify(game,undefined));
 });
+
+test('automatic scores merge across clocks without merging financial or manual choices',()=>{
+ const score={status:'Beendet',hs:3,as:1,periods:'1:0 · 1:0 · 1:1',source:'official',checked:'2026-10-12T10:00:00Z'};
+ const game={id:'a',fee:88,km:45,result15:score};
+ const of=g=>state([g]);
+ const left={...game,fee:90,result15:{...score,checked:'2026-10-12T10:01:00Z'}};
+ const right={...game,km:48,result15:{...Object.fromEntries(Object.entries(score).reverse()),checked:'2026-10-12T10:02:00Z'}};
+ const combined=merge(of({...game,result15:undefined}),of(left),of(right));
+ assert.deepEqual(combined.conflicts,[]);
+ assert.deepEqual(combined.value.db.games[0],{...right,fee:90});
+ const financial=merge(of(game),of(left),of({...right,fee:95}));
+ assert.deepEqual(financial.conflicts.map(c=>c.path.at(-1)),['fee']);
+ const corrected={...right,result15:{...score,hs:4}};
+ assert.equal(merge(of(game),of(left),of(corrected)).value.db.games[0].result15.hs,4);
+ const manual={...left,resultManual15:true,result15:{...score,hs:5}};
+ const autoClock=merge(of(game),of(manual),of(right));
+ assert.equal(autoClock.conflicts.length,0);
+ assert.equal(autoClock.value.db.games[0].result15.hs,5);
+ assert.equal(autoClock.value.db.games[0].resultManual15,true);
+ const clash=merge(of(game),of(manual),of(corrected));
+ assert.equal(clash.conflicts.length,1);
+ for(const side of ['local','remote']){
+   const resolved=merge(of(game),of(manual),of(corrected),{[clash.conflicts[0].key]:side}).value.db.games[0];
+   assert.equal(resolved.result15.hs,side==='local'?5:4);
+   assert.equal(!!resolved.resultManual15,side==='local');
+   assert.equal(resolved.fee,90);assert.equal(resolved.km,48);
+ }
+ for(const change of [{hs:2},{periods:'0:0 · 2:0 · 1:1'},{source:'another'},{shootout:'1:0'}]){
+   assert.equal(merge(of({id:'a'}),of(left),of({...right,fee:90,km:45,result15:{...score,...change}})).conflicts.length,1);
+ }
+});

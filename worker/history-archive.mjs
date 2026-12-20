@@ -64,7 +64,7 @@ function due(entry, mode, now) {
   return value?.at ? value.at + wait : now;
 }
 
-export async function archiveDemand(storage, catalog, windows, now, queue) {
+export async function archiveDemand(storage, catalog, windows, now, queue, dates) {
   const groups = windows.map(window=>({window,sources:sourcesFor(catalog,window)}));
   if (queue) await storage.transaction(async tx=>{
     const current = await tx.get(stateKey) ?? {};
@@ -74,16 +74,17 @@ export async function archiveDemand(storage, catalog, windows, now, queue) {
     for (const {sources} of groups) for (const source of sources) {
       const key = jobKey(source);
       if (!pending[key]) pending[key] = {season:source.season};
+      pending[key].requestedAt ??= now;
       if (['results','schedule'].some(mode=>due(pending[key],mode,now)<=now) && (pending[key].until ?? 0)<now+dayMs) {
         pending[key].until = now + archiveActivity;
       }
     }
     if (JSON.stringify(pending)!==before) await tx.put(stateKey,pending);
   });
-  return storage.transaction(tx=>readArchive(tx,groups,now,queue));
+  return storage.transaction(tx=>readArchive(tx,groups,now,queue,dates));
 }
 
-async function readArchive(storage,groups,now,queue) {
+async function readArchive(storage,groups,now,queue,dates) {
   const entries=await storage.get(stateKey) ?? {};
   const output = [];
   const encoder = new TextEncoder();
@@ -110,6 +111,7 @@ async function readArchive(storage,groups,now,queue) {
       const values = await storage.get(parts);
       const rows = JSON.parse(parts.map(part=>values.get(part) || '[]').join('') || '[]');
       for (const row of rows) {
+        if(dates && !dates.has(row.date))continue;
         remaining -= encoder.encode(JSON.stringify(row)).length+1;
         if (remaining<0) { truncated=true; break; }
         games.push(row);
@@ -140,8 +142,10 @@ export async function nextArchiveJob(storage, catalog, now) {
       // Finish one requested competition before moving to the next. In particular
       // do not let an old, failing division monopolise the whole season.
       const rank=(entry.schedule?.at || entry.results?.at ? 0 : 1);
-      if (at<=now && (!selected || rank<selected.rank || rank===selected.rank && at<selected.due))
-        selected={source,mode,key,history:true,due:at,rank};
+      const waitingSince=entry.requestedAt ?? 0;
+      if (at<=now && (!selected || rank<selected.rank || rank===selected.rank &&
+          (waitingSince<selected.waitingSince || waitingSince===selected.waitingSince && at<selected.due)))
+        selected={source,mode,key,history:true,due:at,rank,waitingSince};
     }
   }
   return {selected,nextAt};

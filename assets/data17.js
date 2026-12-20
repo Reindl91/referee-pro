@@ -132,12 +132,55 @@ globalThis.RefProData = (() => {
     return Object.keys(map).length === rows.length && !Object.keys(map).some(key => forbidden.has(key)) ? map : null;
   }
 
+  // Compare sports data only inside a game. Snapshot equality elsewhere must
+  // stay strict, including revision checks, finance, edits and file descriptors.
+  function sameResult(a,b) {
+    if (!plain(a) || !plain(b) || !Number.isInteger(a.hs) || !Number.isInteger(a.as)) return false;
+    const {checked:at,...left}=a, {checked:bt,...right}=b;
+    return equal(left,right);
+  }
+
   // Missing values represent deletions. A delete racing an edit is a conflict.
   function merge(base, local, remote, decisions = {}) {
     const conflicts = [];
     function walk(before, here, there, path) {
       if (path.length === 2 && path[0] === 'db' && path[1] === 'officialAssignmentChecked17' &&
           Number.isFinite(here) && Number.isFinite(there)) return Math.max(here, there);
+      if (path.length===3 && path[0]==='db' && path[1]==='games' &&
+          plain(here) && plain(there) && plain(before) && !equal(here,there)) {
+        const left=here.result15, right=there.result15, old=before.result15;
+        if (!before.resultManual15) {
+          // Prefer the stored cloud copy on a tie. Avoid uploading a timestamp
+          // back and forth. A timestamp-only refresh must not mask a correction.
+          if (!here.resultManual15 && !there.resultManual15 && sameResult(left,right))
+            here={...here,result15:right};
+          else if (!here.resultManual15 && sameResult(old,left)) here={...here,result15:old};
+          else if (!there.resultManual15 && sameResult(old,right)) there={...there,result15:old};
+        }
+        if (here.resultManual15 || there.resultManual15 || before.resultManual15) {
+          // Keep the manual flag and the result together, including deletion.
+          const pair=g=>[g.result15,g.resultManual15];
+          const differs=(x,y)=>!equal(pair(x),pair(y));
+          if (differs(here,there) && differs(before,here) && differs(before,there)) {
+            const field=[...path,'result15'], key=JSON.stringify(field);
+            let chosen=here;
+            if (equal(left,right) && !!here.resultManual15!==!!there.resultManual15)
+              chosen=here.resultManual15 ? here : there;
+            else if (decisions[key]==='remote') chosen=there;
+            else if (decisions[key]!=='local')
+              conflicts.push({key,path:field,local:left,remote:right,localManual:!!here.resultManual15,remoteManual:!!there.resultManual15});
+            const copy=g=>{
+              const updated={...g};
+              for (const k of ['result15','resultManual15']) {
+                if (own(chosen,k)) updated[k]=chosen[k];
+                else delete updated[k];
+              }
+              return updated;
+            };
+            here=copy(here); there=copy(there);
+          }
+        }
+      }
       if (equal(here, there)) return here;
       if (equal(here, before)) return there;
       if (equal(there, before)) return here;

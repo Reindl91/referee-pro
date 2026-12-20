@@ -2770,3 +2770,48 @@ test('0.18.1 approved EasyRef resumes only after fresh consent and stops when th
     assert.equal(await page.evaluate(()=>{RP17.storeProfile({},'https://easyref.gamepitch.net/changed.ics');return db.ui17.calendarConsent181}),false);
   }finally{await browser.close();instance.close()}
 });
+
+test('result sync on iPhone PWA merges clocks and shows real differences in German', {timeout: 55000}, async()=>{
+ const browser=await browserForSafariRegression();
+ const {instance,url}=await server();
+ try{
+   const fixture=mocks();
+   const g={id:'hidden-record-key',date:'2026-10-10',league:'DNL',home:'Test Heim',away:'Test Gast',season:'2026/27',fee:90,km:34,status:'Beendet'};
+   fixture.snapshots.set(ids.a,{revision:1,snapshot:{db:{games:[g],profile:{setup17:{done:true}},receipts:[],coaches:[],rules:[],rates:{}},files:{}}});
+   const context=await browser.newContext({...devices['iPhone 13']});
+   await context.addInitScript(()=>Object.defineProperty(navigator,'standalone',{get:()=>true,configurable:true}));
+   await context.route('https://ltvfbktnretrccmqotbv.supabase.co/**',fixture.intercept);
+   await context.route('**/api/refpro/**',r=>r.fulfill({status:503,body:'{}'}));
+   const page=await context.newPage();
+   await page.addLocatorHandler(page.locator('#modal').getByRole('button',{name:'Später erledigen'}),b=>b.click(),{noWaitAfter:true});
+   await login(page,url,'a');await nav(page,'Profil');await waitSynced(page);
+   const paired=async(local,remote)=>{
+     await context.setOffline(true);
+     await page.waitForFunction(()=>!navigator.onLine);
+     await page.evaluate(data=>{Object.assign(db.games[0],data);save()},local);
+     const cloud=structuredClone(fixture.snapshots.get(ids.a));
+     cloud.revision++;Object.assign(cloud.snapshot.db.games[0],remote);fixture.snapshots.set(ids.a,cloud);
+     await context.setOffline(false);
+     await page.waitForFunction(()=>navigator.onLine);
+     await page.evaluate(()=>RP17.syncNow());
+   };
+   const result={hs:3,as:1,status:'Beendet',periods:'1:1 · 2:0 · 0:0',checked:'2026-10-10T20:00:00Z'};
+   await paired({result15:result,notes:'Lokal'},{result15:{...Object.fromEntries(Object.entries(result).reverse()),checked:'2026-10-10T21:00:00Z'},km:48});
+   await waitSynced(page);
+   const saved=fixture.snapshots.get(ids.a).snapshot.db.games[0];
+   assert.equal(saved.notes,'Lokal');assert.equal(saved.km,48);assert.equal(saved.fee,90);
+   assert.equal(await page.evaluate(()=>db.games[0].km),48);
+   await paired({result15:{...result,hs:4},resultManual15:true},{result15:{...result,hs:5}});
+   await page.getByRole('button',{name:'Konflikte prüfen'}).click();
+   const dialog=page.locator('#modal');
+   const summary=await dialog.innerText();
+   assert.match(summary,/Ergebnis/);assert.match(summary,/Test Heim/);assert.match(summary,/Manuell · 4:1/);assert.match(summary,/Cloud · 5:1/);
+   assert.doesNotMatch(summary,/hidden-record-key|result15|checked|[{}]|2026-10-10T/);
+   assert.ok(await dialog.evaluate(el=>el.scrollWidth<=el.clientWidth+1));
+   await dialog.getByLabel(/Dieses Gerät/).check();
+   await dialog.getByRole('button',{name:'Auswahl übernehmen'}).click();
+   await waitSynced(page);
+   const final=fixture.snapshots.get(ids.a).snapshot.db.games[0];
+   assert.equal(final.result15.hs,4);assert.equal(final.resultManual15,true);assert.equal(final.fee,90);
+ }finally{await browser.close();instance.close()}
+});

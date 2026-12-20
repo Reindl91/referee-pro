@@ -11,10 +11,12 @@ export function readSheet(text,link) {
   const after=label=>{const at=lines.indexOf(label,j);return at<0?'':lines[at+1]};
   const date=after('Geplantes Datum')?.replace(/\.(\d\d)$/,'.20$1');
   const officials=[];
-  for(let k=j;k<lines.length-1;k++){
-    const m=/^(?:[1-4]\.\s*)?(Schiedsrichter|Hauptschiedsrichter|Linienrichter|HSR|LSR|LR)$/i.exec(lines[k]);
-    if(m && /^[\p{L}\p{M} ,.’'-]{3,100}$/u.test(lines[k+1]) && !/^(?:Cheftrainer|Linienrichter|Schiedsrichter)/i.test(lines[k+1]))
-      officials.push({role:/^(?:linienrichter|lsr|lr)$/i.test(m[1])?'LSR':'HSR',name:lines[k+1]});
+  for(let k=j;k<lines.length;k++){
+    const m=/^(?:[1-4]\.\s*)?(Schiedsrichter|Hauptschiedsrichter|Linienrichter|HSR|LSR|LR)(?:\s+[1-4])?(?:\s*:\s*(.*))?$/i.exec(lines[k]);
+    if(!m)continue;
+    const person=(m[2]||lines[k+1]||'').trim();
+    if(/^[\p{L}\p{M} ,.’'-]{3,100}$/u.test(person) && !/^(?:Cheftrainer|Linienrichter|Schiedsrichter|Hauptschiedsrichter|HSR|LSR|LR|Geplante[sr]?|Spielort|Zuschauer)\b/i.test(person))
+      officials.push({role:/^(?:linienrichter|lsr|lr)$/i.test(m[1])?'LSR':'HSR',name:person.normalize('NFC')});
   }
   const periods=lines.slice(j+1,j+4).map(s=>s.replace(/\s/g,''));
   if(periods.length!==3 || periods.some(s=>!/^\d+:\d+$/.test(s))) return null;
@@ -68,10 +70,9 @@ export async function visibleSheet(page,link) {
       output.push(...lines.slice(j,Math.min(date,j+6)));
     }
     // Only the fields used for this assignment leave the page context.
-    for(let i=date;i<lines.length-1;i++){
-      if(/^(?:Geplantes Datum|Geplante Uhrzeit|Ort|Spielort|Eishalle)$/.test(lines[i]) ||
-        /^(?:[1-4]\.\s*)?(Schiedsrichter|Hauptschiedsrichter|Linienrichter|HSR|LSR|LR)$/i.test(lines[i]))
-        output.push(lines[i],lines[i+1]);
+    for(let i=date;i<lines.length;i++){
+      const field=/^(Geplantes Datum|Geplante Uhrzeit|Ort|Spielort|Eishalle|(?:[1-4]\.\s*)?(?:Schiedsrichter|Hauptschiedsrichter|Linienrichter|HSR|LSR|LR)(?:\s+[1-4])?)(?:\s*:\s*(.*))?$/i.exec(lines[i]);
+      if(field && (field[2] || lines[i+1]))output.push(field[1],field[2] || lines[i+1]);
     }
     return output.join('\n');
   });

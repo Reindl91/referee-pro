@@ -652,6 +652,7 @@
                 if(m.autoSave)add('Speicherung nach Ergebnisabruf',date(m.autoSave.at)+' · '+
                   (m.autoSave.ok?number(m.autoSave.changed)+' Einsätze ergänzt':errors[m.autoSave.error]||'Fehlgeschlagen'));
                 if(b.ok && b.queued!=null){
+                  if(b.requested!=null)add('Archivabdeckung',number(b.windows)+' von '+number(b.requested)+' Monatsgruppen geprüft · '+number(b.completeWindows)+' mit vollständigem Spielplan');
                   add('Archiv und Zuordnung',number(b.queued)+' Zeitfenster vorgemerkt · '+number(b.ambiguous)+' Prüffälle · '+number(b.conflicts)+' Speicherkonflikte');
                   const reports={idle:'Kein Abruf nötig',empty:'Keine Daten',confirmed:'Eigenen Einsatz erkannt',identity:'Name oder Rolle nicht bestätigt',
                     disagreement:'Abweichende Spieldaten',blocked:'Zugriff gesperrt',cooldown:'Wartezeit',quota:'Kontingent oder Wartezeit',

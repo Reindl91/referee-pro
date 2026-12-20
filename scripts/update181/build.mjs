@@ -56,7 +56,7 @@ export async function build(output,{demo=false,publishable,statistics=false,easy
           text+=await readFile(new URL('./demo.js',import.meta.url),'utf8');
         }
       }
-      if(name==='sw.js')text=text.replace('-17-logos-1','-17-logos-1-results-3');
+      if(name==='sw.js')text=text.replace('-17-logos-1','-17-logos-1-results-4');
       if(demo&&name==='sw.js')text=text.replaceAll('refpro-shell-','rp181-demo-shell-');
       if(/sb_secret_[a-zA-Z0-9_-]{12,}|BEGIN (?:PGP )?PRIVATE KEY|REFPRO_API_TEST|ltvfbktnretrccmqotbv/.test(text))throw Error('Invalid output '+name);
       await writeFile(path,text);

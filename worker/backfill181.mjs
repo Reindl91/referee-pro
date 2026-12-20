@@ -108,9 +108,32 @@ function patches(pairs,content,now,self){
   }
   return changes;
 }
+// Schedule by competition, then month. The old eight-at-a-time offset
+// depended on the order of workspaces returned by an unordered SQL aggregate.
+export function windowBatch(hints,hour){
+  const lanes=new Map();
+  for(const [key,value] of [...hints].sort(([a],[b])=>a.localeCompare(b))){
+    const lane=key.slice(7);
+    if(!lanes.has(lane))lanes.set(lane,[]);
+    lanes.get(lane).push(value);
+  }
+  const rings=[...lanes.values()];
+  if(!rings.length)return [];
+  const taken=rings.map(()=>0), batch=[];
+  // Visit eight distinct windows even when multiple lanes have only one month.
+  const start=hour%rings.length;
+  for(let i=0;batch.length<Math.min(8,hints.size);i++){
+    const n=(start+i)%rings.length, lane=rings[n];
+    if(taken[n]===lane.length)continue;
+    const turn=rings.length>8 ? Math.floor(hour/rings.length) : hour;
+    batch.push(lane[(turn+taken[n]++)%lane.length]);
+  }
+  return batch;
+}
+
 export async function backfill(queue,call,now,reports=false,storage){
   const rpc=(name,body={})=>call('/rest/v1/rpc/rp181_'+name,{admin:true,body});
-  const accounts=await rpc('candidates'), hints=new Map();
+  const accounts=await rpc('candidates'), hints=new Map(), dates=new Set();
   if(!accounts.length)return {changed:0};
   const cache=await queue.fetch('https://budget.invalid/official-schedule-cached');
   if(!cache.ok) throw Error('cache');
@@ -120,20 +143,23 @@ export async function backfill(queue,call,now,reports=false,storage){
   for(const {games} of accounts) for(const game of games){
     if(excluded(game) || RefProScheduleData.startAt(game)>now ||
        game.crewKnown && finished(game) && game.officialId15 && !(game.imported181 && (!game.home || !game.away)))continue;
-    const cached=base.byKey.get(RefProHistoryMatch.localKey(game));
+    const keyOfGame=RefProHistoryMatch.localKey(game);
+    const cached=base.byKey.get(keyOfGame);
+    // A linked final can use its own report, leaving archive slots for
+    // unlinked games. It remains eligible for the separate roster pass.
+    if(keyOfGame && finished(game) && game.home && game.away && linkedRecord(game,keyOfGame))continue;
     if(cached?.status==='Beendet' && (!game.imported181 || cached.city || cached.venue))continue;
     const hint=RefProHistoryMatch.windowFor(game);
     if(!hint) continue;
     const {key,...fields}=hint;
-    if(historyWindows([fields],now)?.length)hints.set(key,fields);
+    if(historyWindows([fields],now)?.length){hints.set(key,fields);dates.add(game.date)}
   }
-  const all=[...hints.values()], windows=[];
-  if(all.length){
-    // Rotate independently from the hourly sheet selection and use already
-    // cached months, without starting a second provider call.
-    const offset=Math.floor(now/3600000)*8%all.length;
-    const batch=all.slice(offset).concat(all.slice(0,offset)).slice(0,8);
-    const result=await queue.fetch('https://budget.invalid/official-history',{method:'POST',body:JSON.stringify({windows:historyWindows(batch,now)})});
+  const windows=[], hour=Math.floor(now/3600000);
+  if(hints.size){
+    const batch=windowBatch(hints,hour);
+    // Internal filter only. Never send assignment dates upstream or persist them.
+    const result=await queue.fetch('https://budget.invalid/official-history',{method:'POST',
+      body:JSON.stringify({windows:historyWindows(batch,now),dates:[...dates]})});
     if(result.ok) for(const win of (await result.json()).windows||[]){
       if(!['available','queued','error','unavailable'].includes(win.state))continue;
       windows.push({...win,games:RefProScheduleData.feed({games:win.games})?.games||[]});
@@ -150,6 +176,17 @@ export async function backfill(queue,call,now,reports=false,storage){
       row.city=place.city;
     }
   }
+  // The cached results list may lack the venue present in the schedule.
+  // Transfer venue evidence only across the very same verified fixture.
+  for(const win of windows)for(const row of win.games){
+    const live=base.byKey.get(row.key);
+    if(!live || live.date!==row.date || live.report!==row.report ||
+       live.home!==row.home || live.away!==row.away || base.conflicts.has(row.key))continue;
+    const [target,source]=live.venue || live.city ? [row,live] : [live,row];
+    if(!target.venue && !target.city && (source.venue || source.city)){
+      target.venue=source.venue; target.city=source.city;
+    }
+  }
   const index=RefProSchedule.index([feed,...windows]);
   const finals=new Map();
   for(const row of [feed,...windows].flatMap(f=>f.games)){
@@ -162,7 +199,7 @@ export async function backfill(queue,call,now,reports=false,storage){
   }
   index.historyWindows=new Map(windows.map(w=>[w.key,w]));
   let changed=0,conflicts=0;
-  const counts={missing:0,missingCrew:0,ambiguous:0,queued:windows.filter(w=>w.state==="queued").length,sheet:"idle"};
+  const counts={missing:0,missingCrew:0,ambiguous:0,windows:windows.length,requested:hints.size,completeWindows:windows.filter(w=>w.scheduleComplete).length,queued:windows.filter(w=>w.state==="queued").length,sheet:"idle"};
   const targets=new Map(), content=RefProClubs.withDefaults({});
   const selected=accounts.map(a=>({a,pairs:assignments(a.games,index,content,counts,now)}));
   for(const {a,pairs} of selected) for(const {g,row,fallback,needsSite} of pairs) {
@@ -171,38 +208,41 @@ export async function backfill(queue,call,now,reports=false,storage){
   }
   counts.waitingSheets=targets.size;
   if(reports && targets.size) {
-    const priority=new Set();
+    const priority=new Set(),linked=new Set();
     for(const {pairs} of selected)for(const {g,row} of pairs){
-      if(!g.imported181 || g.officialId15 || !targets.has(row.report))continue;
+      if(!targets.has(row.report))continue;
+      if(g.officialId15 && !g.crewKnown)linked.add(row.report);
+      if(!g.imported181 || g.officialId15)continue;
       const home=RefProClubs.resolve(row.home,row.league,content);
       if(RefProHistoryMatch.sameSite(g,row,content) || home?.arenaIds?.some(arenaId17=>
           RefProHistoryMatch.sameSite(g,{arenaId17},content)) || g.home && g.away)priority.add(row.report);
     }
-    const rotate=links=>{
-      const offset=Math.floor(now/3600000)%Math.max(1,links.length);
-      return links.slice(offset).concat(links.slice(0,offset));
-    };
-    const rest=[...targets.keys()].filter(link=>!priority.has(link)).sort();
-    const groups=[rotate([...priority]),rotate(rest)];
-    // Give already linked assignments regular turns even during a large import.
-    if(Math.floor(now/3600000)%3===0)groups.reverse();
-    const urls=groups.flat().slice(0,64);
+    // Independent turns for a likely location, a verified fixture missing
+    // colleagues and other potential reports. Keep one shared browser request.
+    const groups=[new Set([...priority].filter(u=>!linked.has(u))),linked,
+      new Set([...targets.keys()].filter(u=>!priority.has(u)&&!linked.has(u)))];
+    const order=[[0,1,2],[1,0,2],[0,2,1],[2,1,0]][hour%4];
+    const urls=order.flatMap(i=>{
+      const list=[...groups[i]].sort();
+      const offset=Math.floor(hour/4)%Math.max(1,list.length);
+      return list.slice(offset).concat(list.slice(0,offset));
+    }).slice(0,64);
     const res=await queue.fetch('https://budget.invalid/official-sheet',{method:'POST',body:JSON.stringify({url:urls[0],urls})});
     const result=res.ok ? await res.json() : {};
     counts.sheet=result.reason || 'empty';
     const sheet=RefProScheduleData.row(result.game);
-    if(sheet?.status==='Beendet' && urls.includes(sheet.report)){
+    if(sheet?.status==='Beendet' && urls.some(url=>RefProScheduleData.gameLink(url)?.url===sheet.report)){
       counts.sheet='disagreement';
       for(const {a,pairs} of selected)for(const pair of pairs){
         const {row,g}=pair;
-        if(!a.reports || sheet.key!==row.key || sheet.report!==row.report || row.date!==sheet.date ||
+        if(!a.reports || sheet.key!==row.key || sheet.report!==RefProScheduleData.gameLink(row.report)?.url || row.date!==sheet.date ||
            (row.time && sheet.time && row.time!==sheet.time) ||
            !['home','away'].every(side=>RefProSchedule.teamMatch(row[side],sheet,side,content)) ||
            (row.hs!==null && row.hs!==sheet.hs) || (row.as!==null && row.as!==sheet.as) ||
            (row.periods && row.periods!==sheet.periods) ||
            (row.overtime && row.overtime!==sheet.overtime) || (row.shootout && row.shootout!==sheet.shootout))continue;
-        if(storage && (sheet.venue || sheet.city) && !locations.has(sheet.report)){
-          locations.set(sheet.report,{date:sheet.date,report:sheet.report,venue:sheet.venue,city:sheet.city,until:now+30*86400000});
+        if(storage && (sheet.venue || sheet.city) && !locations.has(row.report)){
+          locations.set(row.report,{date:sheet.date,report:row.report,venue:sheet.venue,city:sheet.city,until:now+30*86400000});
           await storage.put('history:sheetSites',[...locations.values()].slice(-72));
         }
         const siteRow=sheet.venue || sheet.city ? sheet : row;

@@ -665,24 +665,51 @@ const RP17 = (() => {
   function review() {
     const conflict = engine?.conflict;
     if (!conflict) return;
-    const names = {db: 'Daten', files: 'Datei', profile: 'Profil', games: 'Spiele', expenses: 'Ausgaben',
-      receipts: 'Abrechnungen', coaches: 'Meine Coachingberichte', rules: 'Regelwerke', fee: 'Honorar', km: 'Kilometer',
-      status: 'Status', calendar17: 'EasyRef-Kalender', notes: 'Notizen', personalRoutes17: 'Persönliche Strecken'};
-    const summarize = (value, hidden) => {
+    const names = {db:'Daten', files:'Datei', profile:'Profil', games:'Spiel', expenses:'Ausgabe',
+      receipts:'Abrechnung', coaches:'Coachingbericht', rules:'Regelwerk', fee:'Honorar', km:'Kilometer',
+      status:'Status', calendar17:'EasyRef-Kalender', notes:'Notizen', personalRoutes17:'Persönliche Strecke',
+      personalRates15:'Gebührensatz', library17:'Unterlage', date:'Datum', time:'Uhrzeit', city:'Spielort',
+      venue:'Eishalle', home:'Heimteam', away:'Gastteam', league:'Spielklasse', role:'Einsatzrolle',
+      result15:'Ergebnis', resultManual15:'Manuelles Ergebnis', deb16:'Offizieller Spielbericht',
+      route17:'Fahrtstrecke', profileRoute17:'Fahrtstrecke', startAddress17:'Startadresse',
+      address17:'Adresse', colleagues:'Schiedsrichterteam', paid:'Bezahlt', net:'Nettobetrag',
+      amount:'Betrag', name:'Name', title:'Titel', documents15:'Dokument', number:'Nummer',
+      officialId15:'Spielzuordnung', officialKey17:'Spielzuordnung', officialLeague17:'Offizielle Spielklasse',
+      officialImportLink17:'Spielbericht', crewSource181:'Schiedsrichterteam', officialRole181:'Offizielle Einsatzrolle'};
+    const labelOf=k=>Object.hasOwn(names,k) ? names[k] : '';
+    const words=v=>typeof v==='string' && !/^\s*(?:[\[{]|https?:\/\/|deb-online\.live:|[\da-f-]{24,}$)/i.test(v) ? v.trim().slice(0,240) : '';
+    const day=v=>words(v).replace(/^(\d{4})-(\d{2})-(\d{2})$/,'$3.$2.$1');
+    const describe=v=>[day(v?.date),[words(v?.home),words(v?.away)].filter(Boolean).join(' – ') ||
+      words(v?.title) || words(v?.match) || words(v?.city),words(v?.league)].filter(Boolean).join(' · ');
+    const summarize = (value, hidden, field, manual) => {
       if (value === undefined) return 'Gelöscht';
-      if (hidden) return 'Geändert';
-      if (typeof value !== 'object') return String(value ?? 'Leer').slice(0, 360);
+      if (hidden) return 'Geschützter Wert geändert';
+      if (value == null || value==='') return 'Leer';
+      if (typeof value==='boolean') return value?'Ja':'Nein';
+      if (typeof value==='number') return value.toLocaleString('de-DE',{maximumFractionDigits:6})+
+        (['fee','net','amount'].includes(field)?' €':field==='km'?' km':'');
+      if (typeof value==='string') return field==='date'?day(value):words(value)||'Geändert';
       if (Array.isArray(value)) return value.length + ' Einträge';
-      return String(value.title || value.match || [value.home, value.away].filter(Boolean).join(' – ') ||
-        (value.size != null ? value.size.toLocaleString('de-DE') + ' Bytes' : JSON.stringify(value))).slice(0, 360);
+      if (field==='result15') {
+        const score=[value.hs,value.as].every(Number.isInteger)?value.hs+':'+value.as:'Kein Spielstand';
+        return [manual?'Manuell':'',score,words(value.status),words(value.periods)&&'Drittel '+words(value.periods),
+          words(value.overtime)&&'Verlängerung '+words(value.overtime),words(value.shootout)&&'Penaltyschießen '+words(value.shootout),
+          ({REG:'Regulär',OT:'Nach Verlängerung',SO:'Nach Penaltyschießen',Regulär:'Regulär',Verlängerung:'Nach Verlängerung',Penaltyschießen:'Nach Penaltyschießen'})[value.finish]].filter(Boolean).join(' · ');
+      }
+      return describe(value) || [words(value.street),words(value.postalCode),words(value.city)].filter(Boolean).join(' ') ||
+        (Number.isFinite(value.km)?value.km+' km':Number.isFinite(value.size)?value.size+' Bytes':'Geänderter Eintrag');
     };
     show('<h2>Synchronisierungskonflikte lösen</h2><p>Wähle für jede gleichzeitige Änderung den Stand, den RefPro speichern soll.</p><form onsubmit="RP17.resolve(event)">' +
-      conflict.conflicts.map(({path, local, remote}, index) => {
+      conflict.conflicts.map(({path, local, remote, localManual, remoteManual}, index) => {
         const hidden = /iban|taxId|calendar|signature|pass/i.test(path.join('/'));
-        const label = path.map(part => names[part] ?? part).join(' / ');
+        const records=conflict.local?.db?.[path[1]];
+        const row=Array.isArray(records)?records.find(r=>r.id===path[2]):null;
+        const field=path.at(-1);
+        const label=[labelOf(path[1]) || labelOf(path[0]) || 'Eintrag',describe(row),
+          path.length>2 && field!==row?.id ? labelOf(field)||'Änderung' : ''].filter(Boolean).join(' · ');
         return '<fieldset><legend>' + esc(label) + '</legend><label class="rp17-check"><input required type="radio" name="' +
-          index + '" value="local"> Dieses Gerät · ' + esc(summarize(local, hidden)) + '</label><label class="rp17-check"><input required type="radio" name="' +
-          index + '" value="remote"> Cloud · ' + esc(summarize(remote, hidden)) + '</label></fieldset>';
+          index + '" value="local"> Dieses Gerät · ' + esc(summarize(local, hidden, field, localManual)) + '</label><label class="rp17-check"><input required type="radio" name="' +
+          index + '" value="remote"> Cloud · ' + esc(summarize(remote, hidden, field, remoteManual)) + '</label></fieldset>';
       }).join('') + '<div class="row"><button>Auswahl übernehmen</button><button type="button" class="secondary" onclick="closeModal()">Später</button></div></form>');
   }
 

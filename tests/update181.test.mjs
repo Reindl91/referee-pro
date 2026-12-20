@@ -424,3 +424,56 @@ test('recorded official schedule and results support independent history searche
    }
  }
 });
+
+test('rotates DNL, Oberliga and U17 without times across accounts, independently of sheet quota',async()=>{
+ const {backfill}=await import('../worker/backfill181.mjs');
+ const make=(league,i)=>({id:league+i,date:'2026-'+String(8+i%5).padStart(2,'0')+'-'+String(10+Math.floor(i/5)),
+   imported181:true,league,city:league+' Testort',km:100,fee:182});
+ const games=[...Array.from({length:18},(_,i)=>make('DNL',i)),...Array.from({length:17},(_,i)=>make('Oberliga',i)),
+   ...Array.from({length:10},(_,i)=>make('U17',i)),make('BEV U20',0),make('BYL',1),make('BYL',2),make('U15',3)];
+ const accounts=[{games:[make('U13',0),make('U11',1)],user_id:'other'},{games,user_id:'large'}];
+ const archive=new Map();
+ for(const a of accounts)for(const g of a.games){
+   const {key}=RefProHistoryMatch.windowFor(g), id=crypto.randomUUID();
+   if(!archive.has(key))archive.set(key,[]);
+   archive.get(key).push({id,report:'https://deb-online.live/spielbericht/?gameId='+id,date:g.date,
+     league:g.league,city:g.city,home:'Heim',away:'Gast',hs:2,as:1,status:'Beendet',periods:'1:0 · 1:1 · 0:0'});
+ }
+ const queue={fetch:async(url,params)=>{
+   if(url.endsWith('cached'))return Response.json({games:[]});
+   assert.ok(url.endsWith('history'));
+   const {windows,dates}=JSON.parse(params.body);assert.ok(windows.length<=8);
+   return Response.json({windows:windows.map(({key})=>({key,scheduleComplete:true,state:'available',
+     games:archive.get(key).filter(g=>dates.includes(g.date))}))});
+ }};
+ const call=async(path,{body})=>{
+   if(path.endsWith('candidates'))return accounts.reverse();
+   const a=accounts.find(a=>a.user_id===body.p_user);
+   for(const [id,patch] of Object.entries(body.p_changes)){
+     assert.ok(!('fee' in patch || 'km' in patch || 'colleagues' in patch));
+     Object.assign(a.games.find(g=>g.id===id),patch);
+   }
+   return Object.keys(body.p_changes).length;
+ };
+ for(let i=0;i<8;i++)await backfill(queue,call,Date.UTC(2026,11,21,i),false);
+ assert.equal(games.filter(g=>g.officialId15 && g.home && g.away && g.result15?.hs===2 && g.fee===182).length,49);
+});
+
+test('one verified canonical report fills roles for a linked import without clock or colleagues',async()=>{
+ const {backfill}=await import('../worker/backfill181.mjs');
+ const {readSheet}=await import('../worker/report181.mjs');
+ const id=crypto.randomUUID(),date='2026-10-10',report='https://deb-online.live/spielbericht/?gameId='+id+'&divisionId=123';
+ const g={id:'old',date,league:'DNL',officialId15:id,home:'Heim',away:'Gast',imported181:true,city:'Berlin'};
+ const row=readSheet(['2:1','Heim','Spiel beendet','Gast','Spielstand','1:0','1:1','0:0','Geplantes Datum','10.10.26','Ort','Berlin','HSR 1: Test, Elli','LSR 2: Person, Max'].join('\n'),report);
+ let patch,requests=0;
+ const queue={fetch:async url=>{
+   if(url.endsWith('cached'))return Response.json({games:[{...row,officials:[],report:'https://deb-online.live/spielbericht/?divisionId=123&gameId='+id}]});
+   if(url.endsWith('history'))return Response.json({windows:[]});
+   requests++;return Response.json({game:row});
+ }};
+ await backfill(queue,async(path,{body})=>{
+   if(path.endsWith('candidates'))return [{games:[g],self:'Max Person',reports:true}];
+   patch=body.p_changes.old;return 1;
+ },Date.UTC(2026,11,21),true);
+ assert.equal(requests,1);assert.equal(patch.officialRole181,'LSR');assert.equal(patch.colleagues,'HSR Elli Test');
+});

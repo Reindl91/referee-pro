@@ -173,7 +173,7 @@ test('visible match sheet preserves adjacent inline period cells and rejects inc
    <div class="row"><div>Spielstand</div><div>2 : 1</div><div>0 : 1</div><div>${last}</div><div>0 : 0</div></div>
    <div hidden><div>Spielstand</div><div>6:4</div><div>0:0</div><div>0:0</div></div>
    <div>Geplantes Datum</div><div>13.12.26</div><div>Geplante Uhrzeit</div><div>18:45</div>
-   <div>1. Schiedsrichter</div><div>Test Self</div><div>1. Linienrichter</div><div>Test Other</div>
+   <div>1. Schiedsrichter</div><div>Test Self</div><div>LSR 1: Other, Test</div>
  `}));
  const row=await visibleSheet(page,link);
  assert.equal(row?.periods,'2:1 · 0:1 · 4:2');
