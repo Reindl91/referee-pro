@@ -380,7 +380,7 @@ test('mobile and desktop app migrate, synchronize, resolve conflicts and export 
     await visible(distancePrompt.getByText('48 km gesamt',{exact:false}));
     await distancePrompt.getByRole('button',{name:'Später erledigen'}).click();
     await visible(page.getByRole('heading',{name:'Offene Aufgaben'}));
-    await page.addLocatorHandler(page.locator('#modal').getByRole('button',{name:'Später erledigen'}),button=>button.click());
+    await page.addLocatorHandler(page.locator('#modal').getByRole('button',{name:'Später erledigen'}),button=>button.click(),{noWaitAfter:true});
     await page.getByRole('button', {name: 'Einteilung', exact: true}).click();
     const knownClubs = page.locator('#glist .card').filter({hasText: 'Tölzer Löwen U20'});
     await visible(knownClubs);
@@ -1050,7 +1050,7 @@ test('imports a real legacy worker pairing through the shared cache and assigns 
     await page.clock.setFixedTime(new Date('2026-12-10T10:00:00Z'));
     await login(page,url,'a');
     clickConfirm(page);
-    await page.addLocatorHandler(page.locator('#modal').getByRole('button',{name:'Später erledigen'}),button=>button.click());
+    await page.addLocatorHandler(page.locator('#modal').getByRole('button',{name:'Später erledigen'}),button=>button.click(),{noWaitAfter:true});
     await visible(page.locator('#nav button').first());
     await nav(page,'Profil');
     const profile = page.locator('#rp17-assignment-defaults');
@@ -1237,7 +1237,7 @@ test('resumes first-login setup and resolves new work with compact, dismissible 
     await nav(mobile,'Spiele');
     await mobile.evaluate(() => RP17.syncNow());
     await mobile.addLocatorHandler(mobile.locator('#modal').getByRole('button',{name:'Später erledigen'}),
-      button => button.click());
+      button => button.click(),{noWaitAfter:true});
     await mobile.getByRole('button',{name:'Einteilung',exact:true}).click();
     await visible(mobile.locator('[data-game-card=dfel-test]').getByText('120,00',{exact:false}));
     const direct = mobile.locator('[data-game-card=dfel-test]').getByRole('link',{name:'Route in Apple Karten starten'});
@@ -2027,7 +2027,7 @@ test('saves the published Garmisch U17 fixture from a paused cache across device
     const page = await context.newPage();
     await page.clock.setFixedTime(new Date('2026-12-11T09:00:00Z'));
     await login(page,url,'a');
-    await page.addLocatorHandler(page.locator('#modal').getByRole('button',{name:'Später erledigen'}),button=>button.click());
+    await page.addLocatorHandler(page.locator('#modal').getByRole('button',{name:'Später erledigen'}),button=>button.click(),{noWaitAfter:true});
     return page;
   }
   try {
@@ -2489,7 +2489,7 @@ test('imports a real DEB match link on an iPhone layout, preserves entry on erro
     await page.clock.setFixedTime(new Date('2026-12-11T09:00:00Z'));
     await login(page,url,'a');
     await page.waitForFunction(()=>typeof db!=='undefined' && db.profile.name==='Fiktives Konto');
-    await page.addLocatorHandler(page.locator('#modal').getByRole('button',{name:'Später erledigen'}),button=>button.click());
+    await page.addLocatorHandler(page.locator('#modal').getByRole('button',{name:'Später erledigen'}),button=>button.click(),{noWaitAfter:true});
     return page;
   }
   async function open(page) {
