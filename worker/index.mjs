@@ -800,7 +800,7 @@ export class Budget {
         error='processing';
         return value;
       };
-      const stats=await backfill(queue,call,Date.now(),reports);
+      const stats=await backfill(queue,call,Date.now(),reports,this.storage);
       await finish({...stats,ok:true});
     }catch{
       await finish({ok:false,error});

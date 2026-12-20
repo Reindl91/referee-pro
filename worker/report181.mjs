@@ -12,9 +12,9 @@ export function readSheet(text,link) {
   const date=after('Geplantes Datum')?.replace(/\.(\d\d)$/,'.20$1');
   const officials=[];
   for(let k=j;k<lines.length-1;k++){
-    const m=/^(?:[1-4]\.\s*)?(Schiedsrichter|Hauptschiedsrichter|Linienrichter)$/i.exec(lines[k]);
-    if(m && /^[\p{L}\p{M} .’'-]{3,100}$/u.test(lines[k+1]) && !/^(?:Cheftrainer|Linienrichter|Schiedsrichter)/i.test(lines[k+1]))
-      officials.push({role:m[1].toLowerCase()==='linienrichter'?'LSR':'HSR',name:lines[k+1]});
+    const m=/^(?:[1-4]\.\s*)?(Schiedsrichter|Hauptschiedsrichter|Linienrichter|HSR|LSR|LR)$/i.exec(lines[k]);
+    if(m && /^[\p{L}\p{M} ,.’'-]{3,100}$/u.test(lines[k+1]) && !/^(?:Cheftrainer|Linienrichter|Schiedsrichter)/i.test(lines[k+1]))
+      officials.push({role:/^(?:linienrichter|lsr|lr)$/i.test(m[1])?'LSR':'HSR',name:lines[k+1]});
   }
   const periods=lines.slice(j+1,j+4).map(s=>s.replace(/\s/g,''));
   if(periods.length!==3 || periods.some(s=>!/^\d+:\d+$/.test(s))) return null;
@@ -25,7 +25,7 @@ export function readSheet(text,link) {
   const shootout=ps && /^\d+:\d+$/.test(ps) && ps!=='0:0'?ps:'';
   if([0,1].some(side=>total(side)+Number((ot||'0:0').split(':')[side])+Number((shootout||'0:0').split(':')[side])!==Number(score[side+1])))return null;
   return RefProScheduleData.row({id:report.id,report:report.url,home:lines[i-1],away:lines[i+1],status:'Beendet',
-    date,time:after('Geplante Uhrzeit'),venue:after('Ort'),hs:+score[1],as:+score[2],periods,officials,
+    date,time:after('Geplante Uhrzeit'),venue:after('Ort') || after('Spielort') || after('Eishalle'),hs:+score[1],as:+score[2],periods,officials,
     finish:shootout?'SO':ot?'OT':'REG',overtime:ot,shootout});
 }
 
@@ -69,8 +69,8 @@ export async function visibleSheet(page,link) {
     }
     // Only the fields used for this assignment leave the page context.
     for(let i=date;i<lines.length-1;i++){
-      if(/^(?:Geplantes Datum|Geplante Uhrzeit|Ort)$/.test(lines[i]) ||
-        /^(?:[1-4]\.\s*)?(Schiedsrichter|Hauptschiedsrichter|Linienrichter)$/i.test(lines[i]))
+      if(/^(?:Geplantes Datum|Geplante Uhrzeit|Ort|Spielort|Eishalle)$/.test(lines[i]) ||
+        /^(?:[1-4]\.\s*)?(Schiedsrichter|Hauptschiedsrichter|Linienrichter|HSR|LSR|LR)$/i.test(lines[i]))
         output.push(lines[i],lines[i+1]);
     }
     return output.join('\n');

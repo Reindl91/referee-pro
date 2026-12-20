@@ -49,7 +49,8 @@ function sourcesFor(sources, window) {
     const age = normalized(source.age);
     const division = /\bdivision\s+(\d{1,2})\b/.exec(normalized(source.division))?.[1];
     return (!window.age || !age || age === window.age) &&
-      (!window.level || group.includes(window.level) || window.level === 'vorbereitung' && /testspiel|freundschaft/.test(group)) &&
+      (!window.level || group.includes(window.level) ||
+        window.level==='dnl' && source.org==='DEB' && age==='u20' && /\bu\s?20\b/.test(group) || window.level === 'vorbereitung' && /testspiel|freundschaft/.test(group)) &&
       (!window.division || !division || division === window.division);
   });
 }
@@ -90,6 +91,9 @@ async function readArchive(storage,groups,now,queue) {
   let wakeAt = Infinity;
   for (const {window,sources} of groups) {
     const keys = sources.map(jobKey), requested = keys.map(key=>entries[key]).filter(Boolean);
+    const scheduled=keys.length>0 && requested.length===keys.length &&
+      requested.every(entry=>entry.schedule?.at && !entry.schedule.partial && !entry.schedule.error &&
+        due(entry,'schedule',now)>now);
     const ready = requested.length === keys.length && requested.every(entry=>entry.results?.at && entry.schedule?.at);
     const jobs = requested.flatMap(entry=>['results','schedule'].map(mode=>due(entry,mode,now)));
     const needsWork = requested.length!==keys.length || requested.some(entry=>['results','schedule'].some(mode=>!entry[mode]?.at || due(entry,mode,now)<=now));
@@ -115,6 +119,7 @@ async function readArchive(storage,groups,now,queue) {
     const from = bounds.map(entry=>entry.from).sort().at(0);
     const to = bounds.map(entry=>entry.to).sort().at(-1);
     output.push({key:window.key,games,
+      ...(scheduled && !truncated && games.length ? {scheduleComplete:true} : {}),
       state:truncated ? 'unavailable' : pending ? error ? 'error' : 'queued' : error ? 'error' :
         ready && games.length ? 'available' : 'unavailable',
       ...(ready && !pending && !error && !partial && from && to && !truncated ? {from,to} : {})});
@@ -132,7 +137,11 @@ export async function nextArchiveJob(storage, catalog, now) {
       const at = due(entry,mode,now);
       if (at >= entry.until) continue;
       nextAt=Math.min(nextAt,at);
-      if (at<=now && (!selected || at<selected.due)) selected={source,mode,key,history:true,due:at};
+      // Finish one requested competition before moving to the next. In particular
+      // do not let an old, failing division monopolise the whole season.
+      const rank=(entry.schedule?.at || entry.results?.at ? 0 : 1);
+      if (at<=now && (!selected || rank<selected.rank || rank===selected.rank && at<selected.due))
+        selected={source,mode,key,history:true,due:at,rank};
     }
   }
   return {selected,nextAt};

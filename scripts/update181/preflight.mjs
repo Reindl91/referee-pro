@@ -144,7 +144,7 @@ export async function applyPrivateUpdate({target,pgp,operator,operatorDigest,vau
     const receipt=await snapshotScope(target,pgp,operator,operatorDigest,vault);
     await ensureScheduler(target);
     await prepareUsage(target,approval.previous,privacy,approval.privacy);
-    for(const file of ['0181-results.sql','0181-results-role.sql']){
+    for(const file of ['0181-results.sql','0181-results-role.sql','0181-history.sql']){
       const additions=await sql(file);
       ensure(additions.startsWith('begin;') && additions.trimEnd().endsWith('commit;'));
       await target.query(additions.slice(6,additions.lastIndexOf('commit;')));

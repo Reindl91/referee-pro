@@ -535,7 +535,8 @@ test('mobile and desktop app migrate, synchronize, resolve conflicts and export 
     await pc.page.evaluate(() => { db.games.find(game => game.id === 'legacy-game').fee = 160; save(); });
     await nav(pc.page, 'Profil');
     await pc.page.getByRole('button', {name: 'Jetzt abgleichen'}).click();
-    await pc.page.waitForFunction(() => /Abgeglichen/.test(document.querySelector('#rp17-sync-status')?.textContent || ''));
+    await waitSynced(pc.page);
+    assert.equal(fixture.snapshots.get(ids.a).snapshot.db.games.find(game=>game.id==='legacy-game').fee,160);
     await mobile.context.setOffline(false);
     await nav(page, 'Profil');
     await page.getByRole('button', {name: 'Jetzt abgleichen'}).click();
@@ -795,8 +796,15 @@ test('mobile and desktop app migrate, synchronize, resolve conflicts and export 
     const pendingRow = admin.page.locator('.user').filter({hasText: 'pending@example.invalid'});
     await pendingRow.getByRole('button', {name: 'Freischalten'}).click();
     await visible(pendingRow.getByText('Freigeschaltet', {exact: false}));
-    await pending.page.getByRole('button', {name: 'Status prüfen'}).click();
-    await visible(pending.page.locator('#nav button').first());
+    // A background account refresh can replace the pending view between the
+    // administrator's approval and Playwright's click. Require the active UI either way.
+    const activeNav=pending.page.locator('#nav button').first();
+    const refreshAccount=pending.page.getByRole('button', {name:'Status prüfen'});
+    if(await refreshAccount.isVisible()){
+      try { await refreshAccount.click({timeout:5000}); }
+      catch(error){ if(!await activeNav.isVisible())throw error; }
+    }
+    await visible(activeNav);
     const bRow = admin.page.locator('.user').filter({hasText: 'b@example.invalid'});
     await bRow.getByRole('button', {name: 'Sperren'}).click();
     await page.goto(url);
@@ -811,7 +819,9 @@ test('mobile and desktop app migrate, synchronize, resolve conflicts and export 
     await admin.page.getByRole('button', {name: 'Veröffentlichen', exact: true}).click();
     await visible(admin.page.getByText('Inhalte veröffentlicht.', {exact: false}));
     await admin.page.getByLabel('Bereich', {exact: true}).selectOption('clubs');
-    await admin.page.getByLabel('In diesem Bereich suchen').fill('EV Füssen');
+    const clubFilter=admin.page.locator('#content-filter');
+    assert.equal(await clubFilter.getAttribute('aria-label'),'In diesem Bereich suchen');
+    await clubFilter.fill('EV Füssen');
     const club = admin.page.locator('details.content-row').filter({has: admin.page.locator('summary', {hasText: /^EV Füssen ·/})});
     await club.locator('summary').first().click();
     await club.getByLabel('Logo hochladen', {exact: false}).setInputFiles(path.join(root, 'icon-192.png'));

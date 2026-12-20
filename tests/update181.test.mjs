@@ -174,6 +174,7 @@ test('official report integration uses the current colleague format and protects
  create table rp17_private.workspaces(user_id uuid primary key,revision bigint,snapshot jsonb,updated_at timestamptz);`);
  await pg.exec(await readFile(new URL('../supabase/release/0181-results.sql',import.meta.url),'utf8'));
  await pg.exec(await readFile(new URL('../supabase/release/0181-results-role.sql',import.meta.url),'utf8'));
+ await pg.exec(await readFile(new URL('../supabase/release/0181-history.sql',import.meta.url),'utf8'));
  const id=crypto.randomUUID(), game={id:'a',role:'Hauptschiedsrichter',date:row.date,officialKey17:row.key,officialId15:row.id,paid:true,fee:71};
  const add=async(uid,status,g)=>{
   await pg.query('insert into rp_users values ($1,$2)',[uid,status]);
@@ -322,4 +323,104 @@ test('official score can precede the breakdown and never replaces an existing sc
  assert.ok(!changesFor([{...game,resultManual15:true}],idx(),now).a);
  row.hs=4;
  assert.ok(!changesFor([game],idx(),now).a);
+});
+
+test('Excel history links independently from final and crew, protects settlement and manual fields in PostgreSQL',async t=>{
+ const {backfill}=await import('../worker/backfill181.mjs');
+ const {readFile}=await import('node:fs/promises');
+ const pg=new PGlite(); t.after(()=>pg.close());
+ await pg.exec(`create role service_role;create role authenticated;create role anon;
+ create schema rp17_private;create table public.rp_users(id uuid primary key,status text);
+ create table rp17_private.workspaces(user_id uuid primary key,revision bigint,snapshot jsonb,updated_at timestamptz);`);
+ for(const name of ['results','results-role','history','history'])
+   await pg.exec(await readFile(new URL('../supabase/release/0181-'+name+'.sql',import.meta.url),'utf8'));
+ const id=crypto.randomUUID(),date='2026-10-10',now=Date.parse('2026-12-20T08:17:00Z');
+ const legacy={id:'local',date,league:'DNL',historyImport17:'file',city:'Muenchen',role:'LSR',paid:true,km:21,fee:71,notes:'kept'};
+ await pg.query('insert into rp_users values ($1,$2)',[id,'active']);
+ await pg.query('insert into rp17_private.workspaces values ($1,1,$2,now())',[id,{db:{games:[legacy],profile:{name:'Test Self'}}}]);
+ await pg.exec('update rp17_private.result_control181 set enabled=true,reports=true');
+ const fixture=()=>pg.query('select snapshot,revision::int from rp17_private.workspaces').then(r=>r.rows[0]);
+ const gid=crypto.randomUUID(),report='https://deb-online.live/spielbericht/?gameId='+gid;
+ const row={id:gid,date,report,time:'13:00',city:'München',home:'EHC München',away:'Gast',league:'DEB U20',status:'Geplant'};
+ let writes=0,roster=[];
+ const rpc=async(path,{body:b})=>{
+   if(path.endsWith('candidates'))return (await pg.query('select rp181_candidates() as value')).rows[0].value;
+   writes++;
+   return (await pg.query('select rp181_enrich($1,$2,$3) as value',[b.p_user,b.p_revision,b.p_changes])).rows[0].value;
+ };
+ const queue={fetch:async url=>{
+   if(url.endsWith('cached'))return Response.json({games:[]});
+   if(url.endsWith('sheet'))return Response.json({game:{...row,officials:roster}});
+   return Response.json({windows:[{key:RefProHistoryMatch.windowFor(legacy).key,state:'queued',scheduleComplete:true,games:[row]}]});
+ }};
+ const run=()=>backfill(queue,rpc,now,true);
+ assert.equal((await run()).changed,1);
+ let g=(await fixture()).snapshot.db.games[0];
+ assert.equal(g.officialImportLink17,report);assert.equal(g.home,row.home);assert.equal(g.away,row.away);
+ assert.equal(g.result15,undefined);assert.equal(g.colleagues,undefined);
+ Object.assign(row,{status:'Beendet',hs:3,as:1,periods:'1:0 · 1:0 · 1:1'});
+ assert.equal((await run()).changed,1);
+ g=(await fixture()).snapshot.db.games[0];
+ assert.equal(g.result15.source,report);assert.equal(g.result15.periods,row.periods);
+ roster=[{name:'Self Test',role:'LSR'},{name:'Other Test',role:'HSR'}];
+ assert.equal((await run()).changed,1);
+ g=(await fixture()).snapshot.db.games[0];
+ assert.equal(g.colleagues,'HSR Other Test');assert.equal(g.officialRole181,'LSR');
+ assert.equal(RefProCrew.ranking([g],'Test Self')[0].HSR,1);
+ for(const [k,v] of Object.entries(legacy))assert.deepEqual(g[k],v);
+ assert.equal((await run()).changed,0);assert.equal(writes,3);
+ const before=await fixture();
+ assert.equal(await rpc('enrich',{body:{p_user:id,p_revision:before.revision,p_changes:{local:{
+   officialId15:gid,officialKey17:g.officialKey17,officialImportLink17:report,home:'Other',km:0,fee:1,notes:'lost',paid:false}}}}),0);
+ assert.deepEqual(await fixture(),before);
+});
+
+test('historic result without a location uses official sheet site, rejects wrong venue, stores no names in location cache',async()=>{
+ const {backfill}=await import('../worker/backfill181.mjs');
+ const date='2026-10-12', id=crypto.randomUUID(),report='https://deb-online.live/spielbericht/?gameId='+id;
+ const row={id,report,date,home:'Heim',away:'Gast',league:'DNL',hs:2,as:1,status:'Beendet',periods:'1:0 · 1:1 · 0:0'};
+ const game={id:'entry',date,league:'DEB U20',city:'Teststadt',role:'LSR',imported181:true};
+ const second={...row,id:crypto.randomUUID(),city:game.city};
+ second.report=report.replace(id,second.id);
+ const simulate=async (venue,extra=[],officials=[])=>{
+   const sites=new Map();sites.put=sites.set;let patch;
+   const queue={fetch:async url=>{
+     if(url.endsWith('cached'))return Response.json({games:[]});
+     if(url.endsWith('history'))return Response.json({windows:[{key:RefProHistoryMatch.windowFor(game).key,
+       games:[row,...extra],state:'available',from:date,to:date}]});
+     return Response.json({game:{...row,venue,officials}});
+   }};
+   await backfill(queue,async(path,{body})=>{
+     if(path.endsWith('candidates'))return [{games:[game],self:'Self Test',reports:true}];
+     patch=body.p_changes.entry;return 1;
+   },Date.parse('2026-12-20T08:17Z'),true,sites);
+   assert.doesNotMatch(JSON.stringify([...sites]),/officials|Other Test|Self Test/);
+   return patch;
+ };
+ const crew=[{name:'Test Self',role:'LSR'},{name:'Other Test',role:'HSR'}];
+ assert.equal((await simulate('Teststadt')).result15.hs,2);
+ assert.equal(await simulate('Anderswo'),undefined);
+ assert.equal(await simulate('Teststadt',[second]),undefined);
+ assert.equal((await simulate('Teststadt',[second],crew)).colleagues,'HSR Other Test');
+ assert.equal(await simulate('Teststadt',[second],[{name:'Test Self',role:'HSR'},crew[1]]),undefined);
+ assert.equal(RefProHistoryMatch.windowFor({date,league:'BEV Frauen'}).age,'frauen');
+ assert.equal(RefProHistoryMatch.windowFor({date,league:'BEV U20'}).org,'BEV');
+});
+
+test('recorded official schedule and results support independent history searches',async()=>{
+ const {legacyFixtures}=await import('../worker/legacy-schedule.mjs');
+ const directory=RefProClubs.withDefaults({});
+ for(const mode of ['schedule','results']){
+   const raw=require('./fixtures/deb-live-22653-'+mode+'.json');
+   const games=legacyFixtures(raw,{url:raw.sourceUrl,org:'DEB',league:'DNL',age:'U20',division:'Division 1',season:2026},[],mode==='results');
+   const index=RefProSchedule.index([{games,officialRolling:true}]);
+   assert.equal(games.length,mode==='schedule'?68:44);
+   for(const g of games){
+     const entry={date:g.date,league:'DNL',...(mode==='schedule'?{city:g.city||g.venue}:{home:g.home,away:g.away})};
+     if(mode==='schedule')index.historyWindows=new Map([[RefProHistoryMatch.windowFor(entry).key,{scheduleComplete:true,games}]]);
+     else entry.city='Teststadt';
+     const answer=RefProHistoryMatch.inspect(entry,index,directory);
+     assert.ok(answer.row && answer.row.id===g.id);
+   }
+ }
 });

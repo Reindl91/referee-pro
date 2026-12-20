@@ -27,30 +27,40 @@ function assignments(games,index,content,counts,now) {
   const proposed=new Map(), remote=new WeakMap();
   for(const g of games){
     if(excluded(g) || now && RefProScheduleData.startAt(g)>now)continue;
-    if(g.crewKnown && finished(g) && g.officialId15)continue;
+    if(g.crewKnown && finished(g) && g.officialId15 && !(g.imported181 && (!g.home || !g.away)))continue;
     const key=RefProHistoryMatch.localKey(g);
     const answer=key ? RefProSchedule.match(g,index,content) : RefProHistoryMatch.inspect(g,index,content,remote);
     // Partial archives can suggest a game but cannot prove uniqueness.
     // Only the official sheet explicitly listing this official can corroborate it.
-    const needsIdentity=answer.state==='review' && answer.sheetEvidence && answer.choices.length===1;
+    const uncertain=answer.state==='review' && (answer.sheetEvidence || answer.needsSite) && answer.choices.length===1;
+    const disputed=answer.state==='ambiguous' && g.imported181 && answer.sheetChoices?.length>0;
+    const needsIdentity=(uncertain && !(answer.needsSite && answer.completeArchive)) || disputed;
     const fallback=key && !index.byKey.has(key) && !index.conflicts.has(key) && linkedRecord(g,key);
-    const row=answer.row || (needsIdentity && answer.choices[0]) || fallback;
+    const rows=disputed ? answer.sheetChoices : [answer.row || (uncertain && answer.choices[0]) || fallback];
     if(counts){
       if(['ambiguous','review'].includes(answer.state))counts.ambiguous++;
-      if(!row || row.status!=='Beendet')counts.missing++;
-      if(!g.crewKnown&&!row?.officials?.length)counts.missingCrew++;
+      if(!answer.row || answer.row.status!=='Beendet')counts.missing++;
+      if(!g.crewKnown&&!answer.row?.officials?.length)counts.missingCrew++;
     }
-    const link=RefProScheduleData.gameLink(row?.report);
-    if(!row || (answer.state!=='matched' && !needsIdentity && !fallback) ||
-      (row.status!=='Beendet' && (!fallback || !now || !(RefProScheduleData.expectedEndAt(g)<=now))) ||
-      row.date!==g.date || index.conflicts.has(row.key) ||
-      !link || !RefProScheduleData.linkMatches(link,row) || RefProSchedule.claimed(row,g.id,games)) continue;
-    if(g.officialId15 && g.officialId15!==row.id)continue;
-    if(key && !fallback && ['home','away'].some(side=>g[side] && !RefProSchedule.teamMatch(g[side],row,side,content)))continue;
-    if(g.result15?.status==='Beendet' && !g.resultManual15 &&
-       (row.hs!==g.result15.hs || row.as!==g.result15.as))continue;
-    if(proposed.has(row.key)){proposed.set(row.key,null);continue;}
-    proposed.set(row.key,{g,row,needsIdentity,fallback:!!fallback});
+    for (const row of rows) {
+      const link=RefProScheduleData.gameLink(row?.report);
+      if(!row || (answer.state!=='matched' && !uncertain && !disputed && !fallback) ||
+        (row.status!=='Beendet' && !(g.imported181 && ['Geplant','Läuft','Unterbrochen'].includes(row.status) &&
+         now && RefProScheduleData.startAt(row)<=now) && (!fallback || !now || !(RefProScheduleData.expectedEndAt(g)<=now))) ||
+        row.date!==g.date || index.conflicts.has(row.key) ||
+        !link || !RefProScheduleData.linkMatches(link,row) || RefProSchedule.claimed(row,g.id,games)) continue;
+      if(g.officialId15 && g.officialId15!==row.id)continue;
+      if(g.imported181 && !key && ['home','away'].some(side=>{
+        const club=row[side+'Club'] || RefProClubs.resolve(row[side],row.league,content)?.id;
+        return g[side+'Club17'] && club && g[side+'Club17']!==club;
+      }))continue;
+      if(g.officialImportLink17 && RefProScheduleData.gameLink(g.officialImportLink17)?.id!==row.id)continue;
+      if(key && !fallback && ['home','away'].some(side=>g[side] && !RefProSchedule.teamMatch(g[side],row,side,content)))continue;
+      if(g.result15?.status==='Beendet' && !g.resultManual15 &&
+         (row.hs!==g.result15.hs || row.as!==g.result15.as))continue;
+      if(proposed.has(row.key)){proposed.set(row.key,null);continue;}
+      proposed.set(row.key,{g,row,needsIdentity,needsSite:answer.needsSite || disputed && !RefProHistoryMatch.sameSite(g,row,content),disputed,fallback:!!fallback});
+    }
   }
   return [...proposed.values()].filter(Boolean);
 }
@@ -60,24 +70,45 @@ export function changesFor(games,index,now,self="") {
 }
 function patches(pairs,content,now,self){
   const changes=Object.create(null);
-  for(const {g,row,needsIdentity,fallback} of pairs){
-    if(row.status!=='Beendet' || (fallback && !row.verifiedSheet))continue;
-    const crew=self && !g.crewKnown && row.officials?.length && colleagues(row,g,self);
-    if(needsIdentity && !crew)continue;
+  const confirmed=new Map();
+  for(const {g,row,disputed} of pairs){
+    if(disputed && row.officials?.length && colleagues(row,g,self))confirmed.set(g,(confirmed.get(g)||0)+1);
+  }
+  for(const {g,row,needsIdentity,fallback,disputed,needsSite,rejected} of pairs){
+    if(rejected)continue;
+    if((row.status!=='Beendet' && !g.imported181) || (fallback && !row.verifiedSheet))continue;
+    if((disputed && confirmed.get(g)!==1) || (needsSite && !row.verifiedSite))continue;
+    const ownAssignment=self && row.officials?.length && colleagues(row,g,self);
+    if(needsIdentity && !ownAssignment)continue;
+    const crew=!g.crewKnown && ownAssignment;
     const data=RefProSchedule.apply(g,row,content,{checked:now});
     const patch={officialId15:row.id,officialKey17:row.key};
     if(row.league)patch.officialLeague17=row.league;
-    if(crew)patch.colleagues=patch.crewSource181=crew;
+    if(crew){
+      patch.colleagues=patch.crewSource181=crew;
+      if(g.imported181){
+        const own=row.officials.find(person=>RefProCrew.key(person.name)===RefProCrew.key(self));
+        if(own)patch.officialRole181=own.role;
+      }
+    }
+    if(g.imported181){
+      patch.officialImportLink17=RefProScheduleData.gameLink(row.report).url;
+      for(const side of ['home','away']){
+        if(!g[side])patch[side]=row[side];
+        const club=side+'Club17';
+        if(!g[club] && data[club])patch[club]=data[club];
+      }
+    }
     const score=data.result15;
     // A verified final may precede the period breakdown. Leave it eligible for a later supplement.
-    if(!finished(g) && score?.status==='Beendet' && score.id===row.id && score.source===row.report &&
+    if(row.status==='Beendet' && !finished(g) && score?.status==='Beendet' && score.id===row.id && score.source===row.report &&
        Number.isInteger(score.hs) && Number.isInteger(score.as))patch.result15=score;
     if(Object.entries(patch).some(([k,v])=>k==='result15'?
         !g.result15 || !RefProData.equal({...v,checked:null},{...g.result15,checked:null}):!g[k] && v))changes[g.id]=patch;
   }
   return changes;
 }
-export async function backfill(queue,call,now,reports=false){
+export async function backfill(queue,call,now,reports=false,storage){
   const rpc=(name,body={})=>call('/rest/v1/rpc/rp181_'+name,{admin:true,body});
   const accounts=await rpc('candidates'), hints=new Map();
   if(!accounts.length)return {changed:0};
@@ -88,9 +119,9 @@ export async function backfill(queue,call,now,reports=false){
   const base=RefProSchedule.index([feed]);
   for(const {games} of accounts) for(const game of games){
     if(excluded(game) || RefProScheduleData.startAt(game)>now ||
-       game.crewKnown && finished(game))continue;
+       game.crewKnown && finished(game) && game.officialId15 && !(game.imported181 && (!game.home || !game.away)))continue;
     const cached=base.byKey.get(RefProHistoryMatch.localKey(game));
-    if(cached?.status==='Beendet')continue;
+    if(cached?.status==='Beendet' && (!game.imported181 || cached.city || cached.venue))continue;
     const hint=RefProHistoryMatch.windowFor(game);
     if(!hint) continue;
     const {key,...fields}=hint;
@@ -98,12 +129,25 @@ export async function backfill(queue,call,now,reports=false){
   }
   const all=[...hints.values()], windows=[];
   if(all.length){
+    // Rotate independently from the hourly sheet selection and use already
+    // cached months, without starting a second provider call.
     const offset=Math.floor(now/3600000)*8%all.length;
     const batch=all.slice(offset).concat(all.slice(0,offset)).slice(0,8);
     const result=await queue.fetch('https://budget.invalid/official-history',{method:'POST',body:JSON.stringify({windows:historyWindows(batch,now)})});
     if(result.ok) for(const win of (await result.json()).windows||[]){
       if(!['available','queued','error','unavailable'].includes(win.state))continue;
       windows.push({...win,games:RefProScheduleData.feed({games:win.games})?.games||[]});
+    }
+  }
+  // Remember only published rink data. Never retain rosters, account data,
+  // inferred locations or responses in the shared historical lookup.
+  const places=(await storage?.get('history:sheetSites')) || [];
+  const locations=new Map(places.filter(v=>v.until>now).map(v=>[v.report,v]));
+  for(const source of [feed,...windows])for(const row of source.games){
+    const place=locations.get(row.report);
+    if(place && row.date===place.date && !row.venue && !row.city){
+      row.venue=place.venue;
+      row.city=place.city;
     }
   }
   const index=RefProSchedule.index([feed,...windows]);
@@ -121,14 +165,28 @@ export async function backfill(queue,call,now,reports=false){
   const counts={missing:0,missingCrew:0,ambiguous:0,queued:windows.filter(w=>w.state==="queued").length,sheet:"idle"};
   const targets=new Map(), content=RefProClubs.withDefaults({});
   const selected=accounts.map(a=>({a,pairs:assignments(a.games,index,content,counts,now)}));
-  for(const {a,pairs} of selected) for(const {g,row,fallback} of pairs) {
-    if(!reports || !a.reports || !RefProCrew.key(a.self) || g.crewKnown && finished(g))continue;
-    if(!g.crewKnown && !row.officials?.length || fallback || !row.periods)targets.set(row.report,row);
+  for(const {a,pairs} of selected) for(const {g,row,fallback,needsSite} of pairs) {
+    if(!reports || !a.reports || !RefProCrew.key(a.self) || g.crewKnown && finished(g) && !needsSite)continue;
+    if(needsSite || (!g.crewKnown && !row.officials?.length) || fallback || !row.periods)targets.set(row.report,row);
   }
   counts.waitingSheets=targets.size;
   if(reports && targets.size) {
-    const links=[...targets.keys()].sort(), offset=Math.floor(now/3600000)%links.length;
-    const urls=links.slice(offset).concat(links.slice(0,offset)).slice(0,64);
+    const priority=new Set();
+    for(const {pairs} of selected)for(const {g,row} of pairs){
+      if(!g.imported181 || g.officialId15 || !targets.has(row.report))continue;
+      const home=RefProClubs.resolve(row.home,row.league,content);
+      if(RefProHistoryMatch.sameSite(g,row,content) || home?.arenaIds?.some(arenaId17=>
+          RefProHistoryMatch.sameSite(g,{arenaId17},content)) || g.home && g.away)priority.add(row.report);
+    }
+    const rotate=links=>{
+      const offset=Math.floor(now/3600000)%Math.max(1,links.length);
+      return links.slice(offset).concat(links.slice(0,offset));
+    };
+    const rest=[...targets.keys()].filter(link=>!priority.has(link)).sort();
+    const groups=[rotate([...priority]),rotate(rest)];
+    // Give already linked assignments regular turns even during a large import.
+    if(Math.floor(now/3600000)%3===0)groups.reverse();
+    const urls=groups.flat().slice(0,64);
     const res=await queue.fetch('https://budget.invalid/official-sheet',{method:'POST',body:JSON.stringify({url:urls[0],urls})});
     const result=res.ok ? await res.json() : {};
     counts.sheet=result.reason || 'empty';
@@ -143,7 +201,17 @@ export async function backfill(queue,call,now,reports=false){
            (row.hs!==null && row.hs!==sheet.hs) || (row.as!==null && row.as!==sheet.as) ||
            (row.periods && row.periods!==sheet.periods) ||
            (row.overtime && row.overtime!==sheet.overtime) || (row.shootout && row.shootout!==sheet.shootout))continue;
-        pair.row={...row,verifiedSheet:true,officials:sheet.officials,periods:sheet.periods,
+        if(storage && (sheet.venue || sheet.city) && !locations.has(sheet.report)){
+          locations.set(sheet.report,{date:sheet.date,report:sheet.report,venue:sheet.venue,city:sheet.city,until:now+30*86400000});
+          await storage.put('history:sheetSites',[...locations.values()].slice(-72));
+        }
+        const siteRow=sheet.venue || sheet.city ? sheet : row;
+        if(g.imported181 && (pair.needsSite || !g.officialId15 && (sheet.venue || sheet.city)) &&
+           !RefProHistoryMatch.sameSite(g,siteRow,content)){
+          pair.rejected=true;
+          continue;
+        }
+        pair.row={...row,verifiedSheet:true,verifiedSite:true,officials:sheet.officials,periods:sheet.periods,
           hs:sheet.hs,as:sheet.as,status:sheet.status,overtime:sheet.overtime,shootout:sheet.shootout,finish:sheet.finish};
         if(counts.sheet!=='confirmed')counts.sheet=colleagues(sheet,g,a.self)?'confirmed':'identity';
       }

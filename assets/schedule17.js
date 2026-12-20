@@ -21,7 +21,9 @@ globalThis.RefProSchedule = (() => {
     if (presentAge && officialAge && presentAge !== officialAge ||
         localSquad && (remoteSquad || '1') !== localSquad) return false;
     if (/\b(frauen|damen)\b/.test(norm(input)) && row.age && !/frauen|damen/i.test(row.age)) return false;
-    if (officialNames.some(value => norm(value) === norm(input))) return true;
+    const teamKey=value=>norm(value).replace(/ae/g,'a').replace(/oe/g,'o').replace(/ue/g,'u')
+      .replace(/\be v$/,'').replace(/\bu (\d+)\b/g,'u$1').trim();
+    if (officialNames.some(value => teamKey(value) && teamKey(value) === teamKey(input))) return true;
     const league = [row.league, row.division].filter(Boolean).join(' ');
     const club = RefProClubs.resolve(input, league, content);
     const counterpart = RefProClubs.resolve(official, league, content);

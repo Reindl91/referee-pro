@@ -9,7 +9,9 @@ globalThis.RefProHistoryMatch = (() => {
 
   function competition(game) {
     const meta = RefProFees.competitionFields(game);
-    const text = norm([meta.league,meta.org,meta.age,meta.division].filter(Boolean).join(' '))
+    const text = RefProClubs.norm([meta.league,meta.org,meta.age,meta.division].filter(Boolean).join(' '))
+      .replace(/\bu\s+(\d+)\b/g,'u$1').replace(/\bdeutsche nachwuchs ?liga\b/g,'dnl')
+      .replace(/\bols?\b/g,'oberliga').replace(/\bdamen\b/g,'frauen')
       .replace(/\bbyl\b/g,'bayernliga').replace(/\bdnl([1-3])\b/g,'dnl $1');
     const level = /\b(dnl|oberliga|bayernliga|landesliga|bezirksliga|dfel)\b/.exec(text)?.[1] ||
       (/\b(?:vorbereitung|testspiel|freundschaftsspiel)\b/.test(text) ? 'vorbereitung' : '');
@@ -17,7 +19,7 @@ globalThis.RefProHistoryMatch = (() => {
     const age = givenAge || namedAge ||
       (level === 'dnl' ? '20' : level === 'dfel' || /\b(?:frauen|damen)\b/.test(text) ? 'frauen' :
         level === 'oberliga' || /\bsenioren\b/.test(text) || norm(meta.league)==='byl' ? 'senioren' : '');
-    const org = norm(meta.org) || /\b(deb|bev)\b/.exec(text)?.[1] ||
+    const org = (['deb','bev'].includes(norm(meta.org)) ? norm(meta.org) : '') || /\b(deb|bev)\b/.exec(text)?.[1] ||
       (['dnl','oberliga','dfel'].includes(level) ? 'deb' : level && ['bayernliga','landesliga','bezirksliga'].includes(level) ? 'bev' : '');
     const findDivision = value => {
       const raw = /\b(?:div(?:ision)?|dnl)\s*(iii|ii|i|[1-9]\d?)\b/.exec(norm(value))?.[1] || '';
@@ -29,7 +31,9 @@ globalThis.RefProHistoryMatch = (() => {
     const region = /\b(nord|sud|ost|west)\b/.exec(text)?.[1] || '';
     const phase = RefProFees.phases(meta.phase || meta.league);
     const invalid = Boolean(namedAge && givenAge && namedAge!==givenAge || namedDivision && givenDivision && namedDivision!==givenDivision);
-    return {text,age,level,org,division,group,region,phase,invalid};
+    // A DEB U20 competition is DNL. A BEV U20 league is a different competition.
+    const normalizedLevel=level || (org==='deb' && age==='20' && !/vorbereitung/.test(text) ? 'dnl' : '');
+    return {text,age,level:normalizedLevel,org,division,group,region,phase,invalid};
   }
 
   function windowFor(game) {
@@ -45,8 +49,9 @@ globalThis.RefProHistoryMatch = (() => {
     const hall = RefProAddress.matchVenue(game,venues,false);
     const explicit = RefProAddress.fromGame(game);
     const address = RefProAddress.fullAddress(explicit) ? explicit : hall?.address;
-    const city = norm(address?.city || game.city || explicit.city);
-    const venue = norm(RefProAddress.venueName(game.venue || game.calendarLocation));
+    const city = norm(address?.city || game.city || explicit.city).replace(/^\d{5} /,'');
+    const venue = norm(RefProAddress.venueName(game.venue || game.calendarLocation))
+      .replace(/\beis (halle|stadion|arena|sportzentrum)\b/g,'eis$1');
     const full = address && RefProAddress.fullAddress(address);
     return {building:hall?.id ?? '',city,venue,address:full ? RefProAddress.addressKey(address) : '',
       aliases:new Set([hall?.city,...(hall?.localityAliases17 ?? []),city].filter(Boolean).map(norm))};
@@ -55,7 +60,8 @@ globalThis.RefProHistoryMatch = (() => {
   function locationMatch(a,b) {
     if (a.building && b.building && a.building !== b.building || a.address && b.address && a.address !== b.address) return -1;
     if (a.building && a.building === b.building || a.address && a.address === b.address) return 2;
-    if (a.venue && (a.venue === b.venue || a.venue.length >= 8 && contains(b.venue,a.venue))) return 2;
+    if(a.city && b.city && a.city!==b.city && !a.aliases.has(b.city) && !b.aliases.has(a.city))return -1;
+    if (a.venue && !/^(?:eis)?(?:halle|stadion|arena|sportzentrum)$/.test(a.venue) && (a.venue === b.venue || a.venue.length >= 8 && contains(b.venue,a.venue))) return 2;
     if (a.city && (b.aliases.has(a.city) || a.aliases.has(b.city) || contains(b.venue,a.city)) ||
         a.venue && (b.aliases.has(a.venue) || contains(b.venue,a.venue))) return 1;
     return a.city && b.city && a.city !== b.city ? -1 : 0;
@@ -89,10 +95,20 @@ globalThis.RefProHistoryMatch = (() => {
     const undecodedLeague = known(game.league) && !local.age && !local.level && !local.group && !local.division &&
       norm(game.league) !== norm(row.league) && !contains(other.text,norm(game.league));
     if (undecodedLeague && !exact && !sameNumber) return null;
-    if (!(exact || sameNumber || teamCount || where || sameClass && difference !== null)) return null;
+    // A results table can omit the venue entirely. Seek the actual site on the sheet.
+    // The usual home rink alone never establishes where an individual match took place.
+    const missingSite = !where && sameClass && (location.city || location.venue) &&
+      !official.place.city && !official.place.venue && !official.place.building;
+    if (!(exact || sameNumber || teamCount || where || missingSite || sameClass && difference !== null)) return null;
+    let likelyHome=false;
+    if(missingSite){
+      const club=RefProClubs.resolve(row.home,row.league,content);
+      likelyHome=!!club?.arenaIds?.some(id=>locationMatch(location,place({arenaId17:id},content))>0);
+    }
     const score = (exact ? 200 : 0) + (sameNumber ? 70 : 0) + teamCount*25 + where*12 + (sameClass ? 12 : 0) +
       (difference === 0 ? 20 : difference !== null ? 12-difference : 0);
-    return {row,score,exact,independent:sameNumber && (where || teamCount || difference===0) ||
+    return {row,score,exact,likelyHome,knownPair:teamCount===2 && sameClass,missingSite:Boolean(missingSite),siteClass:where>0 && sameClass,
+      bothHere:where>0 && sameClass && teamCount===2,independent:sameNumber && (where || teamCount || difference===0) ||
       teamCount === 2 && difference === 0 || where === 2 && sameClass && difference === 0,
       archiveEvidence:(where > 0 && sameClass && (!time || difference === 0) || teamCount === 2 && (!time || difference === 0))};
   }
@@ -112,14 +128,24 @@ globalThis.RefProHistoryMatch = (() => {
       .map(row=>evidence(game,row,content,local,location,Boolean(explicit),remoteCache)).filter(Boolean)
       .sort((a,b)=>b.score-a.score || a.row.key.localeCompare(b.row.key));
     const [top,second] = options;
+    if(index.conflicts && [...index.conflicts.values()].some(list=>Array.isArray(list) &&
+        list.some(row=>row.date===game.date && evidence(game,row,content,local,location,false,remoteCache))))
+      return {state:'review',choices:options.slice(0,12).map(v=>v.row)};
     if (!top) return {state:covered || explicit && eligible.length ? 'missing' :
       ({queued:'queued',error:'error'}[window?.state] ?? 'unavailable')};
-    if (second && !(top.independent && top.score-second.score>=55)) return {state:'ambiguous',choices:options.slice(0,12).map(item=>item.row)};
+    if(second && options.some(v=>v.missingSite) && !top.exact && !top.independent)
+      return {state:'ambiguous',choices:options.slice(0,12).map(v=>v.row),sheetChoices:options.filter(v=>v.siteClass || v.missingSite)
+        .sort((a,b)=>Number(b.likelyHome)-Number(a.likelyHome)).map(v=>v.row)};
+    if (second && !(top.independent && top.score-second.score>=55)) return {state:'ambiguous',choices:options.slice(0,12).map(item=>item.row),
+      sheetChoices:options.filter(v=>v.siteClass).map(v=>v.row)};
     const coveredMatch = index.coveredKeys.has(top.row.key) || archived && window.games.some(row=>row.key===top.row.key);
-    const authorized = top.exact || top.independent && (coveredMatch || index.rollingKeys.has(top.row.key)) ||
+    const completeSchedule=window?.scheduleComplete===true && window.games.some(row=>row.key===top.row.key);
+    const authorized = top.exact || top.bothHere && !second ||
+      top.knownPair && top.missingSite && !second && (coveredMatch || index.rollingKeys.has(top.row.key)) ||
+      completeSchedule && top.siteClass && !second || top.independent && (coveredMatch || index.rollingKeys.has(top.row.key)) ||
       coveredMatch && top.archiveEvidence;
     return authorized && top.row.key !== game.historyOfficialDismissed17 ?
-      {state:'matched',row:top.row,choices:[top.row]} : {state:'review',choices:[top.row],sheetEvidence:!!top.archiveEvidence};
+      {state:'matched',row:top.row,choices:[top.row]} : {state:'review',choices:[top.row],sheetEvidence:!!top.archiveEvidence,needsSite:top.missingSite,completeArchive:!!coveredMatch};
   }
 
   function possibleDuplicate(game,candidate,content) {
@@ -206,5 +232,8 @@ globalThis.RefProHistoryMatch = (() => {
     return next;
   }
 
-  return {inspect,apply,supplement,undo,localKey,possibleDuplicate,windowFor};
+  function sameSite(game,row,content) {
+    return locationMatch(place(game,content),place(row,content))>0;
+  }
+  return {inspect,sameSite,apply,supplement,undo,localKey,possibleDuplicate,windowFor};
 })();
