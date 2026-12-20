@@ -29,7 +29,8 @@ export function authorize(env,digest){
     env.GITHUB_TRIGGERING_ACTOR?.toLowerCase()==='reindl91' &&
     /^[0-9a-f]{40}$/.test(env.GITHUB_SHA) && env.APPROVED_SHA===env.GITHUB_SHA &&
     /^[a-f0-9]{64}$/.test(digest) && env.APPROVED_DIGEST===digest && env.PAGES_TOKEN &&
-    /^[a-f0-9]{64}$/.test(env.SCHEMA_DIGEST)&&env.RELEASE_GATE==='ready:'+env.SCHEMA_DIGEST);
+    /^[a-f0-9]{64}$/.test(env.SCHEMA_DIGEST));
+  if(env.RELEASE_GATE!=='ready:'+env.SCHEMA_DIGEST)throw Error('Installationsbeleg stimmt nicht überein.');
 }
 export function deploymentUrl(url){
  check(typeof url==='string' && /^https:\/\/[a-z0-9-]+\.ref-pro-7k9\.pages\.dev\/?$/.test(url));
@@ -139,12 +140,16 @@ export async function verifySite(url,env,site,version,calendar,request=fetch){
     return deployed.version===version && deployed.commit===env.GITHUB_SHA &&
       (await (await read('/')).text()).includes(version) && (await (await read('/sw.js')).text()).includes(version);
 }
+// Emit fixed stage names only, never provider errors, credentials or response bodies.
 async function main(env){
+ console.log('Prüfe Konfiguration und Produktionspaket.');
  env={...env,REFPRO_PUBLISHABLE:await buildConfig(env)};
  const root=await mkdtemp(join(tmpdir(),'release-'));
  const site=await build(join(root,'candidate'),{commit:env.GITHUB_SHA,publishable:env.REFPRO_PUBLISHABLE,statistics:env.STATISTICS==='enabled',easyref:env.REFPRO_EASYREF==='enabled'});
  env={...env,SCHEMA_DIGEST:await schemaDigest(env.STATISTICS,env.REFPRO_EASYREF)};
+ console.log('Prüfe Build, Freigabe und Installationsbeleg.');
  authorize(env,site.digest);
+ console.log('Freigabe geprüft. Prüfe Rückfallstand.');
  const account=(await readFile(new URL('../../.github/refpro-test/deploy.mjs',import.meta.url),'utf8')).match(/const account = '([a-f0-9]{32})'/)?.[1];
  check(account);
  // A release without the active clock, source access and at least one successful
@@ -156,6 +161,7 @@ async function main(env){
   restoreWorker:()=>worker.restore(),
   async precheck(url){
     deploymentUrl(url);
+    console.log('Prüfe und aktiviere Worker.');
     worker=await workerRelease(account,env,root,()=>assertHead(env));
     // The first real clock tick can take over an hour. Do not spend runner minutes waiting.
     try{await assertResults(url,fetch,calendar)}
@@ -181,4 +187,4 @@ async function main(env){
  });
 }
 if(process.argv[1]&&resolve(process.argv[1])===fileURLToPath(import.meta.url))
- await main(process.env).catch(e=>{console.error(['Zeitgeber eingerichtet. Ergebnisnachweis ausstehend. Pages unverändert.','Worker- oder Zeitplanstatus prüfen','Vorversion wieder aktiv','Rückfallstatus manuell prüfen','Status unklar. Nicht wiederholen.'].includes(e.message)?e.message:'Stopp. Pages-Status prüfen.');process.exitCode=1});
+ await main(process.env).catch(e=>{console.error(['Installationsbeleg stimmt nicht überein.','Zeitgeber eingerichtet. Ergebnisnachweis ausstehend. Pages unverändert.','Worker- oder Zeitplanstatus prüfen','Vorversion wieder aktiv','Rückfallstatus manuell prüfen','Status unklar. Nicht wiederholen.'].includes(e.message)?e.message:'Stopp. Pages-Status prüfen.');process.exitCode=1});

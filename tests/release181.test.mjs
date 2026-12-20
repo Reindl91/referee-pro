@@ -7,6 +7,9 @@ const env={GITHUB_REPOSITORY:'Reindl91/referee-pro',GITHUB_REF:'refs/heads/main'
  RELEASE_GATE:'ready:'+digest,SCHEMA_DIGEST:digest,PAGES_TOKEN:'test'};
 test('Pages release requires exact approval and limits rollback to this deployment',async()=>{
  for(const k of Object.keys(env))assert.throws(()=>authorize({...env,[k]:''},digest));
+ for(const receipt of ['ready:'+'c'.repeat(64),env.RELEASE_GATE+'\n',' '+env.RELEASE_GATE,digest]){
+   assert.throws(()=>authorize({...env,RELEASE_GATE:receipt},digest),/^Error: Installationsbeleg stimmt nicht überein\.$/);
+ }
  for(const outcome of ['ok','bad','concurrent','no-clock','auto','wrong-project']){
    const old=crypto.randomUUID(),next=crypto.randomUUID(),services={REFPRO_API:{service:'refpro-api'}};
    let active=old,rollback=0;
