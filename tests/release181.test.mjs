@@ -1,15 +1,19 @@
+import {createHash} from 'node:crypto';
+import {assertInstalled} from '../scripts/update181/installation.mjs';
 import {test} from 'node:test';
 import assert from 'node:assert/strict';
 import {publish,authorize,deploymentUrl} from '../scripts/update181/release.mjs';
 const sha='a'.repeat(40),digest='b'.repeat(64);
 const env={GITHUB_REPOSITORY:'Reindl91/referee-pro',GITHUB_REF:'refs/heads/main',GITHUB_EVENT_NAME:'workflow_dispatch',
  GITHUB_ACTOR:'Reindl91',GITHUB_TRIGGERING_ACTOR:'Reindl91',GITHUB_SHA:sha,APPROVED_SHA:sha,APPROVED_DIGEST:digest,
- RELEASE_GATE:'ready:'+digest,SCHEMA_DIGEST:digest,PAGES_TOKEN:'test'};
+ SCHEMA_DIGEST:digest,PAGES_TOKEN:'test'};
+const proofEnv={...env,REFPRO_PUBLISHABLE:'sb_publishable_test'};
+const proof=async(url,options)=>{
+ const {p_contract,p_challenge}=JSON.parse(options.body);
+ return Response.json(createHash('sha256').update('refpro-install-v1/'+p_contract+'/'+p_challenge).digest('hex'));
+};
 test('Pages release requires exact approval and limits rollback to this deployment',async()=>{
  for(const k of Object.keys(env))assert.throws(()=>authorize({...env,[k]:''},digest));
- for(const receipt of ['ready:'+'c'.repeat(64),env.RELEASE_GATE+'\n',' '+env.RELEASE_GATE,digest]){
-   assert.throws(()=>authorize({...env,RELEASE_GATE:receipt},digest),/^Error: Installationsbeleg stimmt nicht überein\.$/);
- }
  for(const outcome of ['ok','bad','concurrent','no-clock','auto','wrong-project']){
    const old=crypto.randomUUID(),next=crypto.randomUUID(),services={REFPRO_API:{service:'refpro-api'}};
    let active=old,rollback=0;
@@ -21,7 +25,7 @@ test('Pages release requires exact approval and limits rollback to this deployme
       canonical_deployment:{id:active,url:"https://def123.ref-pro-7k9.pages.dev",uses_functions:true,environment:'production',latest_stage:{status:'success'},
        deployment_trigger:{metadata:{commit_hash:active===old?'old':outcome==='concurrent'?'other':sha}}}};
    };
-   const job=publish(env,{digest},{api,precheck:async()=>{if(outcome==='no-clock')throw Error('missing clock')},deploy:()=>{active=next;return true},pause:async()=>{},verify:async()=>outcome==='ok'});
+   const job=publish(proofEnv,{digest},{api,request:proof,precheck:async()=>{if(outcome==='no-clock')throw Error('missing clock')},deploy:()=>{active=next;return true},pause:async()=>{},verify:async()=>outcome==='ok'});
    if(outcome==='ok')await job;else await assert.rejects(job);
    if(['no-clock','auto','wrong-project'].includes(outcome))assert.equal(active,old);
    assert.equal(rollback,Number(outcome==='bad'));
@@ -119,7 +123,7 @@ test('0.18.1 installs the clock exactly once, preserves bindings, rolls back a f
      if(scenario==='racing')current=other;
      return {id};
    };
-   const run=()=>provision({env:{...env,REFPRO_PUBLISHABLE:'fixture'},code:Buffer.from('fixture'),api,checkHead:async()=>{}});
+   const run=()=>provision({checkInstallation:async()=>{},env:{...env,REFPRO_PUBLISHABLE:'fixture'},code:Buffer.from('fixture'),api,checkHead:async()=>{}});
    if(scenario==='normal'){
      const original=await run();const reused=await run();await reused.restore();assert.equal(posts,1);assert.equal(puts,1);
      assert.deepEqual(clocks.map(c=>c.cron),['0 2 * * *',cron]);assert.equal(current,id);
@@ -233,4 +237,68 @@ test('protected access check is read-only, scoped to main and checks both real s
    if(failure)await assert.rejects(access(settings,request));
    else assert.equal(await access(settings,request),'sb_publishable_isolated');
  }
+});
+
+test('fresh production proof, no stale secret fallback, fail before any provider change',async()=>{
+ const context={...proofEnv,RELEASE_GATE:'ready:'+digest,WORKER_TOKEN:'private',MAIN_READ_TOKEN:'private'};
+ let first,access=0;
+ const read=async(url,options)=>{
+   assert.equal(url,'https://ricpnsfulcepzcseylnm.supabase.co/rest/v1/rpc/refpro_install_check');
+   assert.equal(options.redirect,'error');assert.equal(options.cache,'no-store');
+   assert.deepEqual(Object.keys(options.headers).sort(),['Accept','Cache-Control','Content-Type','apikey']);
+   assert.equal(options.headers.apikey,context.REFPRO_PUBLISHABLE);
+   assert.doesNotMatch(JSON.stringify(options),/private|ready:/);
+   const answer=await proof(url,options);first=answer.clone();return answer;
+ };
+ await assertInstalled(context,digest,read);
+ for(const request of [async()=>first,async()=>Response.json(null),async()=>Response.json(true),
+   async()=>Response.json('ready:'+digest),async()=>new Response('error',{status:503}),
+   async()=>new Response('login'),async()=>{throw Error('private')}]){
+    await assert.rejects(publish(context,{digest},{request,api:()=>{access++}}),/Installationsnachweis fehlt/);
+ }
+ assert.equal(access,0);
+});
+
+test('server-side registration checks installed SQL, privileges, privacy, clock and drift',async t=>{
+ const {PGlite}=await import('@electric-sql/pglite');
+ const {registrationQuery}=await import('../scripts/update181/register-installation.mjs');
+ const {schemaDigest}=await import('../scripts/update181/release.mjs');
+ const {readFile}=await import('node:fs/promises');
+ const db=await PGlite.create();t.after(()=>db.close());
+ await db.exec(`create role anon;create role authenticated;create role service_role;
+ create schema cron;create schema auth;create schema rp17_private;
+ create table auth.users(id uuid primary key);create table public.rp_users(id uuid primary key,status text);
+ create table rp17_private.workspaces(user_id uuid primary key,revision bigint,snapshot jsonb,updated_at timestamptz);
+ create table rp17_private.beta_settings(singleton boolean, registration text,legal jsonb);
+ insert into rp17_private.beta_settings values(true,'closed',jsonb_build_object('privacy',repeat('x',110)));
+ create table rp17_private.refpro181_sealed(digest text,sealed bytea,expiry timestamptz);
+ insert into rp17_private.refpro181_sealed select encode(sha256('sample'::bytea),'hex'),'sample'::bytea,now()+interval '1 day';
+ alter table rp17_private.refpro181_sealed enable row level security;
+ alter table rp17_private.workspaces enable row level security;
+ alter table rp17_private.beta_settings enable row level security;
+ create table cron.job(active boolean,jobname text,database text,schedule text,command text);
+ insert into cron.job values(true,'refpro-181-purge',current_database(),'0 22,23 * * *','select rp17_private.usage_purge()'),
+ (true,'refpro-181-sealed-purge',current_database(),'37 * * * *','delete from rp17_private.refpro181_sealed where expiry <= now()');`);
+ for(const f of ['usage','results','history'])await db.exec(await readFile(new URL('../supabase/release/0181-'+f+'.sql',import.meta.url),'utf8'));
+ await db.exec('update rp17_private.result_control181 set enabled=true,reports=true');
+ const contract=await schemaDigest('enabled','disabled');
+ const register=opts=>registrationQuery({verifiedContract:contract,...opts});
+ await assert.rejects(register({previous:contract,verifiedContract:'b'.repeat(64)}));
+ await db.exec('begin;'+await register({bootstrap:true,previous:null})+'commit;');
+ const read=async(c=contract)=>(await db.query('select public.refpro_install_check($1,$2) value',[c,digest])).rows[0].value;
+ await db.exec('set role anon');
+ assert.equal(await read(),createHash('sha256').update('refpro-install-v1/'+contract+'/'+digest).digest('hex'));
+ assert.equal(await read('a'.repeat(64)),null);
+ await assert.rejects(db.exec('select * from rp17_private.installation181'));
+ await assert.rejects(db.exec('select public.rp181_candidates()'));
+ await db.exec('reset role');
+ for(const change of ['update cron.job set active=false','alter table rp17_private.workspaces disable row level security',
+    'grant execute on function public.rp181_enrich(uuid,bigint,jsonb) to authenticated',
+    'update rp17_private.result_control181 set reports=false',"update rp17_private.beta_settings set registration='open'",
+    "update rp17_private.beta_settings set legal=jsonb_build_object('privacy',repeat('z',110))",
+    'delete from rp17_private.installation181','alter function public.rp181_open() security invoker']){
+   await db.exec('begin;'+change);assert.equal(await read(),null);await db.exec('rollback');
+ }
+ await db.exec('begin;'+await register({previous:contract})+'commit;');
+ assert.ok(await read());
 });

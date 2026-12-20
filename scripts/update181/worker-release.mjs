@@ -34,7 +34,7 @@ function preserve(resources,enabled){
  return JSON.stringify([compatibility_date,compatibility_flags??[],resources.bindings.filter(b=>!enabled.includes(b.name))
    .map(b=>[b.name,b.type,b.text,b.class_name,b.namespace_id]).sort(([a],[b])=>a.localeCompare(b))]);
 }
-export async function provision({api,env,code,checkHead}){
+export async function provision({api,env,code,checkHead,checkInstallation}){
  requireOk(env.APPROVED_SHA===env.GITHUB_SHA && /^[a-f0-9]{40}$/.test(env.GITHUB_SHA) && code.length>0);
  const message='RefPro 0.18.1 '+env.GITHUB_SHA+' '+digest(code);
  const current=async()=>{
@@ -92,7 +92,12 @@ export async function provision({api,env,code,checkHead}){
  try{
    await checkHead();
    requireOk(await current()===previous && await latest()===id && same(before,await readSchedules()));
-   if(!reuse)await activate(id);
+   if(!reuse){
+     await checkInstallation();
+     await checkHead();
+     requireOk(await current()===previous && await latest()===id && same(before,await readSchedules()));
+     await activate(id);
+   }
    requireOk(await current()===id && same(before,await readSchedules()));
    if(!before.includes(cron))await setSchedules(expected);
    await check();
@@ -117,7 +122,7 @@ export async function provision({api,env,code,checkHead}){
  return {id,previous,check,restore};
 }
 
-export async function workerRelease(account,env,root,checkHead){
+export async function workerRelease(account,env,root,checkHead,checkInstallation){
  requireOk(env.WORKER_TOKEN && /^[a-f0-9]{32}$/.test(account));
  const cli=fileURLToPath(new URL('../../.github/refpro-test/node_modules/esbuild/bin/esbuild',import.meta.url));
  const script=fileURLToPath(new URL('../../worker/index.mjs',import.meta.url));
@@ -132,5 +137,5 @@ export async function workerRelease(account,env,root,checkHead){
        ...data&&!form?{'content-type':'application/json'}:{}},body:form?data:JSON.stringify(data)});
    requireOk(r.ok);const value=await r.json();requireOk(value.success);return value.result;
  };
- return provision({api,env,code,checkHead});
+ return provision({api,env,code,checkHead,checkInstallation});
 }

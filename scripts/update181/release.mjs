@@ -1,9 +1,10 @@
-// Runs only from the protected release job. Separate deployment scopes, no database, account management or DNS access.
+// Runs only from the protected release job. Separate deployment scopes, no privileged database access, account management or DNS access.
 import {readFile, mkdtemp, readdir} from 'node:fs/promises';
 import {tmpdir} from 'node:os';
 import {join,resolve} from 'node:path';
 import {spawnSync} from 'node:child_process';
 import {fileURLToPath} from 'node:url';
+import {assertInstalled} from './installation.mjs';
 import {workerRelease} from './worker-release.mjs';
 import {build,buildConfig} from './build.mjs';
 import {createHash} from 'node:crypto';
@@ -17,8 +18,8 @@ export async function schemaDigest(statistics,easyref){
     hash.update(folder+'/'+file+'\0').update(await readFile(new URL(file,root))).update('\0');
   }
  }
- for(const file of ['library.mjs','preflight.mjs','access-check.sql','worker-release.mjs'])hash.update(await readFile(new URL(file,import.meta.url)));
- for(const file of ['worker/backfill181.mjs','worker/report181.mjs','worker/package-lock.json','assets/crew181.js','assets/data17.js','assets/catalog17-data.js','assets/clubs17-data.js','assets/clubs17.js','assets/fees17.js','assets/history-match17.js','assets/schedule17.js','functions/api/refpro/[[path]].js','worker/notify181.mjs','worker/notify181.toml','worker/index.mjs','worker/legacy-schedule.mjs','worker/history-archive.mjs','worker/deb-sources17.json','assets/schedule-data17.js','assets/address17.js','assets/arenas17.js','worker/browser-quota.mjs','worker/approval-mail.mjs','worker/beta-invite-mail.mjs','worker/contact18.mjs','worker/club-logos.mjs','.github/refpro-test/package-lock.json'])
+ for(const file of ['library.mjs','preflight.mjs','access-check.sql','worker-release.mjs','build.mjs','installation.mjs','register-installation.mjs','release.mjs'])hash.update(await readFile(new URL(file,import.meta.url)));
+ for(const file of ['.github/workflows/refpro181.yml','worker/backfill181.mjs','worker/report181.mjs','worker/package-lock.json','assets/crew181.js','assets/data17.js','assets/catalog17-data.js','assets/clubs17-data.js','assets/clubs17.js','assets/fees17.js','assets/history-match17.js','assets/schedule17.js','functions/api/refpro/[[path]].js','worker/notify181.mjs','worker/notify181.toml','worker/index.mjs','worker/legacy-schedule.mjs','worker/history-archive.mjs','worker/deb-sources17.json','assets/schedule-data17.js','assets/address17.js','assets/arenas17.js','worker/browser-quota.mjs','worker/approval-mail.mjs','worker/beta-invite-mail.mjs','worker/contact18.mjs','worker/club-logos.mjs','.github/refpro-test/package-lock.json'])
    hash.update(await readFile(new URL('../../'+file,import.meta.url)));
  return hash.digest('hex');
 }
@@ -30,7 +31,6 @@ export function authorize(env,digest){
     /^[0-9a-f]{40}$/.test(env.GITHUB_SHA) && env.APPROVED_SHA===env.GITHUB_SHA &&
     /^[a-f0-9]{64}$/.test(digest) && env.APPROVED_DIGEST===digest && env.PAGES_TOKEN &&
     /^[a-f0-9]{64}$/.test(env.SCHEMA_DIGEST));
-  if(env.RELEASE_GATE!=='ready:'+env.SCHEMA_DIGEST)throw Error('Installationsbeleg stimmt nicht überein.');
 }
 export function deploymentUrl(url){
  check(typeof url==='string' && /^https:\/\/[a-z0-9-]+\.ref-pro-7k9\.pages\.dev\/?$/.test(url));
@@ -69,8 +69,9 @@ export async function holdGitDeployment(api,expected){
     check(JSON.stringify(source[field])===JSON.stringify(after.source.config[field]));
   check(JSON.stringify(after.deployment_configs.production.services)===JSON.stringify(before.deployment_configs.production.services));
 }
-export async function publish(env,site,{api,deploy,verify,pause,precheck,restoreWorker}){
+export async function publish(env,site,{api,deploy,verify,pause,precheck,restoreWorker,request=fetch}){
   authorize(env,site.digest);
+  await assertInstalled(env,site.digest,request);
   const old=project(await api(''));
   check(old.deployment_trigger?.metadata?.commit_hash!==env.GITHUB_SHA);
   // This immutable Pages deployment remains the restore point. No data is migrated by this job.
@@ -80,6 +81,9 @@ export async function publish(env,site,{api,deploy,verify,pause,precheck,restore
   check(project(await api('')).id===old.id);
   await precheck(deploymentUrl(previous.url));
   check(project(await api('')).id===old.id);
+  // A stale installation after the Worker precheck must not reach Pages.
+  try {await assertInstalled(env,site.digest,request)}
+  catch(e){if(restoreWorker)await restoreWorker();throw e}
   const ok=await deploy();
   // Never replay a timed-out create. Only undo our own new active version, never another operator's.
   for(let i=0;i<12;i++){
@@ -147,9 +151,9 @@ async function main(env){
  const root=await mkdtemp(join(tmpdir(),'release-'));
  const site=await build(join(root,'candidate'),{commit:env.GITHUB_SHA,publishable:env.REFPRO_PUBLISHABLE,statistics:env.STATISTICS==='enabled',easyref:env.REFPRO_EASYREF==='enabled'});
  env={...env,SCHEMA_DIGEST:await schemaDigest(env.STATISTICS,env.REFPRO_EASYREF)};
- console.log('Prüfe Build, Freigabe und Installationsbeleg.');
+ console.log('Prüfe Build und Freigabe.');
  authorize(env,site.digest);
- console.log('Freigabe geprüft. Prüfe Rückfallstand.');
+ console.log('Prüfe Produktionsinstallation und Rückfallstand.');
  const account=(await readFile(new URL('../../.github/refpro-test/deploy.mjs',import.meta.url),'utf8')).match(/const account = '([a-f0-9]{32})'/)?.[1];
  check(account);
  // A release without the active clock, source access and at least one successful
@@ -162,7 +166,7 @@ async function main(env){
   async precheck(url){
     deploymentUrl(url);
     console.log('Prüfe und aktiviere Worker.');
-    worker=await workerRelease(account,env,root,()=>assertHead(env));
+    worker=await workerRelease(account,env,root,()=>assertHead(env),()=>assertInstalled(env,site.digest));
     // The first real clock tick can take over an hour. Do not spend runner minutes waiting.
     try{await assertResults(url,fetch,calendar)}
     catch{throw Error('Zeitgeber eingerichtet. Ergebnisnachweis ausstehend. Pages unverändert.')}
@@ -182,9 +186,10 @@ async function main(env){
       if(!await verifySite(address,env,site,version,calendar))return false;
     }
     await worker.check();
+    await assertInstalled(env,site.digest);
     return true;
   },pause:()=>new Promise(r=>setTimeout(r,5000))
  });
 }
 if(process.argv[1]&&resolve(process.argv[1])===fileURLToPath(import.meta.url))
- await main(process.env).catch(e=>{console.error(['Installationsbeleg stimmt nicht überein.','Zeitgeber eingerichtet. Ergebnisnachweis ausstehend. Pages unverändert.','Worker- oder Zeitplanstatus prüfen','Vorversion wieder aktiv','Rückfallstatus manuell prüfen','Status unklar. Nicht wiederholen.'].includes(e.message)?e.message:'Stopp. Pages-Status prüfen.');process.exitCode=1});
+ await main(process.env).catch(e=>{console.error(['Installationsnachweis fehlt oder ist nicht aktuell.','Zeitgeber eingerichtet. Ergebnisnachweis ausstehend. Pages unverändert.','Worker- oder Zeitplanstatus prüfen','Vorversion wieder aktiv','Rückfallstatus manuell prüfen','Status unklar. Nicht wiederholen.'].includes(e.message)?e.message:'Stopp. Pages-Status prüfen.');process.exitCode=1});
