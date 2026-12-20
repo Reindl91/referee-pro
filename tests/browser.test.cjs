@@ -68,7 +68,8 @@ function mocks() {
   async function intercept(route) {
     const request = route.request(), url = new URL(request.url()), method = request.method();
     const cors = {'access-control-allow-origin': '*', 'access-control-allow-methods': 'GET,POST,PUT,DELETE,OPTIONS',
-      'access-control-allow-headers': '*'};
+      'access-control-allow-headers': request.headers()['access-control-request-headers'] ||
+        'authorization, apikey, content-type, accept-profile, content-profile, x-client-info, x-supabase-api-version, prefer, cache-control, x-upsert'};
     const reply = (json, status = 200) => route.fulfill({status, json, headers: cors});
     const forbidden = () => reply({code: '42501', message: 'RefPro: Zugriff verweigert.'}, 403);
     if (method === 'OPTIONS') return route.fulfill({status: 204, headers: cors});
@@ -2777,14 +2778,32 @@ test('result sync on iPhone PWA merges clocks and shows real differences in Germ
  try{
    const fixture=mocks();
    const g={id:'hidden-record-key',date:'2026-10-10',league:'DNL',home:'Test Heim',away:'Test Gast',season:'2026/27',fee:90,km:34,status:'Beendet'};
-   fixture.snapshots.set(ids.a,{revision:1,snapshot:{db:{games:[g],profile:{setup17:{done:true}},receipts:[],coaches:[],rules:[],rates:{}},files:{}}});
+   fixture.snapshots.set(ids.a,{revision:1,snapshot:{db:{games:[g],profile:{name:'Test Konto',season:'2026/27',setup17:{done:true}},receipts:[],coaches:[],rules:[],rates:{}},files:{}}});
    const context=await browser.newContext({...devices['iPhone 13']});
    await context.addInitScript(()=>Object.defineProperty(navigator,'standalone',{get:()=>true,configurable:true}));
    await context.route('https://ltvfbktnretrccmqotbv.supabase.co/**',fixture.intercept);
    await context.route('**/api/refpro/**',r=>r.fulfill({status:503,body:'{}'}));
    const page=await context.newPage();
+   page.setDefaultTimeout(10500);
+   const audit={token:0,profile:0,pull:0,cors:0,failed:0,exceptions:[]};
+   page.on('pageerror',err=>audit.exceptions.push(err.name));
+   page.on('requestfailed',()=>audit.failed++);
+   page.on('console',msg=>{if(/access.control|cross.origin|cors/i.test(msg.text()))audit.cors++});
+   page.on('response',response=>{
+     const route=new URL(response.url()).pathname.split('/').at(-1);
+     if(response.request().method()==='OPTIONS')return;
+     if(route==='token')audit.token=response.status();
+     if(route==='rp17_profile')audit.profile=response.status();
+     if(route==='rp17_pull')audit.pull=response.status();
+   });
    await page.addLocatorHandler(page.locator('#modal').getByRole('button',{name:'Später erledigen'}),b=>b.click(),{noWaitAfter:true});
-   await login(page,url,'a');await nav(page,'Profil');await waitSynced(page);
+   await login(page,url,'a');
+   await page.waitForFunction(()=>document.querySelector('#nav button'),null,{timeout:12000}).catch(async()=>{
+     const state=await page.evaluate(()=>({auth:!!document.querySelector('#rp17-auth-form'),message:!!document.querySelector('#rp17-auth-message')?.textContent,
+       active:typeof RP17!=='undefined' && RP17.nowActive,online:navigator.onLine}));
+     throw Error('Navigation after login '+JSON.stringify({...audit,...state}));
+   });
+   await nav(page,'Profil');await waitSynced(page);
    const paired=async(local,remote)=>{
      await context.setOffline(true);
      await page.waitForFunction(()=>!navigator.onLine);
