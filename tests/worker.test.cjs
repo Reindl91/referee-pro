@@ -1092,7 +1092,8 @@ test('0.18.1 production switches restrict cold game-link lookup, retries and res
   assert.deepEqual(calls,[['/schedule',f.sourceUrl],['/results',f.sourceUrl]]);
 });
 
-for(const deny of [false,true])test('0.18.1 unattended clock starts cold, waits for expected end, retries late games and stops after completion'+(deny?' · denied result request':''),async t=>{
+for(const mode of ['standard','deny','backfill'])test('0.18.1 unattended clock starts cold, waits for expected end, retries late games and stops after completion'+' · '+mode,async t=>{
+  const deny=mode==='deny';
   const {default:worker,Budget}=await import('../worker/index.mjs');
   const {productionProject}=await import('../worker/approval-mail.mjs');
   const raw=require('./fixtures/deb-live-bev-21620-links.json');
@@ -1102,11 +1103,26 @@ for(const deny of [false,true])test('0.18.1 unattended clock starts cold, waits 
     DEB_SCHEDULE_SOURCES:JSON.stringify({sources:[{url:raw.sourceUrl,org:'BEV',league:'Bayernliga'}]}),
     BROWSER:{async fetch(){return Response.json({usedBrowserTimeSeconds:0,activeSessions:[],
       maxConcurrentSessions:2,allowedBrowserAcquisitions:1})}}};
+  const writes=[];
+  if(mode==='backfill')Object.assign(env,{RP181_BACKFILL:'true',SUPABASE_PRODUCTION_STORAGE_KEY:'sb_secret_fixture'});
+  let auth=false;
   const calls=[],bucket='official-schedule-browser-v1',end=Date.UTC(2026,11,18,20);
   let now=end-5*3600_000;
   t.mock.method(Date,'now',()=>now);
-  t.mock.method(global,'fetch',async input=>{
+  t.mock.method(global,'fetch',async (input,opts)=>{
     const url=new URL(input);
+    if(url.origin===productionProject){
+      assert.equal(mode,'backfill');
+      assert.equal(opts.redirect,'manual');
+      assert.equal(opts.headers.apikey,'sb_secret_fixture');
+      assert.ok(!opts.headers.Authorization);
+      if(!auth)return new Response('sensitive diagnostic',{status:401});
+      if(url.pathname.endsWith('/rp181_candidates'))return Response.json([{user_id:'account',revision:4,reports:true,
+        games:[{id:'one',date:'2026-12-18',time:'19:00',officialId15:raw.games[0].id,crewKnown:true}]}]);
+      assert.ok(url.pathname.endsWith('/rp181_enrich'));
+      writes.push(JSON.parse(opts.body).p_changes.one);
+      return Response.json(1);
+    }
     assert.equal(url.searchParams.get('url'),raw.sourceUrl);
     calls.push(url.pathname);
     if(url.pathname==='/schedule')return Response.json({success:true,games:[raw.games[0]]});
@@ -1123,7 +1139,12 @@ for(const deny of [false,true])test('0.18.1 unattended clock starts cold, waits 
     const previous=env[name];delete env[name];await tick();assert.equal((await ready()).status,503);env[name]=previous;
   }
   assert.deepEqual(calls,[]);
-  await tick();await tick();
+  if(mode==='backfill'){
+    await assert.rejects(tick(),/pending: auth/);
+    const monitor=(await (await env.BUDGET.get(bucket).fetch('https://budget.invalid/official-schedule-status')).json()).monitor;
+    assert.equal(monitor.backfill.error,'auth');
+    assert.doesNotMatch(JSON.stringify(monitor),/sensitive|sb_secret/);
+  }else{await tick();await tick()}
   assert.deepEqual(calls,['/schedule']);
   assert.equal((await ready()).status,503);
   const fire=async()=>{const due=env.BUDGET.alarmAt(bucket);assert.ok(due>now);now=due;await env.BUDGET.fire(bucket)};
@@ -1142,9 +1163,18 @@ for(const deny of [false,true])test('0.18.1 unattended clock starts cold, waits 
   }
   await fire(); // initial shared history read, no per-match query
   assert.deepEqual(calls,['/schedule','/results']);
+  if(mode==='backfill'){
+    assert.equal((await ready()).status,503);
+    auth=true;
+  }
   await tick();
   assert.deepEqual(await (await ready()).json(),{ready:true,calendar:false});
   assert.equal(env.BUDGET.alarmAt(bucket),end);
+  if(mode==='backfill'){
+    now=end-5*60000;
+    await tick();
+    assert.equal(writes.length,0);
+  }
   await fire();
   assert.equal(env.BUDGET.alarmAt(bucket),end+900000);
   await fire();
@@ -1153,6 +1183,14 @@ for(const deny of [false,true])test('0.18.1 unattended clock starts cold, waits 
   const feed=await (await env.BUDGET.get(bucket).fetch('https://budget.invalid/official-schedule-read')).json();
   const g=feed.games.find(g=>g.id===raw.games[0].id);
   assert.deepEqual([g.status,g.hs,g.as,g.overtime,g.shootout,g.finish,g.report],['Beendet',3,2,'0:0','1:0','Penaltyschießen',raw.games[0].source]);
+  if(mode==='backfill'){
+    assert.equal(writes.length,1);
+    assert.equal(writes[0].result15.periods,'1:0 · 1:1 · 0:1');
+    assert.equal(writes[0].result15.shootout,'1:0');
+    assert.equal(writes[0].result15.source,g.report);
+    assert.equal((await status()).monitor.autoSave.changed,1);
+    return;
+  }
   assert.equal((await ready()).status,503); // stale heartbeat, even with cached results
   await tick();assert.equal((await ready()).status,200);
   await fire(); // a one-competition catalog also refreshes its schedule daily

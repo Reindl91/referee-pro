@@ -759,10 +759,59 @@ function sourcePolicy(env) {
 export class Budget {
   constructor(state, env) { this.storage = state.storage; this.env = sourcePolicy(env); }
 
+  // The cron and alarms share the existing schedule object. No public trigger.
+  async enrich(reports){
+    if(this.enrichment)await this.enrichment;
+    const task=this.processGames(reports);
+    this.enrichment=task;
+    try{await task}finally{if(this.enrichment===task)this.enrichment=null}
+  }
+
+  async processGames(reports){
+    const env=this.env;
+    const queue={fetch:(url,opts)=>this.fetch(new Request(url,opts))};
+    const finish=async body=>{
+      // Internal DO calls only. Store counters and a closed vocabulary, never RPC payloads.
+      const error=['configuration','read','write','auth','access','transport','processing'].includes(body.error)?body.error:null;
+      const run={at:Date.now(),revision:this.env.REFPRO_VERSION?.id,ok:body.ok===true&&!error,error};
+      for(const field of ['changed','conflicts','missing','ambiguous','queued','waitingSheets'])
+        if(Number.isSafeInteger(body[field]) && body[field]>=0)run[field]=body[field];
+      if(['idle','empty','confirmed','identity','disagreement','blocked','cooldown','quota','failed','recent'].includes(body.sheet))
+        run.sheet=body.sheet;
+      await this.storage.put(reports?'results:backfill':'results:autoSave',run);
+    };
+    let error='configuration';
+    try{
+      if(env.SUPABASE_URL!==productionProject || env.SUPABASE_BETA_STORAGE_KEY)throw Error();
+      const key=env.SUPABASE_PRODUCTION_STORAGE_KEY?.trim();
+      if(!key)throw Error();
+      const call=async(path,{body})=>{
+        if(!['/rest/v1/rpc/rp181_candidates','/rest/v1/rpc/rp181_enrich'].includes(path))throw Error();
+        // Supabase secret keys are API keys, not bearer JWTs.
+        const headers={apikey:key,'Content-Type':'application/json'};
+        if(!key.startsWith('sb_secret_'))headers.Authorization='Bearer '+key;
+        error='transport';
+        const r=await fetch(productionProject+path,{method:'POST',redirect:'manual',signal:AbortSignal.timeout(10000),
+          headers,body:JSON.stringify(body)});
+        error=r.status===401?'auth':r.status===403?'access':path.endsWith('candidates')?'read':'write';
+        if(!r.ok){await r.body?.cancel();throw Error()}
+        const value=await r.json();
+        if(path.endsWith('candidates')?!Array.isArray(value):!Number.isSafeInteger(value)||value< -1)throw Error();
+        error='processing';
+        return value;
+      };
+      const stats=await backfill(queue,call,Date.now(),reports);
+      await finish({...stats,ok:true});
+    }catch{
+      await finish({ok:false,error});
+      throw Error('Result enrichment pending: '+error);
+    }
+  }
+
   async scheduleStatus() {
     const [saved, alarm, counts, heartbeat, lastAlarm] = await Promise.all([this.storage.get('schedule:info'), this.storage.getAlarm(),
       this.storage.get('results:monitor'),this.storage.get('results:clock'),this.storage.get('results:alarm')]);
-    const monitor={since:counts?.since, successes:counts?.successes??0,failures:counts?.failures??0,lastSuccess:counts?.lastSuccess,
+    const monitor={backfill:await this.storage.get('results:backfill'),autoSave:await this.storage.get('results:autoSave'),since:counts?.since, successes:counts?.successes??0,failures:counts?.failures??0,lastSuccess:counts?.lastSuccess,
       lastFailure:counts?.lastFailure,error:counts?.code?diagnostic(counts.code):null,
       enabled:configuredResults(this.env),heartbeat,lastRun:Math.max(lastAlarm||0,heartbeat||0)||null};
     const safeIssue=issue=>({...diagnostic(issue.code),at:issue.at,retryAt:issue.retryAt,attempts:issue.attempts});
@@ -1049,11 +1098,17 @@ export class Budget {
       if(request.method==='POST'){
         await this.storage.put('results:clock',now);
         await this.schedule(request);
+        if(this.env.RP181_BACKFILL==='true')await this.enrich(true);
         return response({ok:true});
       }
       const [heartbeat,info,alarm,monitor]=await Promise.all([this.storage.get('results:clock'),this.storage.get('schedule:info'),
         this.storage.getAlarm(),this.storage.get('results:monitor')]);
-      const ready=heartbeat>now-75*60_000 && Number.isFinite(alarm) && alarm>now-60_000 && info?.activeUntil>now &&
+      const run=await this.storage.get('results:backfill');
+      const alarmRun=await this.storage.get('results:autoSave');
+      const working=this.env.RP181_BACKFILL!=='true' ||
+        (run?.ok===true && run.at>=heartbeat && run.revision===this.env.REFPRO_VERSION?.id &&
+         !(alarmRun?.ok===false && alarmRun.at>=run.at));
+      const ready=working && heartbeat>now-75*60_000 && Number.isFinite(alarm) && alarm>now-60_000 && info?.activeUntil>now &&
         info?.queueLimit>0 && info.upstream?.authentication==='confirmed' &&
         info.availableUntil>now && info.loadedGames>0 && monitor?.lastSuccess>now-legacyDay &&
         Object.entries(info.results??{}).some(([url,t])=>t>now-legacyDay && info.sources?.[url]>0 &&
@@ -1074,14 +1129,16 @@ export class Budget {
     }
     const body = await request.json();
     if(action==='/official-sheet' && configuredResults(this.env)){
-      const link=RefProScheduleData.gameLink(body.url);
-      if(!link)return response({game:null});
       const previous=await this.storage.get('report:attempt');
       const now=Date.now();
       const recent=(previous?.recent||[]).filter(x=>x.until>now);
-      if(previous?.blocked || previous?.at>now-55*60000 || recent.some(x=>x.id===link.id))return response({game:null});
+      if(previous?.blocked)return response({game:null,reason:'blocked'});
+      if(previous?.at>now-55*60000)return response({game:null,reason:'cooldown'});
+      const choices=Array.isArray(body.urls)?body.urls.slice(0,64):[body.url];
+      const link=choices.map(RefProScheduleData.gameLink).find(v=>v && !recent.some(x=>x.id===v.id));
+      if(!link)return response({game:null,reason:'recent'});
       const lease=await budget(this.env,'browser-start');
-      if(!lease.ok)return response({game:null});
+      if(!lease.ok)return response({game:null,reason:'quota'});
       let started=false,uncertain=false;
       try{
         await reserve(this.env,'deb',{id:sharedScheduleAccount});
@@ -1092,7 +1149,7 @@ export class Budget {
       }catch(error){
         uncertain=started;
         if(error?.message==='REPORT_DENIED')await this.storage.put('report:attempt',{blocked:true,at:now});
-        return response({game:null});
+        return response({game:null,reason:error?.message==='REPORT_DENIED'?'blocked':started?'failed':'quota'});
       }finally{
         await budget(this.env,'browser-finish',{leaseId:lease.leaseId,started,uncertain}).catch(()=>{});
       }
@@ -1245,6 +1302,18 @@ export class Budget {
           this.env.DEB_UPSTREAM_TOKEN && !asHttps(this.env.DEB_FEED_URL)) {
         await this.storage.put('results:alarm',Date.now());
         await this.schedule(new Request('https://budget.invalid/official-schedule'), false);
+        // Persist a newly received result without waiting for the hourly report round.
+        // No sheet launches and no retry on failed authorization from the alarm.
+        if(configuredResults(this.env) && this.env.RP181_BACKFILL==='true'){
+          const latest=await this.storage.get('schedule:info');
+          const auth=await this.storage.get('results:backfill');
+          const saved=await this.storage.get('results:autoSave');
+          if(latest?.lastMode==='results' && latest.checked> (info.checked??0) &&
+             auth?.ok && auth.at>Date.now()-75*60000 && auth.revision===this.env.REFPRO_VERSION?.id &&
+             !(saved?.ok===false && saved.at>=auth.at)){
+            await this.enrich(false);
+          }
+        }
       }
       return;
     }
@@ -1375,21 +1444,6 @@ export default {
       if(configuredResults(env)){
         const res=await sharedSchedule(new Request('https://budget.invalid/results-clock'),env,'/results-clock',{tick:true});
         if(!res.ok)throw Error('Result scheduler unavailable');
-        // Private RPCs are installed disabled. Only the post-release DB switch authorizes work.
-        if(env.RP181_BACKFILL==='true' && env.SUPABASE_URL===productionProject &&
-            !env.SUPABASE_BETA_STORAGE_KEY && env.SUPABASE_PRODUCTION_STORAGE_KEY){
-          const queue=env.BUDGET.get(env.BUDGET.idFromName(browserScheduleCacheName));
-          const call=async(path,{body})=>{
-            if(!['/rest/v1/rpc/rp181_candidates','/rest/v1/rpc/rp181_enrich'].includes(path))throw Error('Unexpected RPC');
-            const key=env.SUPABASE_PRODUCTION_STORAGE_KEY;
-            const r=await fetch(productionProject+path,{method:'POST',redirect:'manual',signal:AbortSignal.timeout(10000),
-              headers:{apikey:key,Authorization:'Bearer '+key,'Content-Type':'application/json'},body:JSON.stringify(body)});
-            if(!r.ok)throw Error('Backfill unavailable');
-            return r.json();
-          };
-          try{await backfill(queue,call,Date.now(),true)}
-          catch{throw Error('Result enrichment pending')}
-        }
       }
       return; // Never run mail, deletion or retention tasks on this trigger.
     }

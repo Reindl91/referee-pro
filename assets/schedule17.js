@@ -220,7 +220,7 @@ globalThis.RefProSchedule = (() => {
     const link=RefProScheduleData.gameLink(row.report);
     if(!link||!RefProScheduleData.linkMatches(link,row))return game;
     const self=typeof db!=='undefined' ? db?.profile?.name : '';
-    const names=globalThis.RefProCrew?.teammates(row,self);
+    const names=globalThis.RefProCrew?.teammates(row,self,game.role||game.assignmentRole17);
     return names?{...game,colleagues:names,crewSource181:names}:game;
   }
 

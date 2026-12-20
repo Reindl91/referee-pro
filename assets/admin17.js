@@ -643,6 +643,22 @@
                 (m.heartbeat<Date.now()-75*60000?'Überfällig · ':'Aktiv · ')+date(m.heartbeat));
               add('Ergebnisabrufe einschließlich Archiv',number(m.successes)+' erfolgreich · '+number(m.failures)+' fehlgeschlagen'+
                 (m.since?' seit '+date(m.since):''));
+              if(m.backfill){
+                const b=m.backfill;
+                const errors={auth:'Supabase hat den API-Schlüssel abgelehnt (401)',access:'Zugriff verweigert (403)',
+                  configuration:'Projektbindung prüfen',transport:'Verbindung unterbrochen',read:'Lesen fehlgeschlagen',
+                  write:'Speichern fehlgeschlagen',processing:'Verarbeitung unterbrochen'};
+                add('Letzte Nachholung',date(b.at)+' · '+(b.ok?number(b.changed)+' Einsätze ergänzt':errors[b.error]||'Fehlgeschlagen'));
+                if(m.autoSave)add('Speicherung nach Ergebnisabruf',date(m.autoSave.at)+' · '+
+                  (m.autoSave.ok?number(m.autoSave.changed)+' Einsätze ergänzt':errors[m.autoSave.error]||'Fehlgeschlagen'));
+                if(b.ok && b.queued!=null){
+                  add('Archiv und Zuordnung',number(b.queued)+' Zeitfenster vorgemerkt · '+number(b.ambiguous)+' Prüffälle · '+number(b.conflicts)+' Speicherkonflikte');
+                  const reports={idle:'Kein Abruf nötig',empty:'Keine Daten',confirmed:'Eigenen Einsatz erkannt',identity:'Name oder Rolle nicht bestätigt',
+                    disagreement:'Abweichende Spieldaten',blocked:'Zugriff gesperrt',cooldown:'Wartezeit',quota:'Kontingent oder Wartezeit',
+                    failed:'Abruf fehlgeschlagen',recent:'Bereits geprüft'};
+                  add('Einzelberichte',number(b.waitingSheets)+' vor dem Lauf vorgemerkt · '+(reports[b.sheet]||'Offen'));
+                }
+              }
               if(m.error)add('Letzter Ergebnisfehler',date(m.lastFailure)+' · '+m.error.message+' ('+m.error.code+')');
               if(progress.pendingResults==null)add('Offene Ergebnisse','Noch kein Spielplan ausgewertet');
             }

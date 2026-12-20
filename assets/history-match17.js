@@ -119,7 +119,7 @@ globalThis.RefProHistoryMatch = (() => {
     const authorized = top.exact || top.independent && (coveredMatch || index.rollingKeys.has(top.row.key)) ||
       coveredMatch && top.archiveEvidence;
     return authorized && top.row.key !== game.historyOfficialDismissed17 ?
-      {state:'matched',row:top.row,choices:[top.row]} : {state:'review',choices:[top.row]};
+      {state:'matched',row:top.row,choices:[top.row]} : {state:'review',choices:[top.row],sheetEvidence:!!top.archiveEvidence};
   }
 
   function possibleDuplicate(game,candidate,content) {

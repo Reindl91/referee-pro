@@ -130,6 +130,7 @@ export async function verifySite(url,env,site,version,calendar,request=fetch){
       flags.api==='/api/refpro/' && flags.clubLogos===true && flags.ruleDownloads===false && flags.externalModel===false &&
       (flags.usage181===true)===(env.STATISTICS==='enabled'));
     for(const file of ['assets/config17.js','assets/official17.js','assets/crew181.js','assets/home181.js','assets/game-link17.js',
+        'assets/admin17.js','assets/schedule17.js','assets/history-match17.js',
         'assets/auth17.js','assets/library17.js','assets/statistics18.js','assets/easyref17.js','sw.js','version.json']){
       const bytes=Buffer.from(await (await read('/'+file)).arrayBuffer());
       check(createHash('sha256').update(bytes).digest('hex')===site.sums[file]);

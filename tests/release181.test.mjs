@@ -173,7 +173,7 @@ test('custom domain smoke checks reject an old PWA, stale code or disabled resul
  t.after(()=>rm(folder,{recursive:true,force:true}));
  const publishable='sb_publishable_isolated';
  const site=await build(join(folder,'live'),{publishable,commit:sha,statistics:true});
- for(const failure of ['','/sw.js','/assets/game-link17.js','/api/refpro/results-ready','/version.json']){
+ for(const failure of ['','/sw.js','/assets/game-link17.js','/assets/admin17.js','/assets/history-match17.js','/api/refpro/results-ready','/version.json']){
    const request=async (url,options)=>{
      assert.equal(url.origin,'https://ref-pro.de');
      assert.equal(options.redirect,'error');

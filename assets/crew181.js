@@ -2,12 +2,17 @@ globalThis.RefProCrew=(()=>{
   const key=name=>String(name||'').toLowerCase().replace(/ä/g,'ae').replace(/ö/g,'oe').replace(/ü/g,'ue').replace(/ß/g,'ss')
     .normalize('NFD').replace(/\p{M}/gu,'').replace(/[^\p{L}]+/gu,' ').trim().split(/\s+/).sort().join(' ');
   // A public report alone does not establish that the current user worked this game.
-  function teammates(row,self){
+  function teammates(row,self,assignment=''){
+    if(/coach|mentor|beobachter|supervisor|observer/i.test(assignment))return '';
+    const expected=/^(?:lsr|lr|lsp|lm|linienrichter|linesman|linesperson|line|lines)\s*[12]?$/i.test(String(assignment||'').trim())?'LSR':
+      /^(?:hsr|hauptschiedsrichter|hauptreferee|head referee|head|sr|schiedsrichter|referee|ref)\s*[12]?$/i.test(String(assignment||'').trim())?'HSR':'';
+
     const own=key(self);
     if(!own)return '';
     const people=RefProScheduleData.officials(row);
     const unique=new Set(people.map(p=>key(p.name)));
     if(!unique.has(own)||unique.size!==people.length)return '';
+    if(expected && !people.some(p=>key(p.name)===own && p.role===expected))return '';
     return people.filter(p=>key(p.name)!==own).map(p=>p.role+' '+p.name).join('; ');
   }
   function calendar(description,self){

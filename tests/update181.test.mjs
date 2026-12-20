@@ -173,7 +173,8 @@ test('official report integration uses the current colleague format and protects
  create schema rp17_private;create table public.rp_users(id uuid primary key,status text);
  create table rp17_private.workspaces(user_id uuid primary key,revision bigint,snapshot jsonb,updated_at timestamptz);`);
  await pg.exec(await readFile(new URL('../supabase/release/0181-results.sql',import.meta.url),'utf8'));
- const id=crypto.randomUUID(), game={id:'a',date:row.date,officialKey17:row.key,officialId15:row.id,paid:true,fee:71};
+ await pg.exec(await readFile(new URL('../supabase/release/0181-results-role.sql',import.meta.url),'utf8'));
+ const id=crypto.randomUUID(), game={id:'a',role:'Hauptschiedsrichter',date:row.date,officialKey17:row.key,officialId15:row.id,paid:true,fee:71};
  const add=async(uid,status,g)=>{
   await pg.query('insert into rp_users values ($1,$2)',[uid,status]);
   await pg.query('insert into rp17_private.workspaces values ($1,1,$2,now())',[uid,{db:{games:[g],profile:{name:'Test Self'}}}]);
@@ -188,6 +189,9 @@ test('official report integration uses the current colleague format and protects
  const run=()=>backfill(queue,rpc,Date.now(),true);
  assert.equal((await run()).changed,0);
  await pg.exec('update rp17_private.result_control181 set enabled=true,reports=true');
+ const projected=(await rpc('candidates',{body:{}})).find(a=>a.user_id===id).games[0];
+ assert.equal(projected.role,game.role);
+ assert.ok(!('fee' in projected));
  await run();
  const rows=(await pg.query('select user_id,revision::int,snapshot from rp17_private.workspaces')).rows;
  const enriched=rows.find(x=>x.user_id===id).snapshot.db.games[0];
@@ -244,4 +248,78 @@ test('private backfill activation verifies a fresh recoverable workspace and ind
  assert.equal(JSON.parse(opened.data).rows[0].revision,2);
  assert.deepEqual(await control(),{enabled:true,reports:false});
  await assert.rejects(run());
+});
+
+test('incomplete archive needs unique sheet, own identity and consistent role, missing time is not a wildcard',async()=>{
+ const {backfill}=await import('../worker/backfill181.mjs');
+ const date='2026-10-12', now=Date.parse('2026-12-20T01:00Z');
+ const id=crypto.randomUUID(),report='https://deb-online.live/spielbericht/?gameId='+id;
+ const row={id,report,date,home:'Heim',away:'Gast',city:'Teststadt',league:'DNL',hs:2,as:1,status:'Beendet',periods:'1:0 · 1:1 · 0:0'};
+ const game={id:'entry',date,league:row.league,city:row.city,role:'Linienrichter'};
+ const officials=[{name:'Test Self',role:'LSR'},{name:'Ref Other',role:'HSR'}];
+ const simulate=async (g,extra=[],roster=officials)=>{
+   const patches=[];
+   let requests=0;
+   const queue={fetch:async(url,opts)=>{
+     if(url.endsWith('cached'))return Response.json({games:[]});
+     if(url.endsWith('history'))return Response.json({windows:[{key:RefProHistoryMatch.windowFor(g).key,
+       games:[row,...extra],state:'queued'}]});
+     assert.ok(url.endsWith('sheet'));requests++;
+     assert.equal(JSON.parse(opts.body).url,report);
+     return Response.json({game:{...row,officials:roster}});
+   }};
+   const stats=await backfill(queue,async(path,{body})=>{
+     if(path.endsWith('candidates'))return [{user_id:'test',revision:1,games:[g],self:'Self Test',reports:true}];
+     patches.push(body.p_changes.entry);return 1;
+   },now,true);
+   return {patches,requests,stats};
+ };
+ const ok=await simulate(game);
+ assert.equal(ok.stats.changed,1);
+ assert.equal(ok.patches[0].result15.source,report);
+ assert.equal(ok.patches[0].colleagues,'HSR Ref Other');
+ assert.equal((await simulate({...game,role:'Hauptschiedsrichter'})).stats.changed,0);
+ assert.equal((await simulate(game,[],officials.slice(1))).stats.changed,0);
+ assert.equal((await simulate({...game,city:'Andere Stadt'})).requests,0);
+ const second=crypto.randomUUID();
+ assert.equal((await simulate(game,[{...row,id:second,report:report.replace(id,second)}])).requests,0);
+ assert.equal((await simulate(game,[{...row,hs:5}])).requests,0);
+});
+
+test('linked report outside cache can supply a missing score and crew without editing finances',async()=>{
+ const {backfill}=await import('../worker/backfill181.mjs');
+ const id=crypto.randomUUID(),source='https://deb-online.live/spielbericht/?gameId='+id;
+ const fixture={date:'2026-10-12',time:'15:45',home:'Heim',away:'Gast'};
+ const game={id:'a',officialId15:id,linkedReport:source,...fixture,paid:true,fee:57};
+ const row={id,report:source,...fixture,status:'Beendet',hs:3,as:0,periods:'1:0 · 1:0 · 1:0',
+   officials:[{name:'Test Self',role:'HSR'},{name:'Line Other',role:'LSR'}]};
+ const queue={fetch:async url=>url.endsWith('sheet')?Response.json({game:row}):Response.json({games:[]})};
+ let patch;
+ const run=()=>backfill(queue,async(path,{body})=>{
+   if(path.endsWith('candidates'))return [{games:[game],reports:true,self:'Test Self'}];
+   patch=body.p_changes.a;return 1;
+ },Date.parse('2026-12-20T03:00Z'),true);
+ assert.equal((await run()).changed,1);
+ assert.equal(patch.result15.hs,3);
+ assert.equal(patch.colleagues,'LSR Line Other');
+ assert.ok(!('fee' in patch || 'paid' in patch));
+ row.home='Anderes Team';
+ assert.equal((await run()).changed,0);
+});
+
+test('official score can precede the breakdown and never replaces an existing score',async()=>{
+ const {changesFor}=await import('../worker/backfill181.mjs');
+ const id=crypto.randomUUID(),report='https://deb-online.live/spielbericht/?gameId='+id;
+ const row={date:'2026-09-11',time:'19:30',home:'Heim',away:'Gast',report,id,hs:3,as:1,status:'Beendet'};
+ const idx=()=>RefProSchedule.index([RefProScheduleData.feed({games:[row]})]);
+ const game={id:'a',officialId15:id,date:row.date,crewKnown:true};
+ const now=Date.parse('2026-12-20T03:00Z');
+ const patch=changesFor([game],idx(),now).a;
+ assert.equal(patch.result15.hs,3);
+ Object.assign(game,patch);
+ row.periods='1:0 · 1:0 · 1:1';
+ assert.equal(changesFor([game],idx(),now).a.result15.periods,row.periods);
+ assert.ok(!changesFor([{...game,resultManual15:true}],idx(),now).a);
+ row.hs=4;
+ assert.ok(!changesFor([game],idx(),now).a);
 });
