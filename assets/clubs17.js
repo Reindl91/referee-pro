@@ -432,7 +432,7 @@ globalThis.RefProClubs = (() => {
   }
 
   let statisticsFilters = {};
-  const statsGames = () => RefProStatistics.completed();
+  const statsGames = () => RefProStatistics.clubGames();
   const attr = value=>esc(JSON.stringify(value));
   function setStatisticsFilter(key, value) {
     if (!['season','org','league','age'].includes(key)) return;
@@ -449,7 +449,7 @@ globalThis.RefProClubs = (() => {
       '" onchange="RefProClubs.setStatisticsFilter(' + attr(key) + ',this.value)"><option value="">' + all + '</option>' +
       choices.map(value=>'<option value="' + esc(value) + '"' + (statisticsFilters[key]===value?' selected':'')+'>'+esc(value)+'</option>').join('')+'</select></label>';
     const unresolved = review.filter(row=>!row.club && !row.manual).length;
-    return '<section class="card" id="rp17-club-statistics"><h2>Vereinsstatistik</h2><div class="rp17-fields">' +
+    return '<section class="card" id="rp17-club-statistics"><h2>Vereinsstatistik</h2><p class="muted">' + RefProStatistics.clubScope() + '</p><div class="rp17-fields">' +
       filter('Spielzeit','season','Alle Spielzeiten',seasons) + filter('Verband','org','Alle Verbände',orgs) +
       filter('Liga','league','Alle Ligen',leagues) + filter('Altersklasse','age','Alle Altersklassen',ages) +
       '</div><p>' + counted + (counted===1?' berücksichtigtes Spiel':' berücksichtigte Spiele') +

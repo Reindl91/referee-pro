@@ -91,6 +91,10 @@ globalThis.RefProStatistics = (() => {
   let category='',view='all';
   const pool=()=>db.games.filter(g=>!category||categories(g).includes(category));
   const completed=()=>selection().done.map(row=>row.game);
+  // Keep the original overview (including scheduled games) while the
+  // personal ranking counts only completed assignments. Details use the same set.
+  const clubGames=()=>view==='clubs'?completed():visibleGames(db.games.filter(g=>active14(g)&&(!statFilters.state||state12(g)===statFilters.state)));
+  const clubScope=()=>view==='clubs'||statFilters.state==='done'?'Absolvierte Einsätze':statFilters.state==='future'?'Geplante Einsätze':'Absolvierte und geplante Einsätze';
   function navigation(){
     const fixed=['Oberliga','Nachwuchs gesamt','DNL/U20','U17','Bayernliga'];
     const extra=[...new Set(db.games.filter(active14).flatMap(categories))].filter(v=>!fixed.includes(v)&&!['DNL','U20'].includes(v)).sort((a,b)=>a.localeCompare(b,'de'));
@@ -214,5 +218,5 @@ globalThis.RefProStatistics = (() => {
         amount(row.actual.averageFee), amount(row.actual.averageSurplus)])) : '<p>In dieser Auswahl liegen keine Einsätze vor.</p>') +
       '</section>';
   }
-  return {calculate,panel,select,layout,reset,categories,completed,details,visibleGames,exportRows:() => selection().rows.map(row => row.game),exportExpenses:() => selection().personal,exportSeason:() => filters.season || ''};
+  return {calculate,panel,select,layout,reset,categories,completed,clubGames,clubScope,details,visibleGames,exportRows:() => selection().rows.map(row => row.game),exportExpenses:() => selection().personal,exportSeason:() => filters.season || ''};
 })();
