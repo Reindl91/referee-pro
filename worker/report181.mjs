@@ -1,11 +1,16 @@
 import '../assets/schedule-data17.js';
 
+// The score header of a completed game can include its decision.
+const ended=/^Spiel beendet(?:\s*\((OT|SO|PS|GWS|PEN)\))?$/i;
+const finalAt=lines=>lines.findIndex(line=>ended.test(line));
+
 function readOfficials(lines,start){
   const officials=[];
   for(let k=start;k<lines.length;k++){
     const m=/^(?:[1-4]\.\s*)?(Schiedsrichter|Hauptschiedsrichter|Linienrichter|HSR|LSR|LR|Referee|Head Referee|Linesman|Linesperson)(?:\s*#?\s*[1-4]\.?)?(?:\s*:\s*(.*))?$/i.exec(lines[k]);
     if(!m)continue;
-    const person=(m[2]||lines[k+1]||'').trim();
+    const person=(m[2]??lines[k+1]??'').trim();
+    if(/^(?:[1-4]\.\s*)?(?:Schiedsrichter|Hauptschiedsrichter|Linienrichter|Referee|Head Referee|Linesman|Linesperson|HSR|LSR|LR|Cheftrainer|Trainer|Head Coach|Coach|Betreuer|Teammanager|Assistent|Zeitnehmer|Torhüter|Mannschaftsführer|Team Offizielle|Zuschauer|Spielort|Ort|Geplante[sr]?)\b/i.test(person))continue;
     if(/^[\p{L}\p{M} ,.’'-]{3,100}$/u.test(person) && !/^(?:Cheftrainer|Linienrichter|Schiedsrichter|Hauptschiedsrichter|HSR|LSR|LR|Geplante[sr]?|Spielort|Zuschauer)\b/i.test(person))
       officials.push({role:/^(?:linienrichter|linesman|linesperson|lsr|lr)$/i.test(m[1])?'LSR':'HSR',name:person.normalize('NFC')});
   }
@@ -16,16 +21,18 @@ function readOfficials(lines,start){
 }
 
 // A completed, explicitly linked report may have no usable period table.
-// This projection cannot be consumed as a score or an archive match.
+// This projection supplies no score. An archive match needs independent results.
 export function readRoster(text,link){
   const report=RefProScheduleData.gameLink(link);
   if(!report || typeof text!=='string' || text.length>200000)return null;
   const lines=text.split(/\r?\n/).map(x=>x.trim()).filter(Boolean);
-  const end=lines.indexOf('Spiel beendet'), d=lines.indexOf('Geplantes Datum',end);
-  if(end<2 || d<end+2 || lines.lastIndexOf('Spiel beendet')!==end || lines.lastIndexOf('Geplantes Datum')!==d)return null;
+  const end=finalAt(lines), d=lines.indexOf('Geplantes Datum',end);
+  if(end<2 || d<end+2 || lines.filter(x=>ended.test(x)).length!==1 || lines.lastIndexOf('Geplantes Datum')!==d)return null;
   const officials=readOfficials(lines,end+2);
   if(officials.length<2)return null;
-  const row=RefProScheduleData.row({id:report.id,report:report.url,home:lines[end-1],away:lines[end+1],
+  const place=lines.findIndex((s,i)=>i>end && /^(Ort|Spielort|Eishalle)$/.test(s));
+  const venue=place>=0 && !/^(?:Geplante|[1-4]\.|Zuschauer)/i.test(lines[place+1]||'')?lines[place+1]:'';
+  const row=RefProScheduleData.row({id:report.id,report:report.url,venue,home:lines[end-1],away:lines[end+1],
     date:lines[d+1]?.replace(/\.(\d\d)$/,'.20$1'),officials});
   return row && {...row,rosterOnly:true};
 }
@@ -35,9 +42,9 @@ export function readSheet(text,link) {
   const report=RefProScheduleData.gameLink(link);
   if(!report || typeof text!=='string' || text.length>200000) return null;
   const lines=text.split(/\r?\n/).map(s=>s.trim()).filter(Boolean);
-  const i=lines.indexOf('Spiel beendet'), j=lines.indexOf('Spielstand',i);
+  const i=finalAt(lines), j=lines.indexOf('Spielstand',i);
   const score=/^(\d{1,3})\s*:\s*(\d{1,3})$/.exec(lines[i-2]);
-  if(i<2 || !score || j<i) return null;
+  if(i<2 || !score || j<i || lines.filter(x=>ended.test(x)).length!==1) return null;
   const after=label=>{const at=lines.indexOf(label,j);return at<0?'':lines[at+1]};
   const date=after('Geplantes Datum')?.replace(/\.(\d\d)$/,'.20$1');
   const officials=readOfficials(lines,j);
@@ -45,9 +52,14 @@ export function readSheet(text,link) {
   if(periods.length!==3 || periods.some(s=>!/^\d+:\d+$/.test(s))) return null;
   const total=side=>periods.reduce((n,s)=>n+Number(s.split(':')[side]),0);
   const extra=lines[j+4]?.replace(/\s/g,'');
-  const ot=extra && /^\d+:\d+$/.test(extra) && extra!=='0:0' ? extra : '';
+  const decision=ended.exec(lines[i])[1]?.toUpperCase();
+  const penalties=decision && decision!=='OT';
+  let ot=extra && /^\d+:\d+$/.test(extra) && extra!=='0:0' ? extra : '';
   const ps=lines[j+5]?.replace(/\s/g,'');
-  const shootout=ps && /^\d+:\d+$/.test(ps) && ps!=='0:0'?ps:'';
+  let shootout=ps && /^\d+:\d+$/.test(ps) && ps!=='0:0'?ps:'';
+  if(penalties && !shootout && ot){shootout=ot;ot=''}
+  if(penalties && !shootout || decision==='OT' && (!ot || shootout))return null;
+  if((ot||shootout) && (total(0)!==total(1) || ot && shootout || !/^(?:1:0|0:1)$/.test(ot||shootout)))return null;
   if([0,1].some(side=>total(side)+Number((ot||'0:0').split(':')[side])+Number((shootout||'0:0').split(':')[side])!==Number(score[side+1])))return null;
   return RefProScheduleData.row({id:report.id,report:report.url,home:lines[i-1],away:lines[i+1],status:'Beendet',
     date,time:after('Geplante Uhrzeit'),venue:after('Ort') || after('Spielort') || after('Eishalle'),hs:+score[1],as:+score[2],periods,officials,
@@ -72,7 +84,7 @@ export async function visibleSheet(page,link,allowRoster=false) {
     // The widget lays out score cells inline. innerText alone combines e.g.
     // "2 : 1" and "0 : 1" into "2 : 10 : 1", losing the period boundary.
     const lines=document.body.innerText.split(/\r?\n/).map(x=>x.trim()).filter(Boolean);
-    const end=lines.indexOf('Spiel beendet'),date=lines.indexOf('Geplantes Datum',end);
+    const end=lines.findIndex(line=>/^Spiel beendet(?:\s*\((?:OT|SO|PS|GWS|PEN)\))?$/i.test(line)),date=lines.indexOf('Geplantes Datum',end);
     if(end<2||date<end+2)return '';
     const compact=x=>x.replace(/\s/g,'');
     const headings=[...document.querySelectorAll('div')].filter(el=>
@@ -94,10 +106,24 @@ export async function visibleSheet(page,link,allowRoster=false) {
       if(!scores.length && j>end && j<date)output.push(...lines.slice(j,Math.min(date,j+6)));
     }
     // Only the fields used for this assignment leave the page context.
+    // Prefer actual label/value siblings. innerText drops empty cells and
+    // can otherwise associate a referee slot with the following trainer.
+    const roles=/^(?:[1-4]\.\s*)?(?:Schiedsrichter|Hauptschiedsrichter|Linienrichter|HSR|LSR|LR|Referee|Head Referee|Linesman|Linesperson)(?:\s*#?\s*[1-4]\.?)?$/i;
+    const slots=[];
+    for(const n of document.querySelectorAll('div,td,span,th')){
+      if(!n.getClientRects().length || !roles.test(n.innerText.trim()))continue;
+      const cells=n.parentElement.children;
+      if(cells.length!==2 || cells[0]!==n)continue;
+      const name=cells[1].getClientRects().length?cells[1].innerText.trim():'';
+      if(name && !/[\n\r]/.test(name) && !roles.test(name))slots.push(n.innerText.trim()+': '+name);
+    }
     for(let i=end+2;i<lines.length;i++){
       const field=/^(Geplantes Datum|Geplante Uhrzeit|Ort|Spielort|Eishalle|(?:[1-4]\.\s*)?(?:Schiedsrichter|Hauptschiedsrichter|Linienrichter|HSR|LSR|LR|Referee|Head Referee|Linesman|Linesperson)(?:\s*#?\s*[1-4]\.?)?)(?:\s*:\s*(.*))?$/i.exec(lines[i]);
-      if(field && (field[2] || lines[i+1]))output.push(field[1],field[2] || lines[i+1]);
+      if(!field || slots.length && roles.test(field[1]))continue;
+      const value=field[2]??lines[i+1];
+      if(value && !roles.test(value))output.push(field[1],value);
     }
+    output.push(...slots);
     return output.join('\n');
   });
   return readSheet(text,target.url) || (allowRoster ? readRoster(text,target.url) : null);

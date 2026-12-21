@@ -198,3 +198,31 @@ test('visible match sheet preserves adjacent inline period cells and rejects inc
  last='3 : 2';
  assert.equal(await visibleSheet(page,link),null);
 });
+
+test('decision header, empty second referee slot and adjacent trainer stay separate',async t=>{
+ const {visibleSheet}=await import('../worker/report181.mjs');
+ const browser=await chromium.launch({executablePath:process.env.REFPRO_CHROMIUM||(existsSync('/usr/bin/chromium')?'/usr/bin/chromium':undefined),args:['--no-sandbox']});
+ t.after(()=>browser.close());
+ const page=await browser.newPage();
+ const link='https://deb-online.live/spielbericht/?gameId='+crypto.randomUUID();
+ let mode='OT';
+ await page.route('**/*',route=>route.fulfill({contentType:'text/html; charset=utf-8',body:`
+   <style>.row div{display:inline}</style>
+   <div>3 : 2</div><div>Team A</div><div>Spiel beendet (${mode})</div><div>Team B</div>
+   <div class="row"><div>Spielstand</div><div>1 : 0</div><div>0 : 1</div><div>1 : 1</div>${mode==='SO'?'<div>0:0</div>':''}<div>1 : 0</div></div>
+   <div>Geplantes Datum</div><div>12.11.26</div><div>Ort</div><div>Testhalle</div>
+   <div><div>1. Schiedsrichter</div><div>Erste Person</div></div>
+   <div><div>2. Schiedsrichter</div><div></div></div>
+   <div><div>Cheftrainer</div><div>Niemals Wertung</div></div>
+   <div><div>1. Linienrichter</div><div>Test Selbst</div></div>
+   <div><div>2. Linienrichter</div><div>Weitere Person</div></div>
+ `}));
+ for(mode of ['OT','SO']){
+   const row=await visibleSheet(page,link);
+   assert.equal(row?.periods,'1:0 · 0:1 · 1:1');
+   assert.equal(row.overtime,mode==='OT'?'1:0':'');
+   assert.equal(row.shootout,mode==='SO'?'1:0':'');
+   assert.deepEqual(row.officials.map(p=>p.role),['HSR','LSR','LSR']);
+   assert.ok(!JSON.stringify(row.officials).includes('Niemals'));
+ }
+});

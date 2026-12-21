@@ -32,6 +32,7 @@ test('role-aware schedule, corrections, team officials excluded, unique played a
   assert.equal(RefProSchedule.apply(base,{...row,report:''},content).colleagues,undefined);
   const game=RefProSchedule.apply(base,row,content);
   assert.equal(game.colleagues,'HSR Eva Beispiel; LSR Jörg Muster');
+  assert.equal(game.officialRole181,'HSR');
   assert.equal(RefProSchedule.crew({...game,colleagues:'edited'},row).colleagues,'edited');
   assert.equal(RefProSchedule.crew({...game,colleagues:'',crewManual181:true},row).colleagues,'');
   assert.equal(RefProSchedule.crew({...base,date:'2025-10-13'},row).colleagues,undefined);
@@ -537,4 +538,45 @@ test('0.19 common filters, club identity and shared game detail retain only elig
  assert.equal(rows.length,1);assert.equal(rows[0].count,2);
  assert.deepEqual(rows[0].games.map(x=>x.game.id),['a','b']);
  assert.equal(RefProCrew.ranking([first,second],'Sam Beispiel','LSR')[0].games.length,1);
+});
+
+test('archived finals can prove a unique class and rink without a start time or crew',async()=>{
+ const {backfill}=await import('../worker/backfill181.mjs');
+ const date='2026-10-10',id=crypto.randomUUID(),report='https://deb-online.live/spielbericht/?gameId='+id;
+ const record={id:'legacy',date,league:'BEV U20',city:'Testort',imported181:true,fee:88};
+ const row={id,report,date,home:'Heim',away:'Gast',league:'U20',org:'BEV',age:'U20',status:'Beendet',hs:2,as:1,periods:'1:0 · 1:1 · 0:0'};
+ async function run(resultsComplete,city,officials=[]){
+   let saved;
+   await backfill({fetch:async url=>{
+     if(url.endsWith('cached'))return Response.json({games:[]});
+     if(url.endsWith('history'))return Response.json({windows:[{key:RefProHistoryMatch.windowFor(record).key,state:'queued',resultsComplete,games:[row]}]});
+     return Response.json({game:officials.length?{id,report,date,home:row.home,away:row.away,rosterOnly:true,city,officials}:{...row,city}});
+   }},async(path,{body})=>{
+     if(path.endsWith('candidates'))return [{games:[record],reports:true,self:'Elli Test'}];
+     saved=body.p_changes.legacy;return 1;
+   },Date.parse('2026-12-19T13:17Z'),true);
+   return saved;
+ }
+ assert.equal(await run(false,'Testort'),undefined);
+ assert.equal(await run(true,'Anderswo'),undefined);
+ const result=await run(true,'Testort');
+ assert.equal(result.home,'Heim');assert.equal(result.result15.hs,2);
+ assert.ok(!('fee' in result || 'colleagues' in result));
+ const crew=await run(true,'Testort',[{name:'Test, Elli',role:'LSR'},{name:'Änne Test',role:'HSR'},{name:'Max Beispiel',role:'LSR'}]);
+ assert.equal(crew.officialRole181,'LSR');assert.equal(crew.result15.hs,2);
+ assert.deepEqual(RefProCrew.ranking([crew,crew],'Elli Test').map(p=>p.count),[1,1]);
+ assert.equal(RefProCrew.key('A\u0308nne Test'),RefProCrew.key('Test, Aenne'));
+});
+test('a comment in the matchup column stays a note',()=>{
+ const {game}=RefProImport.parseRow(['12.12.2026','Derby – Achtung!','Text'],{date:0,pairing:1,notes:2},{headings:['Datum','Spiel','Notizen'],today:'2026-12-19',content});
+ assert.ok(!game.home&&!game.away);
+ assert.match(game.notes,/Derby/);assert.match(game.notes,/Text/);
+});
+
+test('German decisions retain exactly three periods and a separate decider',()=>{
+ for(const [finish,field] of [['n. V.','overtime'],['n.P.','shootout']]){
+   const id=crypto.randomUUID(),row=RefProScheduleData.row({id,report:'https://deb-online.live/spielbericht/?gameId='+id,date:'2026-10-10',home:'Heim',away:'Gast',
+     status:'Beendet',hs:2,as:1,periods:'(1:0, 0:1, 0:0, 1:0)',finish});
+   assert.equal(row.periods,'1:0 · 0:1 · 0:0');assert.equal(row[field],'1:0');
+ }
 });

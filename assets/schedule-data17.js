@@ -66,7 +66,7 @@ globalThis.RefProScheduleData = (() => {
     };
     const rawPeriods = Array.isArray(input.periods) ? input.periods : text(input.periods, 80).replace(/^\(|\)$/g,'').split(/\s*[·,;|/]\s*/);
     const scores = rawPeriods.slice(0, 6).map(pair);
-    const rawFinish = text(input.finish, 30);
+    const rawFinish = text(input.finish, 30).replace(/^n\.?\s*v\.?$/i,'OT').replace(/^(?:n\.?\s*p\.?|pen)$/i,'SO');
     const finish = {OT:'Verlängerung', SO:'Penaltyschießen', PS:'Penaltyschießen', GWS:'Penaltyschießen', REG:'Regulär'}[rawFinish.toUpperCase()] || rawFinish;
     const extra = ['Verlängerung','Penaltyschießen'].includes(finish);
     const periods = (extra ? scores.slice(0,3) : scores).filter(Boolean).join(' · ');
@@ -80,11 +80,11 @@ globalThis.RefProScheduleData = (() => {
     function add(person,assigned) {
       if(rows.length>=8||!person)return;
       const type=String(assigned||person.role||person.function||person.type||'').trim();
-      const role=/^(hsr|hauptschiedsrichter|referee|head referee)$/i.test(type)?'HSR':
+      const role=/^(hsr|schiedsrichter|hauptschiedsrichter|referee|head referee)$/i.test(type)?'HSR':
         /^(lr|lsr|linienrichter|linesman|linesperson)$/i.test(type)?'LSR':'';
       const raw=typeof person==='string'?person:person.name||[person.firstName,person.lastName].filter(Boolean).join(' ');
       if(!role||typeof raw!=='string')return;
-      const name=raw.trim().replace(/^([^,]+),\s*([^,]+)$/,'$2 $1').replace(/\s+/g,' ');
+      const name=raw.normalize('NFC').trim().replace(/^([^,]+),\s*([^,]+)$/,'$2 $1').replace(/\s+/g,' ');
       if(!/^[\p{L}][\p{L} .’'\-]{1,89}$/u.test(name)||!name.includes(' ')||/^(?:n\. n\.|nicht bekannt|noch offen)$/i.test(name))return;
       const k=name.toLowerCase();
       if(!seen.has(k)){seen.add(k);rows.push({name,role})}

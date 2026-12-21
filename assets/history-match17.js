@@ -5,7 +5,7 @@ globalThis.RefProHistoryMatch = (() => {
   const contains = (full,part) => Boolean(part && (' ' + full + ' ').includes(' ' + part + ' '));
   const localKey = game => game.officialKey17 || (game.officialId15 ? 'deb-online.live:' + game.officialId15 : '');
   const tracked = ['home','away','homeClub17','awayClub17','time','number','league','officialKey17','officialId15',
-    'officialLeague17','deb16','competitionPhase17','venue','city','address','address17','arenaId17','result15','officialPending17','colleagues','crewSource181'];
+    'officialLeague17','deb16','competitionPhase17','venue','city','address','address17','arenaId17','result15','officialPending17','colleagues','crewSource181','officialRole181'];
 
   function competition(game) {
     const meta = RefProFees.competitionFields(game);
@@ -27,8 +27,8 @@ globalThis.RefProHistoryMatch = (() => {
     };
     const namedDivision = findDivision(meta.league), givenDivision = findDivision(meta.division);
     const division = givenDivision || namedDivision;
-    const group = /\b(?:gruppe|staffel|pool)\s+([a-z0-9]+)\b/.exec(text)?.[0] || '';
-    const region = /\b(nord|sud|ost|west)\b/.exec(text)?.[1] || '';
+    const group = /\b(?:gruppe|staffel|pool)\s+([a-z0-9]+)\b/.exec(text)?.[1] || '';
+    const region = /\b(nord|sud|ost|west)\b/.exec(norm(text))?.[1] || '';
     const phase = RefProFees.phases(meta.phase || meta.league);
     const invalid = Boolean(namedAge && givenAge && namedAge!==givenAge || namedDivision && givenDivision && namedDivision!==givenDivision);
     // A DEB U20 competition is DNL. A BEV U20 league is a different competition.
@@ -63,7 +63,8 @@ globalThis.RefProHistoryMatch = (() => {
     if(a.city && b.city && a.city!==b.city && !a.aliases.has(b.city) && !b.aliases.has(a.city))return -1;
     if (a.venue && !/^(?:eis)?(?:halle|stadion|arena|sportzentrum)$/.test(a.venue) && (a.venue === b.venue || a.venue.length >= 8 && contains(b.venue,a.venue))) return 2;
     if (a.city && (b.aliases.has(a.city) || a.aliases.has(b.city) || contains(b.venue,a.city)) ||
-        a.venue && (b.aliases.has(a.venue) || contains(b.venue,a.venue))) return 1;
+        a.venue && (b.aliases.has(a.venue) || contains(b.venue,a.venue) ||
+          b.city && contains(a.venue,b.city) || b.venue && a.aliases.has(b.venue))) return 1;
     return a.city && b.city && a.city !== b.city ? -1 : 0;
   }
 
@@ -139,13 +140,14 @@ globalThis.RefProHistoryMatch = (() => {
     if (second && !(top.independent && top.score-second.score>=55)) return {state:'ambiguous',choices:options.slice(0,12).map(item=>item.row),
       sheetChoices:options.filter(v=>v.siteClass).map(v=>v.row)};
     const coveredMatch = index.coveredKeys.has(top.row.key) || archived && window.games.some(row=>row.key===top.row.key);
-    const completeSchedule=window?.scheduleComplete===true && window.games.some(row=>row.key===top.row.key);
+    const completeSchedule=(window?.scheduleComplete===true || window?.resultsComplete===true && top.row.status==='Beendet') &&
+      window.games.some(row=>row.key===top.row.key && row.date===game.date);
     const authorized = top.exact || top.bothHere && !second ||
       top.knownPair && top.missingSite && !second && (coveredMatch || index.rollingKeys.has(top.row.key)) ||
       completeSchedule && top.siteClass && !second || top.independent && (coveredMatch || index.rollingKeys.has(top.row.key)) ||
       coveredMatch && top.archiveEvidence;
     return authorized && top.row.key !== game.historyOfficialDismissed17 ?
-      {state:'matched',row:top.row,choices:[top.row]} : {state:'review',choices:[top.row],sheetEvidence:!!top.archiveEvidence,needsSite:top.missingSite,completeArchive:!!coveredMatch};
+      {state:'matched',row:top.row,choices:[top.row]} : {state:'review',choices:[top.row],sheetEvidence:!!top.archiveEvidence,needsSite:top.missingSite,completeArchive:!!(coveredMatch || completeSchedule)};
   }
 
   function possibleDuplicate(game,candidate,content) {
@@ -202,13 +204,14 @@ globalThis.RefProHistoryMatch = (() => {
     if(!game.crewManual181&&!game.colleagues&&candidate.colleagues){
       next.colleagues=candidate.colleagues;
       next.crewSource181=candidate.crewSource181;
+      if(candidate.officialRole181 && !game.officialRole181)next.officialRole181=candidate.officialRole181;
     }
     if(RefProData.equal(next,game))return game;
     // Keep an earlier reversible assignment reversible, including its later additions.
     const record=game.historyOfficial17;
     if(record?.key===key&&Array.isArray(record.changes)){
       const changes=record.changes.slice();
-      for(const field of ['result15','colleagues','crewSource181']){
+      for(const field of ['result15','colleagues','crewSource181','officialRole181']){
         if(RefProData.equal(game[field],next[field]))continue;
         const i=changes.findIndex(x=>x.key===field);
         if(i<0)changes.push({key:field,before:game[field]??null,had:game[field]!==undefined,after:next[field]});
@@ -224,7 +227,7 @@ globalThis.RefProHistoryMatch = (() => {
     if (!record) return game;
     const next = {...game,historyOfficialDismissed17:record.key};
     for (const {key,had,before,after} of record.changes) {
-      if (game.crewManual181 && ['colleagues','crewSource181'].includes(key) || !tracked.includes(key) || !RefProData.equal(next[key] ?? null,after) || key === 'result15' && game.resultManual15) continue;
+      if (game.crewManual181 && ['colleagues','crewSource181','officialRole181'].includes(key) || !tracked.includes(key) || !RefProData.equal(next[key] ?? null,after) || key === 'result15' && game.resultManual15) continue;
       if (had) next[key] = before;
       else delete next[key];
     }

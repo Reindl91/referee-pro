@@ -258,9 +258,12 @@ export async function backfill(queue,call,now,reports=false,storage){
     const groups=[new Set([...priority].filter(u=>!linked.has(u))),linked,
       new Set([...targets.keys()].filter(u=>!priority.has(u)&&!linked.has(u)))];
     const order=[[1,0,2],[1,2,0],[0,1,2],[2,1,0]][hour%4];
+    // Two linked turns in each cycle. Advance each lane independently even
+    // when an unavailable report remains at its head after the daily cooldown.
     const urls=order.flatMap(i=>{
       const list=[...groups[i]].sort();
-      const offset=Math.floor(hour/4)%Math.max(1,list.length);
+      const rotation=i===1 ? Math.floor(hour/4)*2+Number(hour%4===1) : Math.floor(hour/4);
+      const offset=rotation%Math.max(1,list.length);
       return list.slice(offset).concat(list.slice(0,offset));
     }).slice(0,64);
     const res=await queue.fetch('https://budget.invalid/official-sheet',{method:'POST',body:JSON.stringify({url:urls[0],urls})});
@@ -276,16 +279,20 @@ export async function backfill(queue,call,now,reports=false,storage){
         counts.sheet=patch?'confirmed':counts.sheet==='confirmed'?'confirmed':'identity';
       }
     }
-    if(sheet?.status==='Beendet' && requested && !result.game.rosterOnly){
+    if(requested && (sheet.status==='Beendet' || result.game.rosterOnly===true)){
       if(counts.sheet!=='confirmed')counts.sheet='disagreement';
       for(const {a,pairs} of selected)for(const pair of pairs){
         const {row,g}=pair;
+        // A missing breakdown must not hide an official venue and roster.
+        // Use the independent final from the results table, never an inferred score.
+        const rosterOnly=result.game.rosterOnly===true;
+        if(rosterOnly && (row.status!=='Beendet' || pair.fallback || !row.periods))continue;
         if(!a.reports || sheet.key!==row.key || sheet.report!==RefProScheduleData.gameLink(row.report)?.url || row.date!==sheet.date ||
            (row.time && sheet.time && row.time!==sheet.time) ||
            !['home','away'].every(side=>RefProSchedule.teamMatch(row[side],sheet,side,content)) ||
-           (row.hs!==null && row.hs!==sheet.hs) || (row.as!==null && row.as!==sheet.as) ||
+           !rosterOnly && ((row.hs!==null && row.hs!==sheet.hs) || (row.as!==null && row.as!==sheet.as) ||
            (row.periods && row.periods!==sheet.periods) ||
-           (row.overtime && row.overtime!==sheet.overtime) || (row.shootout && row.shootout!==sheet.shootout))continue;
+           (row.overtime && row.overtime!==sheet.overtime) || (row.shootout && row.shootout!==sheet.shootout)))continue;
         if(storage && (sheet.venue || sheet.city) && !locations.has(row.report)){
           locations.set(row.report,{date:sheet.date,report:row.report,venue:sheet.venue,city:sheet.city,until:now+30*86400000});
           await storage.put('history:sheetSites',[...locations.values()].slice(-72));
@@ -296,8 +303,8 @@ export async function backfill(queue,call,now,reports=false,storage){
           pair.rejected=true;
           continue;
         }
-        pair.row={...row,verifiedSheet:true,verifiedSite:true,officials:sheet.officials,periods:sheet.periods,
-          hs:sheet.hs,as:sheet.as,status:sheet.status,overtime:sheet.overtime,shootout:sheet.shootout,finish:sheet.finish};
+        pair.row={...row,verifiedSheet:true,verifiedSite:true,officials:sheet.officials,...(rosterOnly?{}:{periods:sheet.periods,
+          hs:sheet.hs,as:sheet.as,status:sheet.status,overtime:sheet.overtime,shootout:sheet.shootout,finish:sheet.finish})};
         if(counts.sheet!=='confirmed')counts.sheet=colleagues(sheet,g,a.self)?'confirmed':'identity';
       }
     }

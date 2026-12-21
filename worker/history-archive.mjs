@@ -95,6 +95,11 @@ async function readArchive(storage,groups,now,queue,dates) {
     const scheduled=keys.length>0 && requested.length===keys.length &&
       requested.every(entry=>entry.schedule?.at && !entry.schedule.partial && !entry.schedule.error &&
         due(entry,'schedule',now)>now);
+    // Completed rounds may have a results table but no remaining schedule.
+    // Require fresh, untruncated results from every relevant competition.
+    const concluded=keys.length>0 && requested.length===keys.length &&
+      requested.every(entry=>entry.results?.at && !entry.results.partial && !entry.results.error &&
+        due(entry,'results',now)>now);
     const ready = requested.length === keys.length && requested.every(entry=>entry.results?.at && entry.schedule?.at);
     const jobs = requested.flatMap(entry=>['results','schedule'].map(mode=>due(entry,mode,now)));
     const needsWork = requested.length!==keys.length || requested.some(entry=>['results','schedule'].some(mode=>!entry[mode]?.at || due(entry,mode,now)<=now));
@@ -122,6 +127,7 @@ async function readArchive(storage,groups,now,queue,dates) {
     const to = bounds.map(entry=>entry.to).sort().at(-1);
     output.push({key:window.key,games,
       ...(scheduled && !truncated && games.length ? {scheduleComplete:true} : {}),
+      ...(concluded && !truncated && games.length ? {resultsComplete:true} : {}),
       state:truncated ? 'unavailable' : pending ? error ? 'error' : 'queued' : error ? 'error' :
         ready && games.length ? 'available' : 'unavailable',
       ...(ready && !pending && !error && !partial && from && to && !truncated ? {from,to} : {})});

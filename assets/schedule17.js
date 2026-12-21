@@ -223,7 +223,9 @@ globalThis.RefProSchedule = (() => {
     if(!link||!RefProScheduleData.linkMatches(link,row))return game;
     const self=typeof db!=='undefined' ? db?.profile?.name : '';
     const names=globalThis.RefProCrew?.teammates(row,self,game.role||game.assignmentRole17);
-    return names?{...game,colleagues:names,crewSource181:names}:game;
+    if(!names)return game;
+    const own=RefProScheduleData.officials(row).find(p=>RefProCrew.key(p.name)===RefProCrew.key(self));
+    return {...game,colleagues:names,crewSource181:names,...(own && !game.officialRole181?{officialRole181:own.role}:{})};
   }
 
   function apply(game, row, content, fee) {

@@ -201,14 +201,16 @@ globalThis.RefProImport = (() => {
       else bad('officialImportLink17');
     }
     if (readable(cell('pairing')) && !(game.home && game.away)) {
-      const [home, away] = pairing(cell('pairing'));
+      const rawPair=readable(cell('pairing'));
+      const comment=/^(?:derby|notiz|hinweis|achtung)\b/i.test(rawPair) || inferredPairing && /!$/.test(rawPair);
+      const [home, away] = comment ? [] : pairing(cell('pairing'));
       // Never splice the missing side of a fixture into a contradictory row.
       if (home && away) {
         if ((game.home && norm(game.home) !== norm(home)) ||
             (game.away && norm(game.away) !== norm(away))) bad('pairing');
         else { game.home ||= home; game.away ||= away; }
       }
-      else if (inferredPairing) game.notes ||= readable(cell('pairing'));
+      else if (inferredPairing || comment) game.notes = [...new Set([game.notes,rawPair].filter(Boolean))].join('\n');
       else bad('pairing');
     }
     const roles = {hsr: 'Hauptschiedsrichter',

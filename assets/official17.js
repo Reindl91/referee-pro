@@ -349,7 +349,7 @@ globalThis.RefProOfficial = (() => {
             const checked=snapshot?.stale ? 0 : source ? source.resultsChecked : snapshot?.checked;
             const candidate=RefProSchedule.apply(game,answer.row,central15,{checked});
             next={...game};
-            for(const field of ['officialId15','officialKey17','officialPending17','officialLeague17','deb16','result15','colleagues','crewSource181']){
+            for(const field of ['officialId15','officialKey17','officialPending17','officialLeague17','deb16','result15','colleagues','crewSource181','officialRole181']){
               if(candidate[field]!==undefined)next[field]=candidate[field];
             }
             if(!candidate.officialRecheck17)delete next.officialRecheck17;
