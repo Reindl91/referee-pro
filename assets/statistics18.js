@@ -93,8 +93,8 @@ globalThis.RefProStatistics = (() => {
   const completed=()=>selection().done.map(row=>row.game);
   // Keep the original overview (including scheduled games) while the
   // personal ranking counts only completed assignments. Details use the same set.
-  const clubGames=()=>view==='clubs'?completed():visibleGames(db.games.filter(g=>active14(g)&&(!statFilters.state||state12(g)===statFilters.state)));
-  const clubScope=()=>view==='clubs'||statFilters.state==='done'?'Absolvierte Einsätze':statFilters.state==='future'?'Geplante Einsätze':'Absolvierte und geplante Einsätze';
+  const clubGames=()=>view==='clubs'?completed():visibleGames(db.games.filter(active14));
+  const clubScope=()=>view==='clubs'?'Absolvierte Einsätze':'Absolvierte und geplante Einsätze';
   function navigation(){
     const fixed=['Oberliga','Nachwuchs gesamt','DNL/U20','U17','Bayernliga'];
     const extra=[...new Set(db.games.filter(active14).flatMap(categories))].filter(v=>!fixed.includes(v)&&!['DNL','U20'].includes(v)).sort((a,b)=>a.localeCompare(b,'de'));
