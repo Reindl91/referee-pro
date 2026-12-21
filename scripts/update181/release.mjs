@@ -136,6 +136,7 @@ export async function verifySite(url,env,site,version,calendar,request=fetch){
       (flags.usage181===true)===(env.STATISTICS==='enabled'));
     for(const file of ['assets/config17.js','assets/official17.js','assets/crew181.js','assets/home181.js','assets/game-link17.js',
         'assets/admin17.js','assets/schedule17.js','assets/history-match17.js',
+        'assets/release18.css','assets/profile18.js','assets/clubs17.js','assets/features17.js','assets/reports17.js',
         'assets/auth17.js','assets/library17.js','assets/statistics18.js','assets/easyref17.js','sw.js','version.json']){
       const bytes=Buffer.from(await (await read('/'+file)).arrayBuffer());
       check(createHash('sha256').update(bytes).digest('hex')===site.sums[file]);
@@ -167,6 +168,9 @@ async function main(env){
     deploymentUrl(url);
     console.log('Prüfe und aktiviere Worker.');
     worker=await workerRelease(account,env,root,()=>assertHead(env),()=>assertInstalled(env,site.digest));
+    // During propagation the previous version can still return a healthy response.
+    // Wait for this deployment's own clock before publishing the web shell.
+    if(worker.previous!==worker.id)throw Error('Zeitgeber eingerichtet. Ergebnisnachweis ausstehend. Pages unverändert.');
     // The first real clock tick can take over an hour. Do not spend runner minutes waiting.
     try{await assertResults(url,fetch,calendar)}
     catch{throw Error('Zeitgeber eingerichtet. Ergebnisnachweis ausstehend. Pages unverändert.')}

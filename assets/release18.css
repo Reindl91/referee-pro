@@ -102,3 +102,127 @@ body > .rp18-header .rp18-brand small { overflow: hidden; white-space: nowrap; t
 .rp17-fixture-past { padding-block: .65rem; }
 .rp17-fixture-past .rp17-fixture-head { margin-bottom: .35rem; }
 .rp17-fixture-past .rp17-past-report:not(:empty) { margin-top: .5rem; }
+
+/* RefPro 0.19 · approved shell and palette */
+html[data-theme]{
+  color-scheme:dark;--bg:#101317;--panel:#181c22;--panel2:#20252d;--line:#303640;--ink:#f4f6f7;
+  --muted:#a5adb9;--gold:#e5ba60;--red:#f06667;--green:#77d9a1;--shadow:0 12px 30px #0002;--nav:#15191e;
+  --accent:var(--gold);--head:86px;--rail:212px;scroll-padding-top:calc(var(--head) + 10px)
+}
+html[data-theme=light]{
+  color-scheme:light;--bg:#eff2f5;--panel:#fff;--panel2:#f6f8fa;--line:#dce2e8;--ink:#171f2a;
+  --muted:#596575;--gold:#996300;--red:#bc2937;--green:#187b50;--shadow:0 12px 30px #2231450b;--nav:#fff
+}
+@media screen{
+  html[data-theme] body{font-family:Inter,-apple-system,BlinkMacSystemFont,"Segoe UI",sans-serif;font-size:16px;margin:0 auto;background:var(--bg);color:var(--ink);-webkit-font-smoothing:antialiased;min-height:100vh;max-width:1450px}
+  [data-theme] body>.rp18-header{height:var(--head);position:sticky;top:0;z-index:20;background:var(--nav);border:0;border-bottom:1px solid var(--line);padding:11px 26px;grid-template-columns:63px 1fr auto auto;gap:12px;max-width:none;width:100%;margin:0}
+  [data-theme] .rp18-header .rp18-home,[data-theme] .rp18-home img{display:block;width:63px;height:63px;max-height:none;object-fit:contain;box-shadow:0 0 0 1px #e5ba6055;border-radius:16px;padding:0;background:transparent}
+  [data-theme] body>.rp18-header .rp18-brand strong{letter-spacing:-1.2px;font-size:25px;font-weight:850;color:var(--ink)}
+  [data-theme] .rp18-brand strong span{color:var(--gold)}
+  [data-theme] body>.rp18-header .rp18-brand small{color:var(--muted);letter-spacing:.6px;margin-top:3px}
+  [data-theme] .rp18-header :is([data-theme-toggle],.rp18-profile-icon){width:42px;height:42px;display:grid;place-items:center;background:var(--panel2);border:1px solid var(--line);border-radius:50%;font-size:17px;font-weight:680;min-height:0;padding:0;color:var(--ink)!important}
+  [data-theme] .rp18-header [data-theme-toggle]{font-size:23px}
+  [data-theme] #main{box-sizing:border-box;max-width:1100px;width:100%;margin:0 auto;padding:30px 32px 54px;min-width:0}
+  body:has(#nav:not(:empty)) #main{width:calc(100% - var(--rail));margin-left:calc(var(--rail) + max(0px,(100% - 1100px - var(--rail))/2))}
+  #nav:empty{display:none!important}
+  #nav:not(:empty){position:fixed;left:max(0px,50% - 725px);right:auto;top:var(--head);bottom:0;transform:none;width:var(--rail);max-width:100%;display:flex;flex-direction:column;justify-content:flex-start;align-items:stretch;gap:5px;border:0;border-right:1px solid var(--line);height:auto;padding:24px 12px 20px 20px;background:var(--bg);box-shadow:none;overflow-y:auto;z-index:15;border-radius:0}
+  #nav::before{content:'MENÜ';color:var(--muted);font-size:12px;letter-spacing:1.1px;padding:0 12px 9px}
+  #nav button,#nav button:not(.secondary){width:100%;display:flex;flex:none;gap:12px;align-items:center;padding:13px 15px;border-radius:10px;font-size:15px;font-weight:650;color:var(--muted)!important;text-align:left;background:none;border:0;justify-content:flex-start}
+  #nav button span{font-size:19px;line-height:1;display:grid;place-items:center;width:22px;height:24px;margin:0}
+  #nav button.active:not(.secondary){background:var(--panel2);color:var(--gold)!important;box-shadow:inset 3px 0 var(--gold)}
+  body>.rp18-header::after,#main .rp17-fixture-head::after{display:none}
+  html[data-theme] #main .rp18-statistics{--rp18-blue:var(--gold);--rp18-teal:var(--green);--rp18-negative:var(--red);--rp18-soft:var(--panel2)}
+  #main h1{text-transform:none;font-size:clamp(25px,3.3vw,34px);font-weight:770;letter-spacing:-.9px;line-height:1.13;color:var(--ink);margin:0 0 8px}
+  #main h2{font-size:19px;letter-spacing:-.3px;margin:12px 0}
+  #main h3{font-size:16px}
+  #main h1+p{margin:0 0 20px}
+  #main .card,body dialog:not(:has(.paper)){box-sizing:border-box;background:var(--panel);border:1px solid var(--line);border-radius:16px;padding:18px;box-shadow:var(--shadow);min-width:0;color:var(--ink)}
+  #main .card h2:first-child,#main .card h3:first-child{margin-top:0}
+  [data-theme] :is(#main,dialog) :is(input,textarea,select){background:var(--panel2);color:var(--ink);border:1px solid var(--line);border-radius:9px;max-width:100%;font-size:16px}
+  [data-theme] :is(#main,dialog) :is(button,.btn){cursor:pointer;font-weight:680;min-height:42px;border-radius:9px;font-size:14px}
+  [data-theme] :is(#main,dialog) button:not([class]):not([aria-pressed]),[data-theme] #main .btn:not(.secondary){background:#e5ba60;color:#19150c!important;border-color:transparent}
+  [data-theme] :is(#main,dialog) :is(.secondary,.rp18-kpi,.rp18-chart-row){background:var(--panel2);color:var(--ink)!important;border:1px solid var(--line)}
+  [data-theme] :is(#main,dialog) .stat-link{color:var(--gold)!important;background:none;padding:4px 0;border:none}
+  [data-theme] :is(#main,dialog) .muted,#main small{color:var(--muted);font-size:13px}
+  [data-theme] :is(#main,dialog) .metric{font-size:clamp(21px,2.4vw,27px);letter-spacing:-.8px;font-variant-numeric:tabular-nums;color:var(--ink)}
+  [data-theme] :is(button,a,summary,select):focus-visible{outline:2px solid var(--gold);outline-offset:3px}
+  .dash19,.pair19,#glist{display:grid;gap:15px;align-items:start;grid-template-columns:minmax(0,1fr)}
+  .dash19>div,.pair19>div{min-width:0}
+  .dash19 .grid{display:grid;grid-template-columns:repeat(2,minmax(0,1fr));gap:10px}
+  #main .dash19 .grid .card{padding:15px;margin:0;display:grid;gap:8px}
+  #main .dash19 .grid .metric{overflow-wrap:anywhere}
+  #main .dash19 .grid .card:nth-child(2) .metric{color:var(--gold)}
+  .dash19 details{margin-top:14px}
+  #main :is(.hero19,.rp17-fixture-next){--ink:#f4f6f7;--muted:#a7b0bd;--line:#3b414b;--panel2:#252c36;--gold:#e5ba60;background:#191f27;color:var(--ink);position:relative;overflow:hidden;padding:23px;border:1px solid var(--line);border-radius:19px;isolation:isolate}
+  #main :is(.hero19,.rp17-fixture-next)::after{content:"";position:absolute;z-index:-1;right:-140px;top:-95px;height:360px;width:360px;border:1px solid #ffffff0d;outline:1px solid #ffffff0b;outline-offset:22px;border-radius:50%;box-shadow:0 0 0 60px #ffffff03}
+  #main :is(.hero19,.rp17-fixture-next)::before{content:"";position:absolute;right:60px;top:0;bottom:0;width:3px;background:#d6474d;opacity:.22;transform:rotate(22deg);z-index:-1}
+  #main .rp17-fixture :is(.rp17-score-team,.rp17-club-team){display:grid;justify-items:center;gap:7px;min-width:0;text-align:center;font-size:14px;overflow-wrap:anywhere}
+  #main .rp17-fixture :is(.rp17-match-result,.rp17-club-title){display:grid;grid-template-columns:minmax(0,1fr) auto minmax(0,1fr);align-items:center;justify-items:center;text-align:center;gap:10px;margin:6px 0}
+  #main .rp17-fixture .rp17-club-team:only-child{grid-column:1/-1}
+  #main .rp17-fixture .rp17-club-badge{--rp17-logo-size:58px}
+  .rp17-fixture-next .rp17-fixture-fee{display:none}
+  #main .rp17-fixture-next .rp17-fixture-facts{grid-template-columns:1fr 1fr}
+  .facts19{display:grid;grid-template-columns:repeat(3,minmax(0,1fr));gap:8px}
+  .facts19 div{display:grid;gap:5px;border-top:1px solid var(--line);padding-top:12px;overflow-wrap:anywhere}
+  #main .facts19 small,#main .caps19{font-size:11px;letter-spacing:1px;font-weight:730;text-transform:uppercase;color:var(--muted)}
+  #main .rp17-fixture-status{background:var(--panel2);font-weight:700;color:var(--gold)}
+  #main .rp17-match-result .metric{font-size:31px;white-space:nowrap;color:var(--gold)}
+  #main .rp17-fixture-head{position:static;color:var(--ink);border:0}
+  #main .rp17-fixture,#main .rp17-fixture-head{min-width:0}
+  .rp19-progress{width:100%;height:8px;display:block;margin:9px 0 16px;accent-color:var(--gold);border:0;border-radius:8px;overflow:hidden}
+  .rp19-progress::-webkit-progress-bar{background:var(--panel2)}
+  .rp19-progress::-webkit-progress-value{background:var(--gold)}
+  #main :is(.mini19,.rank19,.menu19),dialog .menu19{display:grid;grid-template-columns:42px minmax(0,1fr) auto;gap:12px;align-items:center;padding:14px 0;text-align:left;width:100%;background:transparent;color:var(--ink)!important;line-height:1.4;border:0;border-bottom:1px solid var(--line);border-radius:0;text-decoration:none}
+  #main :is(.mini19,.rank19,.menu19):last-child{border:0}
+  #main :is(.mini19,.rank19,.menu19) small,dialog .menu19 small{display:block;margin-top:4px;font-weight:450}
+  #main .mini19{grid-template-columns:1fr auto}
+  .mini19>span{display:flex;align-items:center;gap:5px}
+  .mini19 .rp17-club-team{display:flex;gap:6px;min-width:0}
+  .mini19 small{grid-column:1/-1}
+  .initial19,.menu19>span:first-child{display:grid;place-items:center;width:40px;height:40px;background:var(--panel2);border-radius:50%;color:var(--gold);font-size:16px}
+  .rank19 strong,.rp17-club-rank-row strong{font-size:20px;color:var(--gold)}
+  #main .rp17-club-rank-row{min-height:64px;gap:12px;text-align:left}
+  #main .rp17-club-rank-row .rp17-club-badge{--rp17-logo-size:42px}
+  .gamefilter19{display:grid;grid-template-columns:minmax(0,1fr) minmax(0,2fr);gap:10px;margin-top:9px}
+  #main :is(.tabs19,.rp13-toggle){display:flex;gap:4px;overflow-x:auto;background:var(--panel2);border:1px solid var(--line);border-radius:12px;padding:4px;margin:14px 0}
+  html[data-theme] #main :is(.tabs19,.rp13-toggle) button{flex:1 0 auto;background:transparent;color:var(--muted)!important;border:none;padding:9px 13px}
+  html[data-theme] #main :is(.tabs19,.rp13-toggle) :is(button[aria-pressed=true],button.active){color:var(--gold)!important;background:var(--panel);box-shadow:var(--shadow)}
+  #main .groups19{flex-wrap:wrap;background:none;border:none;padding:0;gap:6px}
+  html[data-theme] #main .groups19 button{flex:0 1 auto;padding:7px 12px;font-size:13px;overflow-wrap:anywhere;border:1px solid var(--line)}
+  html[data-theme] #main .groups19 button[aria-pressed=true]{border-color:var(--gold)}
+  #main[data-view=Statistik]>.rp18-statistics:first-of-type{margin-bottom:16px}
+  #main[data-view=Statistik]:not([data-stats=all])>.rp18-statistics[aria-label] > :not(.rp18-stat-filters):not(h2){display:none}
+  #main[data-view=Statistik]:not([data-stats=all])>:is(.rp181-crew,#rp17-club-statistics,#months19,#groups19):not(.focus19){display:none}
+  #main[data-view=Statistik] .focus19{margin-top:15px}
+  .months19{display:grid;grid-template-columns:repeat(auto-fit,minmax(min(100%,260px),1fr));gap:12px}
+  .months19 details{border:1px solid var(--line);border-radius:12px;padding:12px;align-self:start}
+  .months19 summary{font-weight:700}
+  .months19 .row{padding-block:7px;border-top:1px solid var(--line)}
+  .months19 .row:last-child{color:var(--gold)}
+}
+@media screen and (min-width:1050px){
+  .dash19{grid-template-columns:minmax(0,1.28fr) minmax(0,1fr)}
+  .pair19,#glist{grid-template-columns:repeat(2,minmax(0,1fr))}
+  #main .rp17-kpis{grid-template-columns:repeat(4,minmax(0,1fr))}
+}
+@media screen and (max-width:850px){
+  html[data-theme]{--head:74px}
+  [data-theme] body>.rp18-header{padding:8px max(16px,env(safe-area-inset-left));grid-template-columns:54px minmax(0,1fr) auto auto;gap:9px}
+  [data-theme] .rp18-header .rp18-home,[data-theme] .rp18-home img{height:54px;width:54px}
+  [data-theme] body:has(#nav:not(:empty)) #main,[data-theme] #main{width:100%;margin:0 auto;padding:20px 16px calc(92px + env(safe-area-inset-bottom))}
+  #nav:not(:empty){top:auto;bottom:0;left:0;right:0;width:100%;display:grid;grid-template-columns:repeat(5,minmax(0,1fr));padding:7px 3px calc(7px + env(safe-area-inset-bottom));background:var(--nav);border-top:1px solid var(--line);gap:0;z-index:30}
+  #nav::before{display:none}
+  #nav button:not(.secondary){padding:6px 2px;flex-direction:column;align-items:center;justify-content:center;gap:4px;font-size:11px}
+  #nav button.active:not(.secondary){background:none;box-shadow:none}
+}
+@media screen and (max-width:560px){
+  #main .card{padding:15px;border-radius:14px}
+  #main :is(.hero19,.rp17-fixture-next){padding:17px}
+  #main .rp17-fixture .rp17-club-badge{--rp17-logo-size:50px}
+  .facts19 b{font-size:13px}
+  #main .facts19 small{font-size:10px;letter-spacing:.4px}
+  .gamefilter19{grid-template-columns:1fr}
+  #main .tabs19 button{font-size:13px;padding:8px 10px}
+  [data-theme] .rp18-header :is([data-theme-toggle],.rp18-profile-icon){width:36px;height:36px;min-width:0}
+  .mini19 .rp17-club-team:last-child .rp17-club-badge{display:none}
+}

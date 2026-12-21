@@ -411,6 +411,9 @@ const RP17 = (() => {
   }
 
   function renderLocked(content) {
+    globalThis.RefProStatistics?.reset?.();
+    globalThis.RefProClubs?.clearFilters?.();
+    globalThis.RefProCrew?.reset?.();
     $('#nav').replaceChildren();
     $('#main').innerHTML = '<div class="card rp17-auth">' + content + '</div>';
   }
@@ -451,8 +454,8 @@ const RP17 = (() => {
     const openSettings = tab === 'Profil' ? [...document.querySelectorAll('#main [data-settings-group][open]')]
       .map(row => row.dataset.settingsGroup) : [];
     legacyRender();
-    if (tab === 'Home' && uid && RefProProfile.firstName(db.profile))
-      $('#main h1')?.insertAdjacentHTML('afterend', '<p class="rp18-greeting">Servus, ' + esc(RefProProfile.firstName(db.profile)) + '!</p>');
+    if(tab==='Mehr' && account?.role==='admin')$('#main section')?.insertAdjacentHTML('beforeend',
+      '<a class="menu19" href="./admin/" onclick="return RP17.mayNavigate()"><span>⚙</span><span><b>Administration</b><small>Benutzer, Systemstatus und Nutzungsstatistik</small></span><span>›</span></a>');
     if (tab === 'Profil') {
       if (profileDraft) $('#rp17-profile-form')?.replaceWith(profileDraft);
       $('#main').insertAdjacentHTML('beforeend', profileTools());

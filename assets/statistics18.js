@@ -5,7 +5,7 @@ globalThis.RefProStatistics = (() => {
   const classify = game => ({season:game.season || '', month:game.date?.slice(0,7) || '',
     org:game.deb16?.org || game.association || RefProFees.context(game)?.org || '',
     league:RefProFees.context(game)?.competition || game.league || '',
-    role:RefProFees.roleFrom(game.role) || game.role || '', system:RefProFees.systemFrom(game.system) || game.system || '',
+    role:RefProFees.roleFrom(game.role) || game.role || game.officialRole181 || '', system:RefProFees.systemFrom(game.system) || game.system || '',
     age:RefProClubs.statisticsAge(game) || ''});
   const matches = (entry, filters) => Object.entries(filters).every(([key,value]) => !value || String(entry[key]) === value);
 
@@ -73,12 +73,48 @@ globalThis.RefProStatistics = (() => {
       }))};
   }
 
-  if (typeof document === 'undefined') return {calculate, finance};
+  function categories(game){
+    const label=String(game.league||game.officialLeague17||'').trim();
+    const text=[label,game.officialLeague17,game.competitionAge17,game.deb16?.age].filter(Boolean).join(' ');
+    const age=RefProClubs.statisticsAge(game);
+    const dnl=/\bdnl(?:\d|\b)|deutsche nachwuchsliga/i.test(text)||age==='U20';
+    const groups=[];
+    if(/\b(oberliga|ol[sn]?)\b/i.test(text))groups.push('Oberliga');
+    if(dnl||/^U\d+$/.test(age)||/\b(nachwuchs|junioren|jugend)\b/i.test(text))groups.push('Nachwuchs gesamt');
+    if(dnl)groups.push('DNL/U20');
+    if(age==='U17')groups.push('U17');
+    if(/\b(bayernliga|byl)\b/i.test(text))groups.push('Bayernliga');
+    if(label)groups.push(label);
+    return groups;
+  }
+  if (typeof document === 'undefined') return {calculate, finance,categories};
+  let category='',view='all';
+  const pool=()=>db.games.filter(g=>!category||categories(g).includes(category));
+  const completed=()=>selection().done.map(row=>row.game);
+  function navigation(){
+    const fixed=['Oberliga','Nachwuchs gesamt','DNL/U20','U17','Bayernliga'];
+    const extra=[...new Set(db.games.filter(active14).flatMap(categories))].filter(v=>!fixed.includes(v)&&!['DNL','U20'].includes(v)).sort((a,b)=>a.localeCompare(b,'de'));
+    const tabs=[['all','Übersicht'],['crew','Kollegen'],...(RP17Beta.has('statistics')?[['clubs','Vereine']]:[]),['group','Spielklassen'],['month','Monate']];
+    return `<h1>Statistik</h1><div class="tabs19">${tabs.map(([k,label])=>`<button aria-pressed="${k===view}" onclick="RefProStatistics.select('view','${k}')">${label}</button>`).join('')}</div>
+      <div class="tabs19 groups19" aria-label="Wettbewerbsfilter">${['',...fixed,...extra].map(v=>`<button aria-pressed="${v===category}" onclick="RefProStatistics.select('category',${esc(JSON.stringify(v))})">${esc(v||'Gesamt')}</button>`).join('')}</div>`;
+  }
+  function layout(){
+    const main=document.querySelector('#main');
+    main.dataset.stats=view;
+    if(view==='all')return;
+    const chosen={clubs:'#rp17-club-statistics',crew:'#crew19',month:'#months19',group:'#groups19'}[view];
+    const section=main.querySelector(chosen);
+    if(section){section.classList.add('focus19');main.querySelector('.rp18-statistics')?.after(section)}
+  }
+  function reset(){
+    category='';view='all';group='league';
+    for(const k of Object.keys(filters))delete filters[k];
+  }
   const filters = {};
   let group = 'league';
-  const selection = () => calculate({games:db.games,expenses:db.expenses || [],filters,
+  const selection = () => calculate({games:pool(),expenses:category?(db.expenses||[]).filter(e=>e.gameId && pool().some(g=>g.id===e.gameId)):db.expenses || [],filters,
     stateOf:game => active14(game) ? state12(game) : '',defaultRate:db.profile.cost,profile:db.profile});
-  const visibleGames = games => games.filter(game => matches(classify(game),filters));
+  const visibleGames = games => games.filter(game => (!category||categories(game).includes(category)) && matches(classify(game),filters));
   const amount = value => value == null ? '—' : money(value);
   const monthFormat = new Intl.DateTimeFormat('de-DE',{month:'short',year:'numeric',timeZone:'UTC'});
   const monthLabel = value => /^\d{4}-\d{2}$/.test(value) ? monthFormat.format(new Date(value + '-01T12:00:00Z')) : value;
@@ -101,7 +137,13 @@ globalThis.RefProStatistics = (() => {
       '<button class="secondary" onclick="closeModal()">Schließen</button>');
   }
   function select(key, value) {
-    if (key === 'group') group = value;
+    if (key==='view'){view=value;if(view==='group')group='league'}
+    else if(key==='category'){
+      category=value;
+      for(const field of ['org','league','age'])delete filters[field];
+      RefProClubs.clearFilters();
+    }
+    else if (key === 'group') group = value;
     else filters[key] = value;
     render();
   }
@@ -154,7 +196,7 @@ globalThis.RefProStatistics = (() => {
       button('Ø Spiel-Überschuss',amount(actual.averageSurplus),'done'),
       button('Gefahrene Kilometer',unit(actual.km,actual.missingKm,done.length,' km'),'done')
     ];
-    return '<section class="card rp18-statistics" aria-label="Saisonübersicht"><h2>Saisonübersicht</h2>' +
+    return navigation()+'<section class="card rp18-statistics" aria-label="Saisonübersicht"><h2>Saisonübersicht</h2>' +
       '<div class="rp17-fields rp18-stat-filters">' + Object.entries(dimensions).filter(([key])=>key!=='system').map(([key,label])=>input(key,label,options[key])).join('') + '</div>' +
       (globalThis.RefProHome?.panel(cards,'stats181') ?? '<div class="rp18-kpis">'+cards.join('')+'</div>') +
       '<p class="muted">' + esc(`${money(actual.confirmedFee)} bestätigte Honorare · ${done.length-actual.confirmedCount} ohne bestätigten Betrag · ${money(actual.costRecorded)} erfasste Fahrtkosten`) + '</p>' +
@@ -165,12 +207,12 @@ globalThis.RefProStatistics = (() => {
       (future.length ? `<p><button class="stat-link" onclick="RefProStatistics.details('future')">Prognose öffnen</button> · ${esc(amount(planned.fee))} bekannte Honorare · ${planned.missingFees} offen</p>` : '') + '</section>' +
       (globalThis.RefProCrew?.panel(done)||'') +
       timeSection(timing,months,rows,personal) +
-      '<section class="card rp18-statistics"><h2>Monatsverlauf</h2>' + bars + '</section>' +
-      '<section class="card rp18-statistics"><h2>Einsätze vergleichen</h2><label>Auswertung nach<select onchange="RefProStatistics.select(\'group\',this.value)">' +
+      '<section id="months19" class="card rp18-statistics"><h2>Monatsverlauf</h2>' + bars + '</section>' +
+      '<section id="groups19" class="card rp18-statistics"><h2>Einsätze vergleichen</h2><label>Auswertung nach<select onchange="RefProStatistics.select(\'group\',this.value)">' +
       opts(Object.entries(dimensions),group) + '</select></label>' + (grouped.length ? table(['Gruppe','Spiele','Geplant','Ø Honorar','Ø Überschuss'],grouped.map(row=>[
         `<button class="stat-link" onclick="RefProStatistics.details('group',${esc(JSON.stringify(row.label))})">${esc(row.label)}</button>`, row.done.length, row.future.length,
         amount(row.actual.averageFee), amount(row.actual.averageSurplus)])) : '<p>In dieser Auswahl liegen keine Einsätze vor.</p>') +
       '</section>';
   }
-  return {calculate,panel,select,details,visibleGames,exportRows:() => selection().rows.map(row => row.game),exportExpenses:() => selection().personal,exportSeason:() => filters.season || ''};
+  return {calculate,panel,select,layout,reset,categories,completed,details,visibleGames,exportRows:() => selection().rows.map(row => row.game),exportExpenses:() => selection().personal,exportSeason:() => filters.season || ''};
 })();

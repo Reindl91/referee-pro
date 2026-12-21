@@ -13,6 +13,21 @@ globalThis.RefProProfile = (() => {
     const src = Object.hasOwn(avatars,value) ? prefix + 'assets/avatars/' + value + '.png' : accepted(value) ? value : '';
     return src ? `<img alt="" src="${src}" width="36" height="36">` : `<span aria-hidden="true">${escape(initials(profile))}</span>`;
   }
+  function setTheme(theme) {
+    const dark=theme!=='light';
+    document.documentElement.dataset.theme=dark?'dark':'light';
+    document.querySelector('meta[name=theme-color]')?.setAttribute('content',dark?'#15191e':'#ffffff');
+    const toggle=document.querySelector('[data-theme-toggle]');
+    if(toggle){
+      toggle.textContent=dark?'☀':'☾';
+      toggle.setAttribute('aria-label',dark?'Hellmodus einschalten':'Dunkelmodus einschalten');
+    }
+  }
+  if(typeof document!=='undefined'){
+    let theme='dark';
+    try{theme=localStorage.getItem('refpro-theme19')||theme}catch{}
+    setTheme(theme);
+  }
   function header(profile, admin = false) {
     const mount = document.querySelector('[data-refpro-header]');
     if (!mount) return;
@@ -21,7 +36,14 @@ globalThis.RefProProfile = (() => {
     if (!mount.querySelector('.rp18-home')) mount.innerHTML = (admin ?
       `<a class="rp18-home" aria-label="Zur App" href="../">${logo}</a>` :
       `<button class="rp18-home" type="button" aria-label="Zur Übersicht" onclick="RefProProfile.go('Home')">${logo}</button>`) +
-      '<div class="rp18-brand"><strong>RefPro</strong><small data-header-caption></small></div><div data-header-profile></div>';
+      '<div class="rp18-brand"><strong>Ref<span>Pro</span></strong><small data-header-caption></small></div><button type="button" data-theme-toggle></button><div data-header-profile></div>';
+    const toggle=mount.querySelector('[data-theme-toggle]');
+    toggle.onclick=()=>{
+      const next=document.documentElement.dataset.theme==='dark'?'light':'dark';
+      setTheme(next);
+      try{localStorage.setItem('refpro-theme19',next)}catch{}
+    };
+    setTheme(document.documentElement.dataset.theme);
     const caption = mount.querySelector('[data-header-caption]');
     const icon = mount.querySelector('[data-header-profile]');
     const name = firstName(profile);

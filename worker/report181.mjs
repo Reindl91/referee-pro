@@ -1,5 +1,35 @@
 import '../assets/schedule-data17.js';
 
+function readOfficials(lines,start){
+  const officials=[];
+  for(let k=start;k<lines.length;k++){
+    const m=/^(?:[1-4]\.\s*)?(Schiedsrichter|Hauptschiedsrichter|Linienrichter|HSR|LSR|LR|Referee|Head Referee|Linesman|Linesperson)(?:\s*#?\s*[1-4]\.?)?(?:\s*:\s*(.*))?$/i.exec(lines[k]);
+    if(!m)continue;
+    const person=(m[2]||lines[k+1]||'').trim();
+    if(/^[\p{L}\p{M} ,.’'-]{3,100}$/u.test(person) && !/^(?:Cheftrainer|Linienrichter|Schiedsrichter|Hauptschiedsrichter|HSR|LSR|LR|Geplante[sr]?|Spielort|Zuschauer)\b/i.test(person))
+      officials.push({role:/^(?:linienrichter|linesman|linesperson|lsr|lr)$/i.test(m[1])?'LSR':'HSR',name:person.normalize('NFC')});
+  }
+  const validated=RefProScheduleData.officials({officials});
+  // A repeated or conflicting name, unknown role or malformed label cannot prove identity.
+  if(validated.length!==officials.length)return [];
+  return validated;
+}
+
+// A completed, explicitly linked report may have no usable period table.
+// This projection cannot be consumed as a score or an archive match.
+export function readRoster(text,link){
+  const report=RefProScheduleData.gameLink(link);
+  if(!report || typeof text!=='string' || text.length>200000)return null;
+  const lines=text.split(/\r?\n/).map(x=>x.trim()).filter(Boolean);
+  const end=lines.indexOf('Spiel beendet'), d=lines.indexOf('Geplantes Datum',end);
+  if(end<2 || d<end+2 || lines.lastIndexOf('Spiel beendet')!==end || lines.lastIndexOf('Geplantes Datum')!==d)return null;
+  const officials=readOfficials(lines,end+2);
+  if(officials.length<2)return null;
+  const row=RefProScheduleData.row({id:report.id,report:report.url,home:lines[end-1],away:lines[end+1],
+    date:lines[d+1]?.replace(/\.(\d\d)$/,'.20$1'),officials});
+  return row && {...row,rosterOnly:true};
+}
+
 // Only parse the visible, completed match sheet. No widget credentials or private APIs.
 export function readSheet(text,link) {
   const report=RefProScheduleData.gameLink(link);
@@ -10,14 +40,7 @@ export function readSheet(text,link) {
   if(i<2 || !score || j<i) return null;
   const after=label=>{const at=lines.indexOf(label,j);return at<0?'':lines[at+1]};
   const date=after('Geplantes Datum')?.replace(/\.(\d\d)$/,'.20$1');
-  const officials=[];
-  for(let k=j;k<lines.length;k++){
-    const m=/^(?:[1-4]\.\s*)?(Schiedsrichter|Hauptschiedsrichter|Linienrichter|HSR|LSR|LR)(?:\s+[1-4])?(?:\s*:\s*(.*))?$/i.exec(lines[k]);
-    if(!m)continue;
-    const person=(m[2]||lines[k+1]||'').trim();
-    if(/^[\p{L}\p{M} ,.’'-]{3,100}$/u.test(person) && !/^(?:Cheftrainer|Linienrichter|Schiedsrichter|Hauptschiedsrichter|HSR|LSR|LR|Geplante[sr]?|Spielort|Zuschauer)\b/i.test(person))
-      officials.push({role:/^(?:linienrichter|lsr|lr)$/i.test(m[1])?'LSR':'HSR',name:person.normalize('NFC')});
-  }
+  const officials=readOfficials(lines,j);
   const periods=lines.slice(j+1,j+4).map(s=>s.replace(/\s/g,''));
   if(periods.length!==3 || periods.some(s=>!/^\d+:\d+$/.test(s))) return null;
   const total=side=>periods.reduce((n,s)=>n+Number(s.split(':')[side]),0);
@@ -31,7 +54,7 @@ export function readSheet(text,link) {
     finish:shootout?'SO':ot?'OT':'REG',overtime:ot,shootout});
 }
 
-export async function visibleSheet(page,link) {
+export async function visibleSheet(page,link,allowRoster=false) {
   const target=RefProScheduleData.gameLink(link);
   if(!target) return null;
   const response=await page.goto(target.url,{waitUntil:'domcontentloaded',timeout:15000});
@@ -42,6 +65,8 @@ export async function visibleSheet(page,link) {
     tab?.click();
   });
   await page.waitForFunction(()=>document.body.innerText.includes('Geplantes Datum'),{timeout:8000});
+  // Roster cells can mount after the score. Do not start a second request.
+  await page.waitForFunction(()=>/(Schiedsrichter|Linienrichter|HSR|LSR|Linesman|Referee)/i.test(document.body.innerText),{timeout:1800}).catch(()=>{});
   if(RefProScheduleData.gameLink(page.url())?.id!==target.id)return null;
   const text=await page.evaluate(()=>{
     // The widget lays out score cells inline. innerText alone combines e.g.
@@ -61,22 +86,21 @@ export async function visibleSheet(page,link) {
       const raw=compact(lines.slice(end+2,date).join(''));
       if(raw.includes('Spielstand'+values.join('')))scores.push(values);
     }
-    if(scores.length>1)return '';
+
     const output=lines.slice(end-2,end+2);
     if(scores.length===1)output.push('Spielstand',...scores[0]);
     else {
       const j=lines.indexOf('Spielstand',end);
-      if(j<end||j>=date)return '';
-      output.push(...lines.slice(j,Math.min(date,j+6)));
+      if(!scores.length && j>end && j<date)output.push(...lines.slice(j,Math.min(date,j+6)));
     }
     // Only the fields used for this assignment leave the page context.
-    for(let i=date;i<lines.length;i++){
-      const field=/^(Geplantes Datum|Geplante Uhrzeit|Ort|Spielort|Eishalle|(?:[1-4]\.\s*)?(?:Schiedsrichter|Hauptschiedsrichter|Linienrichter|HSR|LSR|LR)(?:\s+[1-4])?)(?:\s*:\s*(.*))?$/i.exec(lines[i]);
+    for(let i=end+2;i<lines.length;i++){
+      const field=/^(Geplantes Datum|Geplante Uhrzeit|Ort|Spielort|Eishalle|(?:[1-4]\.\s*)?(?:Schiedsrichter|Hauptschiedsrichter|Linienrichter|HSR|LSR|LR|Referee|Head Referee|Linesman|Linesperson)(?:\s*#?\s*[1-4]\.?)?)(?:\s*:\s*(.*))?$/i.exec(lines[i]);
       if(field && (field[2] || lines[i+1]))output.push(field[1],field[2] || lines[i+1]);
     }
     return output.join('\n');
   });
-  return readSheet(text,target.url);
+  return readSheet(text,target.url) || (allowRoster ? readRoster(text,target.url) : null);
 }
 export async function browserSheet(env,link) {
   const {default:puppeteer}=await import('@cloudflare/puppeteer');
@@ -94,7 +118,7 @@ export async function browserSheet(env,link) {
         ['document','script','fetch','xhr','stylesheet'].includes(req.resourceType());
       (allow?req.continue():req.abort()).catch(()=>{});
     });
-    try{return await visibleSheet(page,link)}
+    try{return await visibleSheet(page,link,true)}
     finally{if(denied)throw Error('REPORT_DENIED')}
   } finally {await browser.close();}
 }

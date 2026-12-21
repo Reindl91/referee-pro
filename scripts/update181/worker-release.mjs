@@ -36,7 +36,7 @@ function preserve(resources,enabled){
 }
 export async function provision({api,env,code,checkHead,checkInstallation}){
  requireOk(env.APPROVED_SHA===env.GITHUB_SHA && /^[a-f0-9]{40}$/.test(env.GITHUB_SHA) && code.length>0);
- const message='RefPro 0.18.1 '+env.GITHUB_SHA+' '+digest(code);
+ const message='RefPro 0.19.0 '+env.GITHUB_SHA+' '+digest(code);
  const current=async()=>{
    const v=(await api('/deployments')).deployments[0].versions;
    requireOk(v.length===1 && v[0].percentage===100 && valid(v[0].version_id));

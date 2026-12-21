@@ -373,6 +373,16 @@ test('Excel history links independently from final and crew, protects settlement
  assert.equal(await rpc('enrich',{body:{p_user:id,p_revision:before.revision,p_changes:{local:{
    officialId15:gid,officialKey17:g.officialKey17,officialImportLink17:report,home:'Other',km:0,fee:1,notes:'lost',paid:false}}}}),0);
  assert.deepEqual(await fixture(),before);
+ // Send the roster alone, with an empty archive and an unusable period table.
+ const locked={...g,resultManual15:true};
+ for(const k of ['crewSource181','colleagues','officialRole181'])delete locked[k];
+ await pg.query("update rp17_private.workspaces set snapshot=jsonb_set(snapshot,'{db,games,0}',$1::jsonb),revision=revision+1",[locked]);
+ const sheets={fetch:async url=>url.endsWith('sheet')?
+   Response.json({game:{id:gid,date,report,home:row.home,away:row.away,officials:roster,rosterOnly:true}}):
+   Response.json({games:[],windows:[]})};
+ assert.equal((await backfill(sheets,rpc,now,true)).changed,1);
+ assert.deepEqual((await fixture()).snapshot.db.games[0],{...locked,crewSource181:g.crewSource181,colleagues:g.colleagues,officialRole181:g.officialRole181});
+ assert.equal((await backfill(sheets,rpc,now,true)).changed,0);
 });
 
 test('historic result without a location uses official sheet site, rejects wrong venue, stores no names in location cache',async()=>{
@@ -476,4 +486,55 @@ test('one verified canonical report fills roles for a linked import without cloc
    patch=body.p_changes.old;return 1;
  },Date.UTC(2026,11,21),true);
  assert.equal(requests,1);assert.equal(patch.officialRole181,'LSR');assert.equal(patch.colleagues,'HSR Elli Test');
+});
+
+test('0.19 independent report queue fills an already settled game without a usable score table',async()=>{
+ const {backfill}=await import('../worker/backfill181.mjs');
+ const {readRoster}=await import('../worker/report181.mjs');
+ const id=crypto.randomUUID(),report='https://deb-online.live/spielbericht/?gameId='+id;
+ const text=['3:2','Heim','Spiel beendet','Gast','Geplantes Datum','10.11.26','HSR1: Test, Elli','2. Linienrichter','Max Person'].join('\n');
+ const sheet=readRoster(text,report);
+ assert.equal(sheet.rosterOnly,true);
+ assert.equal(readRoster(text.replace('Spiel beendet','Läuft'),report),null);
+ assert.equal(readRoster(text.replace('Max Person','Test, Elli'),report),null);
+ const base={id:'old',officialKey17:sheet.key,officialId15:id,date:sheet.date,league:'U17',role:'LSR',home:'Heim',away:'Gast',
+   resultManual15:true,result15:{status:'Beendet',hs:3,as:0,periods:'1:0 · 1:0 · 1:0',source:report},paid:true,fee:71,km:18};
+ async function run(change={},self='Max Person',accounts=true){
+   let writes=[],reads=0;
+   const queue={fetch:async(url,opt)=>{
+     if(url.endsWith('cached'))return Response.json({games:[]});
+     if(url.endsWith('history'))return Response.json({windows:[]});
+     reads++;
+     assert.deepEqual(JSON.parse(opt.body).urls,[report]);
+     return Response.json({game:sheet});
+   }};
+   await backfill(queue,async(path,{body})=>{
+     if(path.endsWith('candidates'))return [{games:[{...base,...change}],reports:accounts,self}];
+     writes.push(body.p_changes.old);return 1;
+   },Date.UTC(2026,11,22),true);
+   assert.ok(reads<=1);
+   return writes;
+ }
+ const crew={officialId15:id,officialKey17:sheet.key,colleagues:'HSR Elli Test',crewSource181:'HSR Elli Test',officialRole181:'LSR'};
+ assert.deepEqual(await run(),[crew]);
+ assert.deepEqual(await run({result15:null,linkedReport:report,imported181:true}),[crew]);
+ assert.deepEqual(await run({result15:null,officialImportLink17:report,imported181:true}),[crew]);
+ for(const g of [{crewKnown:true},{crewManual181:true},{role:'HSR'},{away:'Anderer Verein'},{date:'2026-11-09'},
+   {historyOfficialDismissed17:true},{officialRecheck17:true},{officialId15:crypto.randomUUID()}])assert.deepEqual(await run(g),[]);
+ assert.deepEqual(await run({},'Unbekannt Test'),[]);
+ assert.deepEqual(await run({},'Max Person',false),[]);
+});
+test('0.19 common filters, club identity and shared game detail retain only eligible appearances',()=>{
+ require('../assets/statistics18.js');
+ const groups=RefProStatistics.categories;
+ for(const league of ['DNL','U20','DEB DNL Division 2'])assert.ok(groups({league}).includes('DNL/U20'));
+ for(const league of ['U17','DNL','U15'])assert.ok(groups({league}).includes('Nachwuchs gesamt'));
+ assert.ok(!groups({league:'Oberliga'}).includes('Nachwuchs gesamt'));
+ assert.ok(groups({league:'BEV Bayernliga'}).includes('Bayernliga'));
+ const first={id:'a',officialId15:'one',colleagues:'HSR Sam Beispiel; LSR Test Muster; LSR Test Muster'};
+ const second={...first,id:'b',officialId15:'two',colleagues:'HSR Muster, Test'};
+ const rows=RefProCrew.ranking([first,{...first,id:'dup'},second],'Sam Beispiel');
+ assert.equal(rows.length,1);assert.equal(rows[0].count,2);
+ assert.deepEqual(rows[0].games.map(x=>x.game.id),['a','b']);
+ assert.equal(RefProCrew.ranking([first,second],'Sam Beispiel','LSR')[0].games.length,1);
 });

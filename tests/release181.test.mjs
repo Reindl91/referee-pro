@@ -43,7 +43,7 @@ test('a release fails closed on a missing or inactive scheduler, including a Pag
  });
 });
 
-test('0.18.1 release package carries link, results, EasyRef policy and only the intended production API binding', async(t)=>{
+test('0.19.0 release package carries link, results, EasyRef policy and only the intended production API binding', async(t)=>{
  const {build}=await import('../scripts/update181/build.mjs');
  const {readFile,mkdtemp,rm}=await import('node:fs/promises');
  const {tmpdir}=await import('node:os');
@@ -65,12 +65,12 @@ test('0.18.1 release package carries link, results, EasyRef policy and only the 
    assert.match(fn,/env\.REFPRO_API\.fetch/);assert.doesNotMatch(fn,/REFPRO_API_TEST/);
    const html=await read('index.html');
    for(const name of ['game-link17','official17','schedule17','schedule-data17','features17','auth17']){
-     assert.ok(html.includes(name+'.js?v=0.18.1'),name);
+     assert.ok(html.includes(name+'.js?v=0.19.0'),name);
    }
  }
 });
 
-test('0.18.1 refuses a stale main commit before activation',async()=>{
+test('0.19.0 refuses a stale main commit before activation',async()=>{
  const {assertHead}=await import('../scripts/update181/release.mjs');
  for(const id of [sha,'b'.repeat(40)]){
    const check=assertHead({...env,MAIN_READ_TOKEN:'test'},async()=>Response.json({object:{sha:id}}));
@@ -92,7 +92,7 @@ function workerFixture(scenario){
    const script_runtime={compatibility_date:'2026-02-01',compatibility_flags:['nodejs_compat']};
    return {bindings,script_runtime};
 }
-test('0.18.1 installs the clock exactly once, preserves bindings, rolls back a failed setup and rejects drift',async()=>{
+test('0.19.0 installs the clock exactly once, preserves bindings, rolls back a failed setup and rejects drift',async()=>{
  const {provision,cron}=await import('../scripts/update181/worker-release.mjs');
  for(const scenario of ['normal','bad-binding','clock-failed','racing','changed-namespace','missing-secret']){
    const base=crypto.randomUUID(),id=crypto.randomUUID(),other=crypto.randomUUID();
@@ -180,7 +180,7 @@ test('custom domain smoke checks reject an old PWA, stale code or disabled resul
  t.after(()=>rm(folder,{recursive:true,force:true}));
  const publishable='sb_publishable_isolated';
  const site=await build(join(folder,'live'),{publishable,commit:sha,statistics:true});
- for(const failure of ['','/sw.js','/assets/game-link17.js','/assets/admin17.js','/assets/history-match17.js','/api/refpro/results-ready','/version.json']){
+ for(const failure of ['','/sw.js','/assets/release18.css','/assets/clubs17.js','/assets/crew181.js','/assets/game-link17.js','/assets/admin17.js','/assets/history-match17.js','/api/refpro/results-ready','/version.json']){
    const request=async (url,options)=>{
      assert.equal(url.origin,'https://ref-pro.de');
      assert.equal(options.redirect,'error');
@@ -188,7 +188,7 @@ test('custom domain smoke checks reject an old PWA, stale code or disabled resul
      if(url.pathname==='/api/refpro/results-ready')return Response.json({ready:true,calendar:false});
      return new Response(await readFile(join(site.pages,url.pathname==='/'?'index.html':url.pathname)));
    };
-   const result=verifySite('https://ref-pro.de',{...env,STATISTICS:'enabled',REFPRO_PUBLISHABLE:publishable},site,'0.18.1',false,request);
+   const result=verifySite('https://ref-pro.de',{...env,STATISTICS:'enabled',REFPRO_PUBLISHABLE:publishable},site,'0.19.0',false,request);
    if(failure)await assert.rejects(result);
    else assert.equal(await result,true);
  }

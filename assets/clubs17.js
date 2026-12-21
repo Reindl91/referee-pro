@@ -432,7 +432,7 @@ globalThis.RefProClubs = (() => {
   }
 
   let statisticsFilters = {};
-  const statsGames = () => RefProStatistics.visibleGames(db.games.filter(game=>active14(game) && (!statFilters.state || state12(game)===statFilters.state)));
+  const statsGames = () => RefProStatistics.completed();
   const attr = value=>esc(JSON.stringify(value));
   function setStatisticsFilter(key, value) {
     if (!['season','org','league','age'].includes(key)) return;
@@ -482,7 +482,7 @@ globalThis.RefProClubs = (() => {
     const games = row.games.slice().sort((a,b)=>String(b.game.date).localeCompare(String(a.game.date)) || String(b.game.time || '').localeCompare(String(a.game.time || '')));
     show('<h2>' + esc(row.name) + '</h2><p>' + row.games.length + ' Spiele · ' + row.home + ' Heim · ' + row.away + ' Gast</p>' +
       summary('Spielzeiten',games.map(({game})=>game.season)) + summary('Ligen',games.map(item=>item.label)) +
-      summary('Funktionen',games.map(({game})=>RefProFees.roleFrom(game.role) || game.role)) +
+      summary('Funktionen',games.map(({game})=>RefProFees.roleFrom(game.role) || game.role || game.officialRole181)) +
       '<h3>Spiele</h3>' + games.map(({game})=>'<div class="row spread"><span>' +
         esc([date(game.date),[game.home,game.away].filter(Boolean).join(' – ') || game.venue || game.city].filter(Boolean).join(' · ')) +
         '</span><button class="secondary" onclick="RP17Features.gameDetails(' + attr(game.id) + ')">Spiel öffnen</button></div>').join('') +
@@ -531,5 +531,5 @@ globalThis.RefProClubs = (() => {
     render();
   }
 
-  return {list, selectable, norm, resolve, ageOf, squadSources, associate, importVenue, maxLogoBytes, safeLogo, validLogoApproval, validate, permittedLogo, title, scoreboard, statistics, statisticsHome, statisticsAge, statisticsData, statisticsCompetition, setStatisticsFilter, showStatisticsClub, reviewStatistics, editStatisticsHome, saveStatisticsHome, withDefaults};
+  return {list, selectable, norm, resolve, ageOf, squadSources, associate, importVenue, maxLogoBytes, safeLogo, validLogoApproval, validate, permittedLogo, title, scoreboard, statistics, statisticsHome, statisticsAge, statisticsData, statisticsCompetition, clearFilters:()=>{statisticsFilters={}}, setStatisticsFilter, showStatisticsClub, reviewStatistics, editStatisticsHome, saveStatisticsHome, withDefaults};
 })();

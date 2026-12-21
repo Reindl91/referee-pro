@@ -28,6 +28,25 @@ const RP17Reports = (() => {
       summary.missingMinutes && summary.missingMinutes + ' Fahrzeiten fehlen'
     ].filter(Boolean).join(' · ');
   }
+  function monthly(rows,expenses) {
+    const months=new Map();
+    function entry(date){
+      const key=date?.slice(0,7);
+      if(!/^\d{4}-\d{2}$/.test(key))return;
+      if(!months.has(key))months.set(key,{rows:[],expenses:[]});
+      return months.get(key);
+    }
+    for(const row of rows)entry(row.game.date)?.rows.push(row);
+    for(const expense of expenses)entry(expense.date)?.expenses.push(expense);
+    if(!months.size)return '';
+    return '<h2>Monatliche Übersicht</h2><div class="months19">'+[...months.keys()].sort().reverse().map((key,i)=>{
+      const item=months.get(key),s=RefProData.summarize(item.rows,item.expenses);
+      const month=new Intl.DateTimeFormat('de-DE',{month:'long',year:'numeric'}).format(new Date(key+'-01T12:00:00'));
+      return `<details ${i===0?'open':''}><summary>${esc(month)} · ${s.count} Einsätze</summary>
+        <p class="muted">${picker.planning?'Inklusive Planung':'Ist-Werte'}${incomplete(s)?' · Teilsummen':''}</p>
+        ${[['Honorare',s.gross],['Erstattungen',s.reimbursement],['Fahrtkosten',s.travel],['Ausgaben',s.other],['Überschuss',s.net]].map(([label,v])=>'<div class="row spread"><span>'+label+'</span><b>'+euro(v)+'</b></div>').join('')}</details>`;
+    }).join('')+'</div>';
+  }
   function financePanel() {
     const {rows, expenses} = periodData();
     const s = RefProData.summarize(rows, expenses);
@@ -51,7 +70,7 @@ const RP17Reports = (() => {
       metric('Überschuss vor Steuern', euro(s.net)) + metric('Ø Honorar je Einsatz', euro(s.average)) +
       metric('Effektiver Stundenverdienst', s.hourly === null ? '—' : euro(s.hourly) + '/h') +
       '</div><p class="muted">Für den Stundenverdienst zählt die gesamte Abwesenheit einschließlich Fahrt. ' +
-      (incomplete(s) ? '<br>Teilsummen · ' + esc(incomplete(s)) + '.' : '') + '</p>' + financeTable(rows) + '</section>';
+      (incomplete(s) ? '<br>Teilsummen · ' + esc(incomplete(s)) + '.' : '') + '</p>' + monthly(rows,expenses) + financeTable(rows) + '</section>';
   }
 
   function table(headers, rows, className = '') {

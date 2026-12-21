@@ -86,10 +86,8 @@ function patches(pairs,content,now,self){
     if(row.league)patch.officialLeague17=row.league;
     if(crew){
       patch.colleagues=patch.crewSource181=crew;
-      if(g.imported181){
-        const own=row.officials.find(person=>RefProCrew.key(person.name)===RefProCrew.key(self));
-        if(own)patch.officialRole181=own.role;
-      }
+      const own=row.officials.find(person=>RefProCrew.key(person.name)===RefProCrew.key(self));
+      if(own)patch.officialRole181=own.role;
     }
     if(g.imported181){
       patch.officialImportLink17=RefProScheduleData.gameLink(row.report).url;
@@ -131,14 +129,46 @@ export function windowBatch(hints,hour){
   return batch;
 }
 
+function rosterRequests(a,now) {
+  if(!a.reports || !RefProCrew.key(a.self))return [];
+  const unique=new Map();
+  for(const g of a.games){
+    const links=[g.officialImportLink17,g.linkedReport,g.result15?.source].map(RefProScheduleData.gameLink).filter(Boolean);
+    const link=links.find(item=>item.division)||links[0];
+    if(!link)continue;
+    const key='deb-online.live:'+link.id;
+    if(unique.has(key)){unique.set(key,null);continue}
+    const stored=RefProHistoryMatch.localKey(g);
+    if(excluded(g)||g.crewKnown||g.crewManual181||g.colleagues||!g.home||!g.away||
+       (stored && stored!==key) || (g.officialId15 && g.officialId15!==link.id) ||
+       links.some(item=>item.id!==link.id || item.division && item.division!==link.division) ||
+       RefProSchedule.claimed({key,id:link.id},g.id,a.games) ||
+       !(RefProScheduleData.startAt(g)<=now))continue;
+    unique.set(key,{g,link,key});
+  }
+  return [...unique.values()].filter(Boolean);
+}
+
+function rosterPatch(a,request,row,content) {
+  const {g,link,key}=request;
+  if(!row || row.key!==key || row.date!==g.date || !RefProScheduleData.linkMatches(link,row) ||
+     !['home','away'].every(side=>RefProSchedule.teamMatch(g[side],row,side,content)))return;
+  const crew=colleagues(row,g,a.self);
+  const own=row.officials?.find(p=>RefProCrew.key(p.name)===RefProCrew.key(a.self));
+  if(!crew||!own)return;
+  // The protected RPC checks the existing fixture keys on every field,
+  // even when a score or an association is not being updated.
+  return {officialId15:link.id,officialKey17:key,colleagues:crew,crewSource181:crew,officialRole181:own.role};
+}
+
 export async function backfill(queue,call,now,reports=false,storage){
   const rpc=(name,body={})=>call('/rest/v1/rpc/rp181_'+name,{admin:true,body});
   const accounts=await rpc('candidates'), hints=new Map(), dates=new Set();
   if(!accounts.length)return {changed:0};
   const cache=await queue.fetch('https://budget.invalid/official-schedule-cached');
-  if(!cache.ok) throw Error('cache');
-  const feed=RefProScheduleData.feed(await cache.json());
-  if(!feed)throw Error("Invalid schedule");
+  const current=cache.ok && RefProScheduleData.feed(await cache.json());
+  if(!current && !reports)throw Error('cache');
+  const feed=current || {games:[]};
   const base=RefProSchedule.index([feed]);
   for(const {games} of accounts) for(const game of games){
     if(excluded(game) || RefProScheduleData.startAt(game)>now ||
@@ -201,14 +231,20 @@ export async function backfill(queue,call,now,reports=false,storage){
   let changed=0,conflicts=0;
   const counts={missing:0,missingCrew:0,ambiguous:0,windows:windows.length,requested:hints.size,completeWindows:windows.filter(w=>w.scheduleComplete).length,queued:windows.filter(w=>w.state==="queued").length,sheet:"idle"};
   const targets=new Map(), content=RefProClubs.withDefaults({});
-  const selected=accounts.map(a=>({a,pairs:assignments(a.games,index,content,counts,now)}));
+  const selected=accounts.map(a=>({a,pairs:assignments(a.games,index,content,counts,now),
+    pending:reports?rosterRequests(a,now):[],rosters:new Map()}));
+  const pendingUrls=new Set();
+  for(const {pending} of selected)for(const {link} of pending){
+    pendingUrls.add(link.url);
+    targets.set(link.url,null);
+  }
   for(const {a,pairs} of selected) for(const {g,row,fallback,needsSite} of pairs) {
     if(!reports || !a.reports || !RefProCrew.key(a.self) || g.crewKnown && finished(g) && !needsSite)continue;
     if(needsSite || (!g.crewKnown && !row.officials?.length) || fallback || !row.periods)targets.set(row.report,row);
   }
   counts.waitingSheets=targets.size;
   if(reports && targets.size) {
-    const priority=new Set(),linked=new Set();
+    const priority=new Set(),linked=new Set(pendingUrls);
     for(const {pairs} of selected)for(const {g,row} of pairs){
       if(!targets.has(row.report))continue;
       if(g.officialId15 && !g.crewKnown)linked.add(row.report);
@@ -221,7 +257,7 @@ export async function backfill(queue,call,now,reports=false,storage){
     // colleagues and other potential reports. Keep one shared browser request.
     const groups=[new Set([...priority].filter(u=>!linked.has(u))),linked,
       new Set([...targets.keys()].filter(u=>!priority.has(u)&&!linked.has(u)))];
-    const order=[[0,1,2],[1,0,2],[0,2,1],[2,1,0]][hour%4];
+    const order=[[1,0,2],[1,2,0],[0,1,2],[2,1,0]][hour%4];
     const urls=order.flatMap(i=>{
       const list=[...groups[i]].sort();
       const offset=Math.floor(hour/4)%Math.max(1,list.length);
@@ -231,8 +267,17 @@ export async function backfill(queue,call,now,reports=false,storage){
     const result=res.ok ? await res.json() : {};
     counts.sheet=result.reason || 'empty';
     const sheet=RefProScheduleData.row(result.game);
-    if(sheet?.status==='Beendet' && urls.some(url=>RefProScheduleData.gameLink(url)?.url===sheet.report)){
-      counts.sheet='disagreement';
+    const requested=sheet && urls.some(url=>RefProScheduleData.gameLink(url)?.url===sheet.report);
+    if(requested && (sheet.status==='Beendet'||result.game.rosterOnly===true)){
+      for(const {a,pending,rosters} of selected)for(const item of pending){
+        if(item.key!==sheet.key)continue;
+        const patch=rosterPatch(a,item,sheet,content);
+        if(patch)rosters.set(item.g.id,patch);
+        counts.sheet=patch?'confirmed':counts.sheet==='confirmed'?'confirmed':'identity';
+      }
+    }
+    if(sheet?.status==='Beendet' && requested && !result.game.rosterOnly){
+      if(counts.sheet!=='confirmed')counts.sheet='disagreement';
       for(const {a,pairs} of selected)for(const pair of pairs){
         const {row,g}=pair;
         if(!a.reports || sheet.key!==row.key || sheet.report!==RefProScheduleData.gameLink(row.report)?.url || row.date!==sheet.date ||
@@ -257,11 +302,16 @@ export async function backfill(queue,call,now,reports=false,storage){
       }
     }
   }
-  for(const {a,pairs} of selected){
+  for(const {a,pairs,rosters} of selected){
     const patch=patches(pairs,content,now,reports && a.reports?a.self:"");
+    for(const [id,crew] of rosters){
+      if(patch[id] && patch[id].officialKey17!==crew.officialKey17){delete patch[id];continue}
+      patch[id]={...patch[id],...crew};
+    }
     if(!Object.keys(patch).length) continue;
     const n=await rpc('enrich',{p_user:a.user_id,p_revision:a.revision,p_changes:patch});
     if(n===-1) conflicts++; else changed+=n;
   }
+  if(!current)throw Error('cache');
   return {changed,conflicts,...counts};
 }

@@ -166,7 +166,10 @@ async function openProfileGroups(page, ...groups) {
   }
 }
 async function nav(page, name) {
-  await page.locator('#nav').getByRole('button', {name:new RegExp(name,'i')}).click();
+  if (['Profil','Coaching','Regelwerk'].includes(name)) {
+    await page.locator('#nav').getByRole('button',{name:'Mehr'}).click();
+    await page.locator('#main .menu19').filter({hasText:new RegExp(name,'i')}).click();
+  } else await page.locator('#nav').getByRole('button', {name:new RegExp(name,'i')}).click();
   if (name === 'Profil') await openProfileGroups(page,'personal','calendar','travel','billing','assignments','routes','app','account');
 }
 const clickConfirm = page => page.on('dialog', dialog => dialog.accept());
@@ -2087,7 +2090,7 @@ test('keeps optional setup skippable and private settings collapsed on phone and
     await visible(wizard.getByText('Schritt 2 von 3'));
     await wizard.getByRole('button',{name:'Jetzt ohne weitere Angaben starten'}).click();
     await wizard.waitFor({state:'hidden'});
-    await page.locator('#nav').getByRole('button',{name:/Profil/}).click();
+    await page.locator('.rp18-header').getByRole('button',{name:'Mein Profil'}).click();
     assert.equal(await page.locator('[data-settings-group][open]').count(),0);
     await openProfileGroups(page,'calendar');
     assert.equal(await page.getByLabel('Persönlicher EasyRef-Link (optional)').inputValue(),'Link gespeichert');
@@ -2112,7 +2115,7 @@ test('keeps optional setup skippable and private settings collapsed on phone and
     await desktop.route('https://ltvfbktnretrccmqotbv.supabase.co/**',fixture.intercept);
     const other = await desktop.newPage();
     await login(other,url,'a');
-    await other.locator('#nav').getByRole('button',{name:/Profil/}).click();
+    await other.locator('.rp18-header').getByRole('button',{name:'Mein Profil'}).click();
     await waitSynced(other);
     await openProfileGroups(other,'personal');
     assert.equal(await other.getByLabel('Name',{exact:true}).inputValue(),'Mara Beispiel');

@@ -39,6 +39,7 @@ test('private demonstration · widgets, calendar, library, usage, installed offl
   await page.getByText('Nächster Einsatz',{exact:true}).waitFor();
   const calendar=await page.evaluate(()=>calendarRows17('BEGIN:VCALENDAR\nBEGIN:VEVENT\nUID:demo181\nDTSTART:20261013T180000\nSUMMARY:Heim - Gast\nDESCRIPTION:Liga: DEB Oberliga\\nHSR: Eva Beispiel\nEND:VEVENT\nEND:VCALENDAR')[0]);
   assert.equal(calendar.league,'DEB Oberliga');assert.equal(calendar.colleagues,'HSR Eva Beispiel');assert.notEqual(calendar.role,'Hauptschiedsrichter');
+  await page.locator('#nav').getByRole('button',{name:'Mehr'}).click();
   await page.getByRole('button',{name:/Regelwerk/}).first().click();
   const library=page.locator('#rp-private-library');
   await library.locator('input[type=search]').fill('mueller');
@@ -50,7 +51,7 @@ test('private demonstration · widgets, calendar, library, usage, installed offl
   const opened=c.waitForEvent('page');await library.locator('a[target="_blank"]').click();
   const tab=await opened;await tab.waitForLoadState();assert.equal(tab.url(),'https://demo.invalid/v181/version.json');await tab.close();
   await page.getByRole('button',{name:/Statistik/}).first().click();
-  await page.locator('.rp181-crew li').first().waitFor();
+  await page.locator('.rp181-crew .rank19').first().waitFor();
   const stats=page.locator('#rp181-stats');
   await stats.locator('summary').click();
   await stats.locator('input').first().uncheck();
@@ -59,9 +60,25 @@ test('private demonstration · widgets, calendar, library, usage, installed offl
   assert.equal(await page.locator('.rp18-kpi span').first().innerText(),'Honorar · absolviert');
   assert.deepEqual(await page.evaluate(()=>db.profile.stats181),{order:[0,2,1,3,4,5,6,7,8],hidden:[0]});
   assert.deepEqual(await page.evaluate(()=>db.profile.home181.hidden),[0]);
-  assert.equal(await page.locator('.rp181-crew li').count(),2);
+  assert.equal(await page.locator('.rp181-crew .rank19').count(),2);
   await page.locator('.rp181-crew select').selectOption('LSR');
-  assert.equal(await page.locator('.rp181-crew li').count(),1);
+  assert.equal(await page.locator('.rp181-crew .rank19').count(),1);
+  await page.locator('.rp181-crew .rank19').first().click();
+  assert.ok(await page.locator('#modal .menu19').count());
+  await page.locator('#modal').getByRole('button',{name:'Schließen',exact:true}).last().click();
+  for(const name of ['Kollegen','Vereine']){
+    await page.locator('.tabs19').getByRole('button',{name,exact:true}).click();
+    for(const category of ['U17','DNL/U20','Nachwuchs gesamt','Oberliga','Bayernliga','Gesamt']){
+      await page.locator('.groups19').getByRole('button',{name:category,exact:true}).click();
+      assert.equal(await page.locator('.groups19 [aria-pressed=true]').textContent(),category);
+      assert.ok(await page.locator('.focus19').isVisible());
+      assert.ok(await page.evaluate(()=>document.documentElement.scrollWidth<=innerWidth+1));
+    }
+  }
+  await page.locator('[data-theme-toggle]').click();
+  assert.equal(await page.evaluate(()=>localStorage.getItem('refpro-theme19')),'light');
+  await page.locator('.rp18-home').click();
+  await page.locator('#rp181-home').waitFor({state:'attached'});
   await checkLinks(page);
   await page.evaluate(async()=>{await navigator.serviceWorker.ready});
   await page.goto(url+'admin/');

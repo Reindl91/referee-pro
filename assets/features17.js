@@ -204,7 +204,7 @@ const RP17Features = (() => {
   }
 
   function reportLink(game, officialOnly = false) {
-    const official = RefProScheduleData.url(game.result15?.source,'report') || RefProScheduleData.url(game.deb16?.source,'report');
+    const official = RefProScheduleData.url(game.result15?.source,'report') || RefProScheduleData.url(game.deb16?.source,'report') || RefProScheduleData.url(game.officialImportLink17,'report');
     const manual = game.resultManual15 && safeURL15(game.result15?.source);
     const url = official || (!officialOnly && manual);
     return url ? '<a class="btn secondary" target="_blank" rel="noopener noreferrer" href="' + esc(url) + '">' +
@@ -231,13 +231,17 @@ const RP17Features = (() => {
     const heading = result && Number.isInteger(result.hs) && Number.isInteger(result.as) ? '' :
       '<h3 class="rp17-club-title rp17-club-detail">' + RP17ClubsFor(game,'game-details') + '</h3>';
     const values = [['Termin',[date(game.date),game.time].filter(Boolean).join(' · ')], ['Spielklasse',RefProAssignments.header(game)],
-      ['Einsatz',[RefProFees.roleFrom(game.role) || game.role,game.system && RefProAssignments.labelSystem(RefProFees.systemFrom(game.system))].filter(Boolean).join(' · ')],
+      ['Einsatz',[RefProFees.roleFrom(game.role) || game.role || game.officialRole181,game.system && RefProAssignments.labelSystem(RefProFees.systemFrom(game.system))].filter(Boolean).join(' · ')],
       ['Honorar',hasNum(game.fee) ? money(game.fee) : 'Offen']];
+    const crew=RefProCrew.parse(game.colleagues);
+    const lineup=crew.length?'<section class="crew19-list"><h3>Schiedsrichterteam</h3>'+
+      (game.officialRole181?'<div class="row spread"><b>Ich</b><span>'+esc(game.officialRole181)+'</span></div>':'')+
+      crew.filter(p=>RefProCrew.key(p.name)!==RefProCrew.key(db.profile.name)).map(p=>'<div class="row spread"><b>'+esc(p.name)+'</b><span>'+esc(p.role)+'</span></div>').join('')+'</section>':'';
     show('<h2>Spieldetails</h2>' + heading + score15(game) + '<dl class="rp17-game-summary">' + values.map(([label,value]) =>
       '<div><dt>' + label + '</dt><dd>' + esc(value || 'Offen') + '</dd></div>').join('') + '</dl>' +
       '<div class="row"><button onclick="editGame(' + key + ')">Bearbeiten</button>' +
       '<button class="secondary" onclick="receipt(' + key + ')">Abrechnung erstellen</button>' + (!result ? reportLink(game) : '') + '</div>' +
-      RefProNavigation.panel(game) + RefProOfficial.details(game) + RefProTime.panel(game) + '<details class="rp17-secondary-actions"><summary>Fahrt und Ausgaben</summary>' +
+      lineup + RefProNavigation.panel(game) + RefProOfficial.details(game) + RefProTime.panel(game) + '<details class="rp17-secondary-actions"><summary>Fahrt und Ausgaben</summary>' +
       RP17Reports.perGame(game) + '</details><details class="rp17-secondary-actions"><summary>Weitere Aktionen</summary><div class="row">' +
       '<button class="secondary" onclick="result15(' + key + ')">Ergebnis bearbeiten</button>' +
       '<button class="secondary" onclick="docs15(' + key + ')">Dokumente</button>' +
@@ -334,7 +338,10 @@ render = () => {
   if (tab === 'Home' || tab === 'Spiele') $('#main').insertAdjacentHTML('beforeend', RP17Setup.panel());
   RP17Setup.ready();
   if (tab === 'Spiele') $('#main').insertAdjacentHTML('beforeend', RP17Features.gamesPanel());
-  if (tab === 'Statistik') $('#main').insertAdjacentHTML('beforeend', RefProVenueStats.panel());
+  if (tab === 'Statistik') {
+    $('#main').insertAdjacentHTML('beforeend', RefProVenueStats.panel());
+    RefProStatistics.layout();
+  }
   if (tab === 'Finanzen') {
     // Replace legacy payment tracking with the direct-at-game income model.
     $('#main').innerHTML = '<h1>Finanzen</h1>' + RP17Reports.financePanel() + RP17Features.expenses() +

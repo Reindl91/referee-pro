@@ -20,7 +20,7 @@ export async function buildConfig(env,request=fetch){
  return config.publishableKey;
 }
 export async function build(output,{demo=false,publishable,statistics=false,easyref=false,commit}={}){
-  const version=demo?'0.18.1-rc.4':'0.18.1';
+  const version=demo?'0.18.1-rc.4':'0.19.0';
   const root=await stageProduction(output,demo?'sb_publishable_demo':publishable,{debLogos:true});
   const pages=join(root,'pages');
   const files=(await readdir(pages,{recursive:true})).sort();
@@ -35,7 +35,7 @@ export async function build(output,{demo=false,publishable,statistics=false,easy
       let text=await readFile(path,'utf8');
       if(['index.html','admin/index.html','assets/admin17.js','assets/beta17.js','assets/profile18.js','sw.js','sw-recovery.html','version.json'].includes(name)){
         text=text.replaceAll('0.18.0',version);
-        if(name.endsWith('index.html'))text=text.replace(/((?:config17|app17|features17|auth17|fees17|easyref17|schedule-data17|schedule17|history-match17|history-review17|official17|statistics18|library17|import-core17|import-workbook17|game-link17|admin17|beta17|home181|crew181)\.(?:css|js)\?v=)[\w.-]+/g,'$1'+version);
+        if(name.endsWith('index.html'))text=text.replace(/((?:release18|profile18|reports17|clubs17|config17|app17|features17|auth17|fees17|easyref17|schedule-data17|schedule17|history-match17|history-review17|official17|statistics18|library17|import-core17|import-workbook17|game-link17|admin17|beta17|home181|crew181)\.(?:css|js)\?v=)[\w.-]+/g,'$1'+version);
       }
       if(name==='version.json' && commit && !demo){
         if(!/^[a-f0-9]{40}$/.test(commit))throw Error('Commit fehlt');
@@ -56,7 +56,7 @@ export async function build(output,{demo=false,publishable,statistics=false,easy
           text+=await readFile(new URL('./demo.js',import.meta.url),'utf8');
         }
       }
-      if(name==='sw.js')text=text.replace('-17-logos-1','-17-logos-1-results-4');
+      if(name==='sw.js')text=text.replace('-17-logos-1','-17-logos-1-results-5');
       if(demo&&name==='sw.js')text=text.replaceAll('refpro-shell-','rp181-demo-shell-');
       if(/sb_secret_[a-zA-Z0-9_-]{12,}|BEGIN (?:PGP )?PRIVATE KEY|REFPRO_API_TEST|ltvfbktnretrccmqotbv/.test(text))throw Error('Invalid output '+name);
       await writeFile(path,text);

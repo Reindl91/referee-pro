@@ -54,20 +54,38 @@ globalThis.RefProCrew=(()=>{
       if(members.size)seen.add(id);
       for(const [k,p] of members){
         if(role&&role!==p.role)continue;
-        const row=stats.get(k)||{name:p.name,count:0,HSR:0,LSR:0,offen:0};
-        row.count++;row[p.role]++;stats.set(k,row);
+        const row=stats.get(k)||{name:p.name,count:0,HSR:0,LSR:0,offen:0,games:[]};
+        row.count++;row[p.role]++;row.games.push({game:g,role:p.role});stats.set(k,row);
       }
     }
     return [...stats.values()].sort((a,b)=>b.count-a.count||a.name.localeCompare(b.name,'de'));
   }
   let filter='';
-  function panel(done){
-    const rows=ranking(done.map(x=>x.game),db.profile.name,filter);
-    const options=[['','Alle Funktionen'],['HSR','Hauptschiedsrichter'],['LSR','Linienrichter'],['offen','Ohne Funktion']];
-    return '<section class="card rp181-crew"><h2>Gemeinsame Einsätze</h2><p class="muted">Es gelten die Saison- und Spielklassenfilter oben. Jedes absolvierte Spiel zählt einmal pro Person.</p>'+
-      '<label>Funktion des Kollegen<select onchange="RefProCrew.select(this.value)">'+options.map(([id,text])=>'<option value="'+id+'" '+(id===filter?'selected':'')+'>'+text+'</option>').join('')+'</select></label>'+
-      (rows.length?'<ol>'+rows.map(r=>'<li><b>'+esc(r.name)+'</b> · '+r.count+' ×<br><small>'+[r.HSR?'HSR '+r.HSR:'',r.LSR?'LSR '+r.LSR:'',r.offen?'ohne Angabe '+r.offen:''].filter(Boolean).join(' · ')+'</small></li>').join('')+'</ol>':
-      '<p>Noch keine passenden Einsätze. Trenne unter „Kollegen“ mehrere Namen mit Semikolon.</p>')+'</section>';
+  function details(index){
+    const row=ranking(RefProStatistics.completed(),db.profile.name,filter)[index];
+    if(!row)return;
+    const entries=row.games.slice().sort((a,b)=>String(b.game.date).localeCompare(String(a.game.date)));
+    show(`<h2>${esc(row.name)}</h2><p>Gemeinsame Einsätze · ${row.count}</p>`+
+      entries.map(({game:g,role})=>`<button class="menu19" onclick="RP17Features.gameDetails(${esc(JSON.stringify(g.id))})">
+        <b>${esc(role)}</b><span>${esc([g.home,g.away].filter(Boolean).join(' – ')||g.venue||g.city||'Spiel')}
+        <small>${esc([date(g.date),g.league,g.officialRole181||g.role].filter(Boolean).join(' · '))}</small></span><span>›</span></button>`).join('')+
+      '<button class="secondary" onclick="closeModal()">Schließen</button>');
   }
-  return {key,teammates,calendar,ranking,parse,panel,select:value=>{filter=value;render();document.querySelector('.rp181-crew')?.scrollIntoView()}};
+  function panel(done){
+    const games=done.map(x=>x.game);
+    const rows=ranking(games,db.profile.name,filter);
+    const assigned=games.filter(g=>parse(g.colleagues).some(p=>key(p.name)!==key(db.profile.name)));
+    const options=[['','Alle Funktionen'],['HSR','Hauptschiedsrichter'],['LSR','Linienrichter'],['offen','Ohne Funktion']];
+    return `<section class="rp181-crew pair19" id="crew19"><div class="card"><h2>Gemeinsame Einsätze</h2>
+      <label>Funktion des Kollegen<select onchange="RefProCrew.select(this.value)">${options.map(([id,text])=>'<option value="'+id+'" '+(id===filter?'selected':'')+'>'+text+'</option>').join('')}</select></label>
+      ${rows.length?rows.map((r,i)=>`<button class="rank19" onclick="RefProCrew.details(${i})">
+        <span class="initial19">${esc(r.name.split(/\s+/).slice(0,2).map(p=>p[0]).join(''))}</span>
+        <span>${esc(r.name)}<small>${[r.HSR?'HSR '+r.HSR:'',r.LSR?'LSR '+r.LSR:'',r.offen?'ohne Angabe '+r.offen:''].filter(Boolean).join(' · ')}</small></span>
+        <strong>${r.count}</strong></button>`).join(''):'<p>Noch keine passenden Einsätze.</p>'}
+      </div><div class="card"><h2>Vollständigkeit</h2>
+      ${RefProShell.progress('Spiele mit Kollegen',assigned.length,games.length)}
+      <p class="muted">Jeder gemeinsame Einsatz zählt einmal. Wähle einen Namen, um die Spiele zu sehen.</p>
+      <button class="stat-link" onclick="RefProShell.past()">Spielberichte ansehen ›</button></div></section>`;
+  }
+  return {key,teammates,calendar,ranking,parse,panel,details,reset:()=>{filter=""},select:value=>{filter=value;render();document.querySelector('.rp181-crew')?.scrollIntoView()}};
 })();
