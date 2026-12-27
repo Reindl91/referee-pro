@@ -679,6 +679,7 @@ async function refreshBrowserSchedule(storage, env, previous, now, settings, pri
     incomplete:Boolean(issues[url]) || matches.length > feed.games.length, ...windows.get(url)}));
   const nextJobs = jobs(sources,matches);
   return storeSchedule(storage, previous, feed, {configured, sources, results, failed, issues, upstream, checked:now, lastMode:mode,
+    lastReadHadResults:mode==='results' || combined,
     pendingResults:feed.games.filter(eligibleResult).length,
     completedResults:feed.games.filter(game=>game.status==='Beendet' && !missingFinal(game)).length,
     nextResultsAt:nextJobs.find(job=>job.mode==='results')?.due ?? null,
@@ -1325,7 +1326,8 @@ export class Budget {
           const latest=await this.storage.get('schedule:info');
           const auth=await this.storage.get('results:backfill');
           const saved=await this.storage.get('results:autoSave');
-          if(latest?.lastMode==='results' && latest.checked> (info.checked??0) &&
+          const receivedResults=latest?.lastReadHadResults ?? (latest?.lastMode==='results');
+          if(receivedResults && latest.checked> (info.checked??0) &&
              auth?.ok && auth.at>Date.now()-75*60000 && auth.revision===this.env.REFPRO_VERSION?.id &&
              !(saved?.ok===false && saved.at>=auth.at)){
             await this.enrich(false);
