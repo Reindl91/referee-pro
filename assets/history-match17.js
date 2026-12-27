@@ -82,7 +82,16 @@ globalThis.RefProHistoryMatch = (() => {
         local.level && other.level && local.level !== other.level ||
         local.phase.length && other.phase.length && !local.phase.some(phase=>other.phase.includes(phase))) return null;
     const teamCount = ['home','away'].filter(side=>known(game[side])).length;
-    if (['home','away'].some(side=>known(game[side]) && !RefProSchedule.teamMatch(game[side],row,side,content))) return null;
+    const mismatch=['home','away'].some(side=>known(game[side]) && !RefProSchedule.teamMatch(game[side],row,side,content));
+    // A clipped team label is only a hint. Require confirmation on the
+    // individual sheet before using it, even for an otherwise complete archive.
+    const shortLabel=mismatch && game.imported181 && teamCount===2 && where>0 &&
+      ['home','away'].every(side=>{
+        const local=norm(game[side]), full=norm(row[side]);
+        return local.length>=4 && (contains(full,local)||full.startsWith(local)) &&
+          !contains(norm(row[side==='home'?'away':'home']),local);
+      });
+    if(mismatch&&!shortLabel)return null;
     const requestedNumber = known(game.number) && !exact ? numberKey(game.number) : '';
     const reported = numberKey(row.number);
     if (requestedNumber && reported && requestedNumber !== reported) return null;
@@ -108,7 +117,7 @@ globalThis.RefProHistoryMatch = (() => {
     }
     const score = (exact ? 200 : 0) + (sameNumber ? 70 : 0) + teamCount*25 + where*12 + (sameClass ? 12 : 0) +
       (difference === 0 ? 20 : difference !== null ? 12-difference : 0);
-    return {row,score,exact,likelyHome,knownPair:teamCount===2 && sameClass,missingSite:Boolean(missingSite),siteClass:where>0 && sameClass,
+    return {row,score,exact,likelyHome,shortLabel,knownPair:teamCount===2 && sameClass,missingSite:Boolean(missingSite),siteClass:where>0 && sameClass,
       bothHere:where>0 && sameClass && teamCount===2,independent:sameNumber && (where || teamCount || difference===0) ||
       teamCount === 2 && difference === 0 || where === 2 && sameClass && difference === 0,
       archiveEvidence:(where > 0 && sameClass && (!time || difference === 0) || teamCount === 2 && (!time || difference === 0))};
@@ -139,6 +148,7 @@ globalThis.RefProHistoryMatch = (() => {
         .sort((a,b)=>Number(b.likelyHome)-Number(a.likelyHome)).map(v=>v.row)};
     if (second && !(top.independent && top.score-second.score>=55)) return {state:'ambiguous',choices:options.slice(0,12).map(item=>item.row),
       sheetChoices:options.filter(v=>v.siteClass).map(v=>v.row)};
+    if(top.shortLabel)return {state:'review',choices:[top.row],sheetEvidence:true};
     const coveredMatch = index.coveredKeys.has(top.row.key) || archived && window.games.some(row=>row.key===top.row.key);
     const completeSchedule=(window?.scheduleComplete===true || window?.resultsComplete===true && top.row.status==='Beendet') &&
       window.games.some(row=>row.key===top.row.key && row.date===game.date);

@@ -11,7 +11,7 @@ const publicSite='https://ref-pro.de';
 async function get(request,url,token){
  const r=await request(url,{method:'GET',redirect:'error',cache:'no-store',signal:AbortSignal.timeout(12000),
    headers:token?{Authorization:'Bearer '+token}:{}});
- must(r.ok);
+ if(!r.ok)throw Object.assign(new Error('access'),{http:r.status});
  return r;
 }
 export async function access(env,request=fetch,progress=()=>{}){
@@ -28,7 +28,10 @@ export async function access(env,request=fetch,progress=()=>{}){
  };
  progress('Pages');
  const p='/pages/projects/ref-pro';
- const old=project(await api(p,env.PAGES_TOKEN));
+ const pages=await api(p,env.PAGES_TOKEN);
+ progress('Pages-Konfiguration');
+ const old=project(pages);
+ progress('Pages-Bereitstellung');
  const detail=await api(p+'/deployments/'+old.id,env.PAGES_TOKEN);
  must(detail.uses_functions===true && detail.aliases?.includes(publicSite) &&
     detail.services?.REFPRO_API?.service==='refpro-api' && !detail.services?.REFPRO_API_TEST);
@@ -62,5 +65,8 @@ if(process.argv[1] && resolve(process.argv[1])===fileURLToPath(import.meta.url))
  try{
   await access(process.env,fetch,x=>{phase=x});
   console.log('Lesezugriffe und Versionsabgleich erfolgreich. Keine Änderungen durchgeführt.');
- }catch{console.error('Vorprüfung gestoppt – '+phase);process.exitCode=1}
+ }catch(error){
+  // Never attach response text, request details, or authorization values.
+  const status=Number.isInteger(error?.http)&&error.http>=400&&error.http<=599?' HTTP '+error.http:'';
+  console.error('Vorprüfung gestoppt – '+phase+status);process.exitCode=1}
 }
