@@ -30,11 +30,12 @@ function identity(input, source) {
   const raw = input.report || input.source || '';
   const supplied = data.url(typeof raw === 'string' && raw.startsWith('/spielbericht/') ? 'https://deb-online.live' + raw : raw, 'report');
   const report = supplied && new URL(supplied);
-  const reportId = report && report.searchParams.get('gameId');
+  const published = data.gameLink(supplied);
+  const reportId = published?.id || report && report.searchParams.get('gameId');
   const id = String(input.id || input.gameId || reportId || '');
   if (reportId && reportId !== id) return null;
   const configuredDivision = new URL(source.url).searchParams.get('divisionId');
-  const reportDivision = report && report.searchParams.get('divisionId');
+  const reportDivision = published?.division || report && report.searchParams.get('divisionId');
   if (configuredDivision && [input.divisionId,reportDivision].some(division=>division && String(division)!==configuredDivision)) return null;
   const division = configuredDivision || input.divisionId;
   const derived = /^\d+$/.test(division ?? '') && /^[0-9a-f]{8}(?:-[0-9a-f]{4}){3}-[0-9a-f]{12}$/i.test(id) ?
@@ -133,7 +134,7 @@ export function mergeLegacyGames(previous, incoming) {
   for (const row of incoming) {
     const old = games.get(row.key);
     if (!old) { games.set(row.key, row); continue; }
-    const finished = old.status === 'Beendet' && row.status !== 'Beendet';
+    const finished = old.status === 'Beendet' && (row.status !== 'Beendet' || row.hs==null || row.as==null);
     const end = finished ? old : row;
     const sameScore = end.hs === old.hs && end.as === old.as;
     games.set(row.key, {...old, ...row, hs:end.hs, as:end.as, status:end.status,

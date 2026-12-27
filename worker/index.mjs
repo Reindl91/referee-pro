@@ -1,5 +1,5 @@
 import {backfill} from './backfill181.mjs';
-import {browserSheet} from './report181.mjs';
+import {browserSheet,browserCompetition} from './report181.mjs';
 import {contact} from './contact18.mjs';
 import '../assets/schedule-data17.js';
 import '../assets/address17.js';
@@ -342,6 +342,17 @@ async function legacyDeb(mode, target, env, user, settings, onRequest) {
     if (target) upstream.searchParams.set('url', target);
     started = true;
     onRequest?.();
+    // The supported public portal combines schedules and scores in one division
+    // view. Use the same lease and reservation, never retry another origin.
+    if(env.DEB_SCHEDULE_SOURCES==='default' && resultsEnabled(env) &&
+       (mode==='results'||mode==='schedule') && user.id===sharedScheduleAccount &&
+       defaultDebSources.sources.some(s=>s.url===target)){
+      try{return await browserCompetition(env,target)}
+      catch(error){
+        if(error.message==='REPORT_DENIED')throw new ServiceError(403,'Quelle gesperrt.',86400,'UPSTREAM_AUTH');
+        throw new ServiceError(502,'Spielplan konnte nicht geprüft werden.',3600,'DEB_FORMAT');
+      }
+    }
     const data = await upstreamJson(upstream, {
       headers: {Authorization: 'Bearer ' + env.DEB_UPSTREAM_TOKEN}, signal: AbortSignal.timeout(50_000)
     }, 'Der DEB-Worker', {browserBacked: true});
@@ -598,12 +609,13 @@ async function refreshBrowserSchedule(storage, env, previous, now, settings, pri
   const key = mode === 'results' ? 'results:' + source.url : source.url;
   const current = stored.filter(game => game.scheduleSource === source.url);
   const parsing = {};
-  let incoming, attempted=false, upstream = snapshot.upstream;
+  let incoming, combined=false, attempted=false, upstream = snapshot.upstream;
   try {
     if (!settings.queueLimit) throw new ServiceError(429, 'Die gemeinsame DEB-Warteschlange ist pausiert.', retrySeconds(nextUtcDay(now)), 'DEB_QUEUE_LIMIT');
     const raw = await legacyDeb(mode, source.url, env, {id:sharedScheduleAccount}, settings,()=>{attempted=true});
     upstream = {reachability:'reachable', authentication:'confirmed', checkedAt:Date.now(), version:/^[\w.-]{1,60}$/.test(raw.version ?? '') ? raw.version : ''};
     incoming = legacyFixtures(raw, source, current, mode === 'results', parsing);
+    combined=raw.portal===true && incoming?.some(row=>row.status==='Beendet'&&row.periods);
     if (!incoming) throw new ServiceError(502, 'Die Antwort enthielt keine lesbaren Spiele für diesen Wettbewerb.', 3600, 'DEB_FORMAT');
   } catch (error) {
     if(attempted && mode==='results')await recordResult(storage,error.code || 'DEB_READ');
@@ -626,20 +638,24 @@ async function refreshBrowserSchedule(storage, env, previous, now, settings, pri
       message:error instanceof ServiceError ? error.message : 'Abruf konnte nicht abgeschlossen werden.'};
     return persistScheduleError(storage, {...snapshot, configured, failed, issues, upstream, lastHistory:false,lastAttempt:now, expires:now + spacing});
   }
-  if(attempted && mode==='results')await recordResult(storage,parsing.rejected?'DEB_PARTIAL':null);
+  if(attempted && (mode==='results'||combined))await recordResult(storage,parsing.rejected?'DEB_PARTIAL':null);
   const historicalSource=nextJob.history ? source : catalog.find(item=>item.url===source.url);
-  if (historicalSource) await storeArchive(storage,historicalSource,mode,now,incoming,{partial:parsing.rejected>0,warm:automatic && !nextJob.history});
+  if (historicalSource) await storeArchive(storage,historicalSource,mode,now,incoming,{combined,partial:parsing.rejected>0,warm:automatic && !nextJob.history});
   // Old seasons are never fed into the rolling window. A demand for an active
   // competition can also satisfy its regular scheduled refresh.
   if (nextJob.history && !plan.sources.some(item=>item.url===source.url))
     return persistScheduleError(storage,{...snapshot,configured,upstream,lastHistory:true,lastAttempt:now,expires:now+spacing});
   delete failed[key];
   delete issues[key];
-  if (mode === 'schedule') await rememberOfficialVenues(env,incoming);
+  if (mode === 'schedule' || combined) await rememberOfficialVenues(env,incoming);
   if (parsing.rejected) issues[key] = {at:now, code:'DEB_PARTIAL', message:parsing.rejected + ' widersprüchliche oder unlesbare Zeilen übersprungen.'};
   const sources = {...checked};
   if (mode === 'results') results[source.url] = now;
   else sources[source.url] = now;
+  if(combined&&!parsing.rejected){
+    sources[source.url]=results[source.url]=now;
+    for(const k of [source.url,'results:'+source.url]){delete failed[k];delete issues[k]}
+  }
   const incomingKeys = new Set(incoming.map(game => game.key));
   const keep = current.filter(game => mode === 'results' || parsing.rejected || game.date <= today || incomingKeys.has(game.key));
   const sourceRetention = Math.max(scheduleRetention, refreshPeriod + 3 * legacyDay);

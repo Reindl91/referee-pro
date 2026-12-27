@@ -125,7 +125,13 @@ async function readArchive(storage,groups,now,queue,dates) {
     const bounds = requested.filter(entry=>!entry.schedule?.partial && !entry.results?.partial && entry.from && entry.to);
     const from = bounds.map(entry=>entry.from).sort().at(0);
     const to = bounds.map(entry=>entry.to).sort().at(-1);
-    output.push({key:window.key,games,
+    // A full, fresh portal listing for a division is narrower than
+    // complete coverage of the whole age group. Keep that boundary explicit.
+    const completeDivisions=truncated?[]:sources.filter(source=>{
+      const entry=entries[jobKey(source)];
+      return ['schedule','results'].every(m=>entry?.[m]?.portal && !entry[m].partial && !entry[m].error && due(entry,m,now)>now);
+    }).map(source=>source.url);
+    output.push({key:window.key,games,...(completeDivisions.length?{completeDivisions}:{}),
       ...(scheduled && !truncated && games.length ? {scheduleComplete:true} : {}),
       ...(concluded && !truncated && games.length ? {resultsComplete:true} : {}),
       state:truncated ? 'unavailable' : pending ? error ? 'error' : 'queued' : error ? 'error' :
@@ -206,6 +212,10 @@ export async function storeArchive(storage, source, mode, now, games, outcome = 
         }
       }
       entry[mode]={at:now, partial:Boolean(outcome.partial || !months.size)};
+      if(outcome.combined){
+        entry[mode].portal=true;
+        entry[mode==='results'?'schedule':'results']={...entry[mode]};
+      }
     }
     await tx.put(stateKey,entries);
   });

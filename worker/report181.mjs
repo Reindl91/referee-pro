@@ -1,3 +1,4 @@
+import {visiblePortalReport,visibleCompetition} from './portal190.mjs';
 import '../assets/schedule-data17.js';
 
 // The score header of a completed game can include its decision.
@@ -128,7 +129,17 @@ export async function visibleSheet(page,link,allowRoster=false) {
   });
   return readSheet(text,target.url) || (allowRoster ? readRoster(text,target.url) : null);
 }
-export async function browserSheet(env,link) {
+export function browserSheet(env,link) {
+  const url=RefProScheduleData.reportHref(link);
+  if(!url)throw Error('report');
+  return withPage(env,url,page=>url.includes('?hl_div=')?visiblePortalReport(page,link):visibleSheet(page,link,true));
+}
+export function browserCompetition(env,target) {
+  const division=new URL(target).searchParams.get('divisionId');
+  if(!/^\d{1,15}$/.test(division))throw Error('division');
+  return withPage(env,'https://deb-online.live/?hl_div='+division,page=>visibleCompetition(page,target));
+}
+async function withPage(env,link,read) {
   const {default:puppeteer}=await import('@cloudflare/puppeteer');
   const browser=await puppeteer.launch(env.BROWSER);
   try {
@@ -144,7 +155,7 @@ export async function browserSheet(env,link) {
         ['document','script','fetch','xhr','stylesheet'].includes(req.resourceType());
       (allow?req.continue():req.abort()).catch(()=>{});
     });
-    try{return await visibleSheet(page,link,true)}
+    try{return await read(page)}
     finally{if(denied)throw Error('REPORT_DENIED')}
   } finally {await browser.close();}
 }

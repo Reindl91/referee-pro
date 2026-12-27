@@ -90,10 +90,15 @@ globalThis.RefProSchedule = (() => {
         if (feed.coverage && row.date >= feed.coverage.from && row.date <= feed.coverage.to) coveredKeys.add(row.key);
         if (feed.officialRolling) rollingKeys.add(row.key);
         const existing = byKey.get(row.key);
+        // A friendly is listed under both participating groups. The division
+        // is navigation context only when both public test IDs agree.
+        const test = existing && RefProScheduleData.gameLink(row.report)?.test;
+        const shared = test && test===RefProScheduleData.gameLink(existing.report)?.test &&
+          ['time','venue','hs','as','periods','overtime','shootout'].every(k=>existing[k]===row[k]);
         const disagreement = existing && (existing.date !== row.date ||
           ['home','away'].some(side => canonical(existing[side]) !== canonical(row[side])) ||
           competition(existing) !== competition(row) ||
-          ['org','age','division'].some(field => existing[field] && row[field] && canonical(existing[field]) !== canonical(row[field])));
+          (shared ? ['org','age'] : ['org','age','division']).some(field => existing[field] && row[field] && canonical(existing[field]) !== canonical(row[field])));
         if (disagreement) {
           const dated = conflicts.get(row.key) || [existing];
           dated.push(row);
@@ -266,8 +271,10 @@ globalThis.RefProSchedule = (() => {
     // Corrections require the same official ID, a newer trusted response and a complete result.
     // Previously entered scores without provenance remain untouched on disagreement.
     const existing = game.result15;
+    const sameReport=existing?.source && row.report && RefProScheduleData.reportHref(existing.source)===
+      RefProScheduleData.reportHref(row.report) && RefProScheduleData.gameLink(row.report)?.id===row.id;
     const sameOfficial = existing?.id===row.id && game.officialId15===row.id &&
-      Boolean(RefProScheduleData.url(existing.source,'report')) && existing.source===row.report;
+      Boolean(RefProScheduleData.url(existing.source,'report')) && (existing.source===row.report || sameReport);
     const newer = Number(fee?.checked)>Date.parse(existing?.checked);
     const changedFinal = existing?.status==='Beendet' && Number.isInteger(existing.hs) && Number.isInteger(existing.as) &&
       (existing.hs!==row.hs || existing.as!==row.as);
@@ -281,7 +288,7 @@ globalThis.RefProSchedule = (() => {
       const old = game.result15?.hs === row.hs && game.result15?.as === row.as ? game.result15 : {};
       const result = {id:row.id, status:row.status, hs:row.hs, as:row.as, finish:row.finish || old.finish || '',
         periods:row.periods.length >= (old.periods?.length ?? 0) ? row.periods : old.periods,
-        overtime:row.overtime || old.overtime || '', shootout:row.shootout || old.shootout || '', source:row.report || old.source || '',
+        overtime:row.overtime || old.overtime || '', shootout:row.shootout || old.shootout || '', source:sameReport?existing.source:row.report || old.source || '',
         officialComplete17:row.complete};
       const {checked, ...previous} = game.result15 ?? {};
       if (!RefProData.equal(result, previous)) next.result15 = {...result, checked:new Date(fee?.checked || Date.now()).toISOString()};

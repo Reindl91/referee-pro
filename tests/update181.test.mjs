@@ -580,3 +580,38 @@ test('German decisions retain exactly three periods and a separate decider',()=>
    assert.equal(row.periods,'1:0 · 0:1 · 0:0');assert.equal(row[field],'1:0');
  }
 });
+
+test('Public portal links, decisions and independent named officials',async()=>{
+  const {fixture,parsePortalReport}=await import('../worker/portal190.mjs');
+  const id='12345678-1234-1234-1234-123456789abc';
+  const base='https://deb-online.live/?hl_div=123&hl_game='+id;
+  const url=base+'&hl_test=42';
+  const old='https://deb-online.live/spielbericht/?gameId='+id+'&divisionId=123';
+  assert.equal(RefProScheduleData.reportHref(old),base);
+  assert.equal(RefProScheduleData.gameLink(url).url,url);
+  for(const bad of [url+'&hl_div=1',url+'&redirect=x',base+'#x',base.replace('live/','live.invalid/')])
+    assert.equal(RefProScheduleData.gameLink(bad),null);
+  const raw={id,home:'Heim',away:'Gast',venue:'Stadt - Halle',date:'Sat, 01/08/2026',test:'42',score:'3 : 2',periods:'(1:0,1:1,0:1,0:0,1:0)'};
+  const item=fixture(raw,'123',true);
+  assert.equal(item.shootout,'1:0');
+  assert.equal(item.report,url);
+  assert.equal(fixture({...raw,periods:'(1:0,1:1,0:1,1:0)'},'123',true).overtime,'1:0');
+  assert.equal(fixture({...raw,score:'5 : 2'},'123',true).hs,undefined);
+  assert.equal(fixture({...raw,score:'Cancelled'},'123',true).status,'Abgesagt');
+  const r={url,teams:[raw.home,raw.away],top:'Friendly Final score · Sat, 01/08/2026 · 14:30',score:'3:2',periods:'1:0 | 1:1 | 1:1',
+    labels:[['1. Schiedsrichter','Test, Eva'],['2. Schiedsrichter',''],['1. Linienrichter','Max Muster'],['2. Linienrichter','Tim Beispiel'],['Trainer','Falsche Person']]};
+  const sheet=parsePortalReport(r,url);
+  assert.equal(sheet.officials.length,3);
+  assert.equal(RefProCrew.teammates(sheet,'Muster Max'),'HSR Eva Test; LSR Tim Beispiel');
+  assert.equal(parsePortalReport(r,base),null);
+  assert.equal(parsePortalReport({...r,periods:''},url).rosterOnly,true);
+  for(const people of ['Eva Test','Eva Test, Tom Test']){
+    const report=parsePortalReport({...r,labels:[['Referees:',people],['Linespersons:',people.includes(',')?'Max Muster, Tim Beispiel':'Max Muster']]},url);
+    assert.equal(report.officials.length,people.includes(',')?4:2);
+  }
+  assert.equal(parsePortalReport({...r,labels:[['Referees:','Test, Muster']]},url).officials,undefined);
+  const a=RefProScheduleData.row({...item,league:'DNL',division:'Gruppe A'});
+  const b=RefProScheduleData.row({...item,league:'DNL',division:'Gruppe B',report:url.replace('div=123','div=456')});
+  assert.equal(RefProSchedule.index([{games:[a,b]}]).conflicts.size,0);
+  assert.equal(RefProSchedule.index([{games:[a,{...b,hs:5}]}]).conflicts.size,1);
+});

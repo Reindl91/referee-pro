@@ -79,6 +79,8 @@ globalThis.RefProStatistics = (() => {
     const age=RefProClubs.statisticsAge(game);
     const dnl=/\bdnl(?:\d|\b)|deutsche nachwuchsliga/i.test(text)||age==='U20';
     const groups=[];
+    const association=String(RefProClubs.statisticsCompetition(game).org||RefProHistoryMatch.windowFor(game)?.org||'').toUpperCase();
+    if(['DEB','BEV'].includes(association))groups.push(association);
     if(/\b(oberliga|ol[sn]?)\b/i.test(text))groups.push('Oberliga');
     if(dnl||/^U\d+$/.test(age)||/\b(nachwuchs|junioren|jugend)\b/i.test(text))groups.push('Nachwuchs gesamt');
     if(dnl)groups.push('DNL/U20');
@@ -96,7 +98,7 @@ globalThis.RefProStatistics = (() => {
   const clubGames=()=>view==='clubs'?completed():visibleGames(db.games.filter(active14));
   const clubScope=()=>view==='clubs'?'Absolvierte Einsätze':'Absolvierte und geplante Einsätze';
   function navigation(){
-    const fixed=['Oberliga','Nachwuchs gesamt','DNL/U20','U17','Bayernliga'];
+    const fixed=['Oberliga','Nachwuchs gesamt','DEB','BEV','DNL/U20','U17','Bayernliga'];
     const extra=[...new Set(db.games.filter(active14).flatMap(categories))].filter(v=>!fixed.includes(v)&&!['DNL','U20'].includes(v)).sort((a,b)=>a.localeCompare(b,'de'));
     const tabs=[['all','Übersicht'],['crew','Kollegen'],...(RP17Beta.has('statistics')?[['clubs','Vereine']]:[]),['group','Spielklassen'],['month','Monate']];
     return `<h1>Statistik</h1><div class="tabs19">${tabs.map(([k,label])=>`<button aria-pressed="${k===view}" onclick="RefProStatistics.select('view','${k}')">${label}</button>`).join('')}</div>

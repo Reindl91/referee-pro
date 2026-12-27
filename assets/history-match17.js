@@ -142,7 +142,16 @@ globalThis.RefProHistoryMatch = (() => {
     const coveredMatch = index.coveredKeys.has(top.row.key) || archived && window.games.some(row=>row.key===top.row.key);
     const completeSchedule=(window?.scheduleComplete===true || window?.resultsComplete===true && top.row.status==='Beendet') &&
       window.games.some(row=>row.key===top.row.key && row.date===game.date);
-    const authorized = top.exact || top.bothHere && !second ||
+    // A verified, complete group listing with an explicit rink and its
+    // registered home club can stand on its own. Never infer a missing site.
+    const row=top.row;
+    const homeListing=!second && top.siteClass && row.status==='Beendet' && row.venue && row.city &&
+      (game.imported181 || game.historyImport17 || game.excelId) &&
+      window?.completeDivisions?.includes(row.scheduleSource) &&
+      window.games.some(r=>r.key===row.key && r.date===game.date && r.scheduleSource===row.scheduleSource) &&
+      RefProClubs.resolve(row.home,row.league,content)?.arenaIds?.some(arenaId17=>
+        sameSite(game,{arenaId17},content) && sameSite(row,{arenaId17},content));
+    const authorized = homeListing || top.exact || top.bothHere && !second ||
       top.knownPair && top.missingSite && !second && (coveredMatch || index.rollingKeys.has(top.row.key)) ||
       completeSchedule && top.siteClass && !second || top.independent && (coveredMatch || index.rollingKeys.has(top.row.key)) ||
       coveredMatch && top.archiveEvidence;

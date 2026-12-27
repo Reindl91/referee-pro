@@ -200,13 +200,13 @@ const RP17Features = (() => {
       (row?.overtime ? '<small>Verlängerung · ' + esc(row.overtime) + '</small>' : '') +
       (row?.shootout ? '<small>Penaltyschießen · ' + esc(row.shootout) + '</small>' : '') +
       (source && source !== row?.source ? '<a target="_blank" rel="noopener noreferrer" href="' +
-        esc(source) + '">Offizieller Spielbericht</a>' : '') + '</div>';
+        esc(RefProScheduleData.reportHref(source)) + '">Offizieller Spielbericht</a>' : '') + '</div>';
   }
 
   function reportLink(game, officialOnly = false) {
     const official = RefProScheduleData.url(game.result15?.source,'report') || RefProScheduleData.url(game.deb16?.source,'report') || RefProScheduleData.url(game.officialImportLink17,'report');
     const manual = game.resultManual15 && safeURL15(game.result15?.source);
-    const url = official || (!officialOnly && manual);
+    const url = RefProScheduleData.reportHref(official) || (!officialOnly && manual);
     return url ? '<a class="btn secondary" target="_blank" rel="noopener noreferrer" href="' + esc(url) + '">' +
       (official ? 'Offizieller Spielbericht' : 'Spielbericht öffnen') + '</a>' : '';
   }

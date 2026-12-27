@@ -90,7 +90,10 @@ function patches(pairs,content,now,self){
       if(own)patch.officialRole181=own.role;
     }
     if(g.imported181){
-      patch.officialImportLink17=RefProScheduleData.gameLink(row.report).url;
+      // Keep the stable import key accepted by the existing protected RPC.
+      // The final holds the complete public URL, including the friendly competition.
+      const link=RefProScheduleData.gameLink(row.report);
+      patch.officialImportLink17='https://deb-online.live/spielbericht/?gameId='+link.id+(link.division?'&divisionId='+link.division:'');
       for(const side of ['home','away']){
         if(!g[side])patch[side]=row[side];
         const club=side+'Club17';
@@ -99,7 +102,7 @@ function patches(pairs,content,now,self){
     }
     const score=data.result15;
     // A verified final may precede the period breakdown. Leave it eligible for a later supplement.
-    if(row.status==='Beendet' && !finished(g) && score?.status==='Beendet' && score.id===row.id && score.source===row.report &&
+    if(row.status==='Beendet' && !finished(g) && score?.status==='Beendet' && score.id===row.id && RefProScheduleData.reportHref(score.source)===RefProScheduleData.reportHref(row.report) &&
        Number.isInteger(score.hs) && Number.isInteger(score.as))patch.result15=score;
     if(Object.entries(patch).some(([k,v])=>k==='result15'?
         !g.result15 || !RefProData.equal({...v,checked:null},{...g.result15,checked:null}):!g[k] && v))changes[g.id]=patch;
@@ -134,7 +137,7 @@ function rosterRequests(a,now) {
   const unique=new Map();
   for(const g of a.games){
     const links=[g.officialImportLink17,g.linkedReport,g.result15?.source].map(RefProScheduleData.gameLink).filter(Boolean);
-    const link=links.find(item=>item.division)||links[0];
+    const link=links.find(item=>item.test)||links.find(item=>item.division)||links[0];
     if(!link)continue;
     const key='deb-online.live:'+link.id;
     if(unique.has(key)){unique.set(key,null);continue}
@@ -240,6 +243,7 @@ export async function backfill(queue,call,now,reports=false,storage){
   }
   for(const {a,pairs} of selected) for(const {g,row,fallback,needsSite} of pairs) {
     if(!reports || !a.reports || !RefProCrew.key(a.self) || g.crewKnown && finished(g) && !needsSite)continue;
+    if([...pendingUrls].some(raw=>RefProScheduleData.gameLink(raw)?.id===row.id && raw!==row.report))continue;
     if(needsSite || (!g.crewKnown && !row.officials?.length) || fallback || !row.periods)targets.set(row.report,row);
   }
   counts.waitingSheets=targets.size;

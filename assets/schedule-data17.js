@@ -16,6 +16,16 @@ globalThis.RefProScheduleData = (() => {
   const divisionId = /^\d{1,15}$/;
   function gameLink(value) {
     const raw = typeof value === 'string' ? value.trim() : '';
+    if (/^https:\/\/deb-online\.live\/\?/i.test(raw) && raw.length<=1500 && !/[\s\\#]/.test(raw)){
+      const params=new URL(raw).searchParams;
+      const keys=['hl_div','hl_game','hl_test'];
+      if([...params.keys()].some(k=>!keys.includes(k) && !/^utm_[a-z]+$/.test(k)) ||
+        keys.some(k=>params.getAll(k).length>1))return null;
+      const id=params.get('hl_game'),division=params.get('hl_div'),test=params.get('hl_test');
+      if(!gameUuid.test(id)||!divisionId.test(division)||test!==null&&!divisionId.test(test))return null;
+      const link={id:id.toLowerCase(),division,...(test?{test}:{})};
+      return {...link,url:portalLink(link)};
+    }
     if (raw.length > 1500 || !/^https:\/\/deb-online\.live\/spielbericht\/?\?/i.test(raw) || /[\s\\]/.test(raw)) return null;
     const address = new URL(raw);
     if (!/^\/spielbericht\/?$/.test(address.pathname) || address.hash ||
@@ -27,10 +37,18 @@ globalThis.RefProScheduleData = (() => {
     if (division) params.set('divisionId',division);
     return {id:gameId.toLowerCase(),division, url:'https://deb-online.live/spielbericht/?' + params};
   }
+  function portalLink(link) {
+    if(!link||!gameUuid.test(link.id)||!divisionId.test(link.division)||link.test&&!divisionId.test(link.test))return '';
+    return 'https://deb-online.live/?'+new URLSearchParams({hl_div:link.division,hl_game:link.id,...(link.test?{hl_test:link.test}:{})});
+  }
+  function reportHref(raw){
+    return portalLink(gameLink(raw))||url(raw,'report');
+  }
   function linkMatches(link, row) {
     if (!row?.key?.startsWith('deb-online.live:') || row.id.toLowerCase() !== link.id) return false;
     const report=row.report && gameLink(row.report);
     if(row.report && report?.id!==link.id)return false;
+    if(link.test && link.test!==report?.test)return false;
     const divisions=[report?.division];
     if(row.scheduleSource){
       if(!url(row.scheduleSource,'schedule'))return false;
@@ -48,6 +66,7 @@ globalThis.RefProScheduleData = (() => {
       const address = new URL(raw);
       if (address.protocol !== 'https:' || address.username || address.password || address.port || address.hash || address.href.length > 420) return '';
       if (address.hostname === 'deb-online.live') {
+        if(type==='report' && address.pathname==='/')return gameLink(raw)?.url||'';
         if (type === 'report') return /^\/spielbericht\/?$/.test(address.pathname) &&
           address.searchParams.getAll('gameId').length === 1 && id(address.searchParams.get('gameId')) ? address.href : '';
         return /^\/(?:liga|turniere)\//.test(address.pathname) ? address.href : '';
@@ -176,5 +195,5 @@ globalThis.RefProScheduleData = (() => {
     const interval = age < 2 * 3600_000 ? 15 * 60_000 : age < 86400_000 ? 3600_000 : 6 * 3600_000;
     return Math.max(end, (last || 0) + interval);
   }
-  return {day, time, url, row, officials, feed, coverage, gameLink, linkMatches, localOfficialId, berlinDay, startAt, expectedEndAt, resultPhase, resultDue};
+  return {day, time, url, row, officials, feed, coverage, gameLink, portalLink, reportHref, linkMatches, localOfficialId, berlinDay, startAt, expectedEndAt, resultPhase, resultDue};
 })();
