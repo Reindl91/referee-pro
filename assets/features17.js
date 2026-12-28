@@ -1,6 +1,6 @@
 const RP17Features = (() => {
   const calendarPaused = () => globalThis.RefProConfig?.easyRefOnline === false;
-  const calendarHint = 'Der Online-Abruf ist deaktiviert. Du kannst eine eigene, zulässige ICS-Datei importieren.';
+  const calendarHint = 'Der EasyRef-Onlineabruf ist in dieser Version nicht freigegeben. Der Import einer eigenen ICS-Datei ist verfügbar.';
   const calendarAuto = () => settings().autoCalendar && (!globalThis.RefProConfig?.releaseSite || settings().calendarConsent181===true);
   const msHour = 3_600_000;
   const settings = () => db.ui17 ??= {};

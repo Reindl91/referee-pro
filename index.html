@@ -83,19 +83,34 @@ function storeGame(event,i,imported) {
       game.feeLocked = true;
     }
   }
-  const oldGames = db.games, oldRoutes = db.personalRoutes17;
+  const manualNew = !i && !imported;
+  const phase = manualNew ? state12(game) : '';
+  const gameView = ['done','unconfirmed'].includes(phase) && game.status !== 'Angefragt' ? 'past' : 'next';
+  const oldGames = db.games, oldRoutes = db.personalRoutes17, oldView = db.ui17;
   db.games = previous ? oldGames.map(row => row.id === i ? game : row) : [...oldGames,game];
+  if (manualNew) db.ui17 = {...db.ui17,gameTab:gameView};
   if (trip.route) RP17Trips.replaceRoute(trip.route);
   db.games = RP17Trips.applyRoutes(db,central15?.venues??[],today());
   if (!save()) {
     db.games = oldGames;
     if (oldRoutes === undefined) delete db.personalRoutes17;
     else db.personalRoutes17 = oldRoutes;
+    if (manualNew) {
+      if (oldView === undefined) delete db.ui17;
+      else db.ui17 = oldView;
+    }
+    form.querySelector('[data-game-link-save-status]').textContent = 'Das Spiel konnte nicht gespeichert werden. Deine Eingaben bleiben im Formular.';
     return;
   }
   season = game.season;
   closeModal();
-  render();
+  if (manualNew) {
+    gameTab14 = gameView;
+    RefProShell.open('Spiele');
+    const savedCard = $(`#glist [data-game-card="${CSS.escape(game.id)}"]`);
+    if (savedCard) savedCard.scrollIntoView({block:'nearest'});
+    else RP17Features.gameDetails(game.id);
+  } else render();
   RP17Features.background();
 }
 function deleteGame(i){if(confirm('Spiel wirklich löschen? Archivierte Abrechnungen bleiben erhalten.')){db.games=db.games.filter(g=>g.id!==i);save();closeModal();render()}}function paid(i){db.games.find(g=>g.id===i).paid=true;save();render()}
@@ -110,7 +125,7 @@ function editRule(){show(`<h2>Regelwerk hinzufügen</h2><form onsubmit="storeRul
 let calendarPending=[];
 function calendarImport(){
   if(globalThis.RefProConfig?.easyRefOnline===false){
-    show(`<h2>EasyRef Kalender</h2>${RP17Features.calendarSettings()}<label>ICS-Datei auswählen<input type="file" accept=".ics,text/calendar" onchange="readCalendar(this)"></label>
+    show(`<h2>EasyRef Kalender</h2>${RP17Features.calendarSettings()}<p>Speichere deinen Kalender in EasyRef als ICS-Datei und wähle die Datei hier aus. Du kannst die Einteilungen vor der Übernahme prüfen.</p><label>ICS-Datei auswählen<input type="file" accept=".ics,text/calendar" onchange="readCalendar(this)"></label>
       <p>Übernimm nur Angaben, für die du berechtigt bist. Bestätigte Spiele werden bei angemeldeten Konten synchronisiert.</p>
       ${RP17.calendarLink()?'<button class="secondary" onclick="if(confirm(&quot;Gespeicherten Kalenderlink entfernen?&quot;)){RP17.saveCalendar(\'\');save();closeModal()}">Link vergessen</button>':''}
       <button onclick="closeModal()">Schließen</button>`);

@@ -2460,6 +2460,48 @@ test('stores a received report for an own completed assignment and keeps private
   } finally { await browser.close(); instance.close(); }
 });
 
+test('a manually saved past game appears immediately and syncs from the iPhone app to the web', {timeout:40_000}, async () => {
+  const {instance,url} = await server();
+  const browser = await browserForSafariRegression();
+  const fixture = mocks();
+  fixture.snapshots.set(ids.a,{revision:1,snapshot:{db:{
+    profile:{season:'2026/27',name:'Test Konto',setup17:{done:true},cost:.3},
+    games:[],coaches:[],rules:[],receipts:[],rates:{}
+  },files:{}}});
+  async function open(mobile){
+    const context = await browser.newContext(mobile?devices['iPhone 13']:{viewport:{width:1200,height:850}});
+    if(mobile)await context.addInitScript(()=>Object.defineProperty(navigator,'standalone',{get:()=>true}));
+    await context.route('https://ltvfbktnretrccmqotbv.supabase.co/**',fixture.intercept);
+    await context.route('**/api/refpro/**',route=>route.fulfill({status:503,json:{}}));
+    const page = await context.newPage();
+    await page.clock.setFixedTime(new Date('2026-12-28T10:00:00Z'));
+    await login(page,url,'a');
+    return page;
+  }
+  try{
+    const phone = await open(true);
+    await nav(phone,'Spiele');
+    await phone.getByRole('button',{name:'+ Spiel hinzufügen',exact:true}).click();
+    await phone.getByRole('button',{name:'Manuell hinzufügen',exact:true}).click();
+    const editor = phone.getByRole('dialog');
+    await editor.getByLabel('Spieldatum',{exact:true}).fill('2026-12-26');
+    await editor.getByLabel('Heimmannschaft',{exact:true}).fill('Manueller Testheimverein');
+    await editor.getByLabel('Gastmannschaft',{exact:true}).fill('Manueller Testgastverein');
+    await editor.getByRole('button',{name:'Speichern',exact:true}).click();
+    assert.ok(await phone.locator('#glist [data-game-card]').getByText(/Manueller Testheimverein/).isVisible());
+    await nav(phone,'Profil');
+    await phone.evaluate(()=>RP17.syncNow());
+    await waitSynced(phone);
+    const saved = fixture.snapshots.get(ids.a).snapshot.db.games;
+    assert.equal(saved.length,1);
+    assert.equal(saved[0].date,'2026-12-26');
+    const desktop = await open(false);
+    await nav(desktop,'Spiele');
+    await desktop.getByRole('button',{name:'Vergangene Spiele',exact:true}).click();
+    await visible(desktop.locator('#glist [data-game-card]').getByText(/Manueller Testheimverein/));
+  }finally{await browser.close();instance.close()}
+});
+
 test('imports a real DEB match link on an iPhone layout, preserves entry on errors and deduplicates on desktop', {timeout:55_000}, async () => {
   const {legacyFixtures} = await import('../worker/legacy-schedule.mjs');
   const {official} = require('./fixtures/deb-live-easyref-2026-12-10.json').cases[0];
@@ -2471,6 +2513,10 @@ test('imports a real DEB match link on an iPhone layout, preserves entry on erro
   const bev = require('./fixtures/deb-live-bev-21620-links.json');
   const bevSource = require('../worker/deb-sources17.json').sources.find(row => row.url === bev.sourceUrl);
   const [bevResult] = legacyFixtures({games:[bev.games[1]]},bevSource,[],true);
+  const currentReport = 'https://deb-online.live/?' + new URLSearchParams({
+    hl_div: new URL(source.url).searchParams.get('divisionId'), hl_game:game.id
+  });
+  const currentGame = {...game,report:currentReport};
   const {instance,url} = await server();
   const browser = await browserForSafariRegression();
   const fixture = mocks();
@@ -2486,7 +2532,7 @@ test('imports a real DEB match link on an iPhone layout, preserves entry on erro
       const target = new URL(route.request().url());
       if (target.pathname.endsWith('/deb/game-link')) {
         const {url:report} = route.request().postDataJSON();
-        const match = [game,bevResult].find(row=>row.report === report);
+        const match = [game,currentGame,bevResult].find(row=>row.report === report);
         assert.ok(match);
         return fail ? route.fulfill({status:503,json:{message:'Offline'}}) :
           route.fulfill({json:{state:'matched',game:match,checked:Date.UTC(2026,11,11,8)}});
@@ -2520,10 +2566,10 @@ test('imports a real DEB match link on an iPhone layout, preserves entry on erro
     await input.fill('https://example.invalid/spielbericht');
     await dialog.getByRole('button',{name:'Spiel übernehmen',exact:true}).click();
     await visible(dialog.getByText(/Link zum gesamten Spielplan/));
-    await input.fill(game.report + '&utm_source=messages');
+    await input.fill(currentReport + '&utm_source=messages');
     await dialog.getByRole('button',{name:'Spiel übernehmen',exact:true}).click();
     await visible(dialog.getByText(/Dein Link bleibt erhalten/));
-    assert.equal(await input.inputValue(),game.report + '&utm_source=messages');
+    assert.equal(await input.inputValue(),currentReport + '&utm_source=messages');
     fail = false;
     await dialog.getByRole('button',{name:'Spiel übernehmen',exact:true}).click();
     await visible(dialog.getByRole('heading',{name:'Spiel prüfen'}));
@@ -2537,6 +2583,7 @@ test('imports a real DEB match link on an iPhone layout, preserves entry on erro
     await phone.waitForFunction(()=>db.games.length === 1);
     const saved = await phone.evaluate(()=>db.games[0]);
     assert.deepEqual([saved.officialId15,saved.fee,saved.km,saved.arenaId17],[official.id,125,60,'garmisch']);
+    assert.equal(saved.deb16.source,currentReport);
     assert.ok(saved.linkImport17);
     await phone.evaluate(()=>RP17.syncNow());
     await nav(phone,'Profil');
@@ -2674,6 +2721,9 @@ test('release gates preserve private calendar settings and offer local ICS previ
     await page.getByLabel('ICS-Datei auswählen').setInputFiles({name:'Test.ics',mimeType:'text/calendar',buffer:Buffer.from(ics)});
     await visible(page.getByRole('heading',{name:'EasyRef-Einteilungen prüfen'}));
     assert.deepEqual(await page.evaluate(()=>[RP17.calendarLink(),db.ui17.autoCalendar,db.games.length]),[calendar17,true,0]);
+    await page.getByRole('button',{name:'Alle übernehmen',exact:true}).click();
+    assert.deepEqual(await page.evaluate(()=>db.games.map(g=>[g.home,g.away,g.date])),
+      [['Kalender Heim','Kalender Gast','2027-01-08']]);
     assert.deepEqual(errors,[]);
     assert.deepEqual(blocked,[]);
   } finally {await browser.close();instance.close();}
