@@ -1630,7 +1630,8 @@ for(const production of [false,true])test('creates a personal invitation, opens 
     }
     if(!/^\/(auth|rest|api)\//.test(target.pathname))return false;
     const chunks=[];
-    for await(const part of req)chunks.push(part);
+    try { for await(const part of req)chunks.push(part); }
+    catch(error) { if(req.aborted && error.code==='ECONNRESET')return true; throw error; }
     await intercept({
       request:()=>({url:()=>target.href,headers:()=>req.headers,method:()=>req.method,
         postDataJSON:()=>JSON.parse(Buffer.concat(chunks).toString()||'{}')}),
