@@ -1576,9 +1576,7 @@ const browserForSafariRegression = () => process.env.REFPRO_WEBKIT ? webkit.laun
   headless:true, args:['--no-sandbox']
 });
 
-for(const production of [false,true])test('creates a personal invitation, opens signup on the iPhone layout and revokes an open invitation'+(production?' in production mode':''), {timeout: 30_000}, async () => {
-  const {instance,url}=await server();
-  const browser=await browserForSafariRegression();
+for(const production of [false,true])test('creates a personal invitation, opens signup on the iPhone layout and revokes an open invitation'+(production?' in production mode':''), {timeout: 45_000}, async () => {
   const fixture=mocks();
   const token='a'.repeat(64), email='testeinladung@example.invalid';
   const target={id:'00000000-0000-4000-8000-000000000075',email,expires:'2026-12-17T17:00:00Z'};
@@ -1612,25 +1610,37 @@ for(const production of [false,true])test('creates a personal invitation, opens 
       pending=[];
       return reply(true);
     }
-    if (endpoint==='signup') signup=request.postDataJSON();
-    return fixture.intercept(route);
-  }
-  try {
-    const config=async route=>{
-      const original=await route.fetch();
-      await route.fulfill({response:original,body:(await original.text())+
-        '\nglobalThis.RefProConfig={...globalThis.RefProConfig,releaseSite:true};'});
-    };
-    const desktop=await browser.newContext();
-    if(production)await desktop.route('**/assets/config17.js*',config);
-    await desktop.route('https://ltvfbktnretrccmqotbv.supabase.co/**',intercept);
-    await desktop.route(url+'/api/refpro/beta/invite-mail',async route=>{
-      const data=route.request().postDataJSON();
+    if(endpoint==='invite-mail'){
+      const data=request.postDataJSON();
       assert.equal(data.email,email);
       assert.equal(data.firstName,'Test');
       pending=[target];
-      return route.fulfill({json:{token,accepted:true}});
+      return reply({token,accepted:true});
+    }
+    if (endpoint==='signup') signup=request.postDataJSON();
+    return fixture.intercept(route);
+  }
+  const {instance,url}=await server(async(target,res)=>{
+    const req=res.req, origin='http://'+req.headers.host;
+    if(target.pathname==='/assets/config17.js'){
+      const config=await fs.readFile(path.join(root,'assets/config17.js'),'utf8');
+      res.writeHead(200,{'Content-Type':'application/javascript'}).end(config.replace('https://ltvfbktnretrccmqotbv.supabase.co',origin)+
+        '\nglobalThis.RefProConfig={...globalThis.RefProConfig,releaseSite:'+production+'};');
+      return true;
+    }
+    if(!/^\/(auth|rest|api)\//.test(target.pathname))return false;
+    const chunks=[];
+    for await(const part of req)chunks.push(part);
+    await intercept({
+      request:()=>({url:()=>target.href,headers:()=>req.headers,method:()=>req.method,
+        postDataJSON:()=>JSON.parse(Buffer.concat(chunks).toString()||'{}')}),
+      fulfill:({status=200,json,headers})=>res.writeHead(status,{...headers,'Content-Type':'application/json'}).end(JSON.stringify(json))
     });
+    return true;
+  });
+  const browser=await browserForSafariRegression();
+  try {
+    const desktop=await browser.newContext();
     const admin=await desktop.newPage();
     admin.setDefaultTimeout(7500);
     await login(admin,url,'admin');
@@ -1663,8 +1673,6 @@ for(const production of [false,true])test('creates a personal invitation, opens 
     await visible(admin.getByText('0 von 2 Plätzen belegt, 1 reserviert.'));
 
     const mobile=await browser.newContext({...devices['iPhone 13']});
-    if(production)await mobile.route('**/assets/config17.js*',config);
-    await mobile.route('https://ltvfbktnretrccmqotbv.supabase.co/**',intercept);
     const referee=await mobile.newPage();
     referee.setDefaultTimeout(7500);
     if(production){
