@@ -21,10 +21,20 @@ export function approvalMailConfigured(env) {
     email(env.RESEND_INVITE_FROM) && email(approvalRecipient(env));
 }
 
+export function accountMailConfiguration(env) {
+  // Boolean diagnostics only: never return or log secrets, email addresses or tokens.
+  return {
+    productionProject:env.SUPABASE_URL===productionProject,
+    isolatedFromBeta:!env.SUPABASE_BETA_STORAGE_KEY,
+    productionKey:typeof env.SUPABASE_PRODUCTION_STORAGE_KEY==='string' && Boolean(env.SUPABASE_PRODUCTION_STORAGE_KEY.trim()),
+    mailApproved:env.RP18_MAIL_APPROVED==='true',
+    resendKeyFormat:/^re_[A-Za-z0-9_-]+$/.test(env.RESEND_INVITE_API_KEY ?? ''),
+    senderFormat:email(env.RESEND_INVITE_FROM)
+  };
+}
+
 export function accountMailConfigured(env) {
-  return env.SUPABASE_URL===productionProject && !env.SUPABASE_BETA_STORAGE_KEY &&
-    Boolean(env.SUPABASE_PRODUCTION_STORAGE_KEY?.trim()) && env.RP18_MAIL_APPROVED==='true' &&
-    /^re_[A-Za-z0-9_-]+$/.test(env.RESEND_INVITE_API_KEY ?? '') && email(env.RESEND_INVITE_FROM);
+  return Object.values(accountMailConfiguration(env)).every(Boolean);
 }
 
 async function deliver(env,recipient,subject,text,idempotencyKey) {
@@ -74,7 +84,7 @@ export async function sendAccountMail(env,reserve) {
     });
     if(!response.ok){
       await response.body?.cancel().catch(()=>{});
-      throw Error('Account mail queue unavailable');
+      throw Error('Account mail queue unavailable (HTTP '+response.status+')');
     }
     return response.json();
   };
