@@ -132,12 +132,12 @@ export function windowBatch(hints,hour){
   return batch;
 }
 
-function rosterRequests(a,now) {
+function rosterRequests(a,now,index,content) {
   if(!a.reports || !RefProCrew.key(a.self))return [];
   const unique=new Map();
   for(const g of a.games){
     const links=[g.officialImportLink17,g.linkedReport,g.result15?.source].map(RefProScheduleData.gameLink).filter(Boolean);
-    const link=links.find(item=>item.test)||links.find(item=>item.division)||links[0];
+    let link=links.find(item=>item.test)||links.find(item=>item.division)||links[0];
     if(!link)continue;
     const key='deb-online.live:'+link.id;
     if(unique.has(key)){unique.set(key,null);continue}
@@ -147,6 +147,15 @@ function rosterRequests(a,now) {
        links.some(item=>item.id!==link.id || item.division && item.division!==link.division) ||
        RefProSchedule.claimed({key,id:link.id},g.id,a.games) ||
        !(RefProScheduleData.startAt(g)<=now))continue;
+    // Older imports stored the game and division but omitted the friendly
+    // identifier. Recover it only from a verified row for the same fixture.
+    const row=index.conflicts.has(key)?null:index.byKey.get(key);
+    const published=RefProScheduleData.gameLink(row?.report);
+    if(!link.test && published?.test && row.status==='Beendet' && row.date===g.date &&
+       RefProScheduleData.linkMatches(link,row) && RefProScheduleData.linkMatches(published,row) &&
+       ['home','away'].every(side=>RefProSchedule.teamMatch(g[side],row,side,content))){
+      link=published;
+    }
     unique.set(key,{g,link,key});
   }
   return [...unique.values()].filter(Boolean);
@@ -235,7 +244,7 @@ export async function backfill(queue,call,now,reports=false,storage){
   const counts={missing:0,missingCrew:0,ambiguous:0,windows:windows.length,requested:hints.size,completeWindows:windows.filter(w=>w.scheduleComplete).length,queued:windows.filter(w=>w.state==="queued").length,sheet:"idle"};
   const targets=new Map(), content=RefProClubs.withDefaults({});
   const selected=accounts.map(a=>({a,pairs:assignments(a.games,index,content,counts,now),
-    pending:reports?rosterRequests(a,now):[],rosters:new Map()}));
+    pending:reports?rosterRequests(a,now,index,content):[],rosters:new Map()}));
   const pendingUrls=new Set();
   for(const {pending} of selected)for(const {link} of pending){
     pendingUrls.add(link.url);

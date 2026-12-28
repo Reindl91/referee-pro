@@ -102,7 +102,7 @@ globalThis.RefProStatistics = (() => {
     const extra=[...new Set(db.games.filter(active14).flatMap(categories))].filter(v=>!fixed.includes(v)&&!['DNL','U20'].includes(v)).sort((a,b)=>a.localeCompare(b,'de'));
     const tabs=[['all','Übersicht'],['crew','Kollegen'],...(RP17Beta.has('statistics')?[['clubs','Vereine']]:[]),['group','Spielklassen'],['month','Monate']];
     return `<h1>Statistik</h1><div class="tabs19">${tabs.map(([k,label])=>`<button aria-pressed="${k===view}" onclick="RefProStatistics.select('view','${k}')">${label}</button>`).join('')}</div>
-      <div class="tabs19 groups19" aria-label="Wettbewerbsfilter">${['',...fixed,...extra].map(v=>`<button aria-pressed="${v===category}" onclick="RefProStatistics.select('category',${esc(JSON.stringify(v))})">${esc(v||'Gesamt')}</button>`).join('')}</div>`;
+      <div class="tabs19 groups19" aria-label="Wettbewerbsfilter">${['',...fixed,...extra].map(v=>`<button aria-pressed="${v===category}" onclick="RefProStatistics.select('category',${esc(JSON.stringify(v))})">${esc(v==='Nachwuchs gesamt'?'Nachwuchs':v||'Insgesamt')}</button>`).join('')}</div>`;
   }
   function layout(){
     const main=document.querySelector('#main');

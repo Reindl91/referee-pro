@@ -68,7 +68,7 @@ test('private demonstration · widgets, calendar, library, usage, installed offl
   await page.locator('#modal').getByRole('button',{name:'Schließen',exact:true}).last().click();
   for(const name of ['Kollegen','Vereine']){
     await page.locator('.tabs19').getByRole('button',{name,exact:true}).click();
-    for(const category of ['U17','DNL/U20','Nachwuchs gesamt','Oberliga','Bayernliga','Gesamt']){
+    for(const category of ['U17','DNL/U20','Nachwuchs','Oberliga','Bayernliga','Insgesamt']){
       await page.locator('.groups19').getByRole('button',{name:category,exact:true}).click();
       assert.equal(await page.locator('.groups19 [aria-pressed=true]').textContent(),category);
       assert.ok(await page.locator('.focus19').isVisible());

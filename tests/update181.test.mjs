@@ -615,3 +615,35 @@ test('Public portal links, decisions and independent named officials',async()=>{
   assert.equal(RefProSchedule.index([{games:[a,b]}]).conflicts.size,0);
   assert.equal(RefProSchedule.index([{games:[a,{...b,hs:5}]}]).conflicts.size,1);
 });
+
+test('roster backfill recovers the published friendly link from the verified fixture',async()=>{
+ const {backfill}=await import('../worker/backfill181.mjs');
+ const id='12345678-4321-4321-8321-000000000001',date='2026-11-10';
+ const legacy='https://deb-online.live/spielbericht/?gameId='+id+'&divisionId=123';
+ const report='https://deb-online.live/?hl_div=123&hl_game='+id+'&hl_test=42';
+ const row={id,date,report,home:'Heimverein',away:'Gastverein',league:'DNL',org:'DEB',
+   status:'Beendet',hs:2,as:1,periods:'1:0 · 1:0 · 0:1'};
+ const game={id:'own',date,home:row.home,away:row.away,role:'LSR',league:row.league,officialId15:id,
+   officialImportLink17:legacy,fee:71,paid:true,resultManual15:true};
+ async function run(cached,expected,record=game){
+   const writes=[];
+   const queue={fetch:async(url,{body}={})=>{
+     if(url.endsWith('cached'))return Response.json({games:[cached]});
+     if(url.endsWith('history'))return Response.json({windows:[]});
+     assert.equal(JSON.parse(body).url,expected);
+     return Response.json({game:expected===report?{...row,officials:[
+       {name:'Max Beispiel',role:'LSR'},{name:'Eva Muster',role:'HSR'}
+     ]}:null});
+   }};
+   await backfill(queue,async(path,{body})=>{
+     if(path.endsWith('candidates'))return [{games:[record],reports:true,self:'Max Beispiel'}];
+     writes.push(body.p_changes.own);return 1;
+   },Date.UTC(2026,11,28),true);
+   return writes;
+ }
+ assert.deepEqual(await run(row,report),[{officialId15:id,officialKey17:'deb-online.live:'+id,officialLeague17:'DNL',
+   officialRole181:'LSR',colleagues:'HSR Eva Muster',crewSource181:'HSR Eva Muster'}]);
+ assert.deepEqual(await run({...row,date:'2026-11-11'},legacy),[]);
+ assert.deepEqual(await run({...row,away:'Anderer Verein'},legacy),[]);
+ assert.deepEqual(await run(row,legacy,{...game,date:'2027-01-01'}),[]);
+});
