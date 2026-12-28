@@ -19,7 +19,8 @@ language sql stable security definer set search_path='' as $state$
    where (p.pronamespace='public'::regnamespace and p.proname in
      ('rp181_open','rp181_activity','rp181_usage','rp181_enrich','rp181_candidates','rp17_push','rp17_profile','refpro_install_check',
       'rp19_registration','rp19_invite','rp19_account_mail_claim','rp19_account_mail_finish',
-      'rp17_beta_invite','rp17_beta_invites','rp17_beta_revoke_invite','rp17_beta_public','rp17_beta_user'))
+      'rp17_beta_invite','rp17_beta_invites','rp17_beta_revoke_invite','rp17_beta_public','rp17_beta_user',
+      'rp17_approval_mail_status'))
      or (p.pronamespace='rp17_private'::regnamespace and p.proname in
      ('usage_purge','active_user','installation_state181','beta_signup','beta_ensure_profile',
       'beta_activate_verified','beta_signup_profile','enqueue_account_mail190'))

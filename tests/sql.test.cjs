@@ -1245,6 +1245,7 @@ test('production registration keeps invite-only and confirmation gates, standard
     assert.deepEqual(await claim(),[]);
     for(const row of due)await query("select rp19_account_mail_finish($1,$2,$3,'accepted')",[row.id,row.kind,row.attempt]);
     await role('authenticated',ids.admin);
+    assert.deepEqual(await query('select rp17_approval_mail_status() status'),[{status:{sent:2,queued:0,failed:0}}]);
     await assert.rejects(registration('manual'),/bestätige/);
     await registration('manual',true);
     await role('');

@@ -140,6 +140,21 @@ create trigger rp19_registration_mail after update of email_confirmed_at on auth
  for each row execute function rp17_private.enqueue_account_mail190();
 create trigger rp19_activation_mail after update of status on public.rp_users
  for each row execute function rp17_private.enqueue_account_mail190();
+-- The existing beta outbox remains available for historical status counts.
+-- New production events use the confirmation/activation queue above.
+drop trigger rp17_enqueue_approval_mail on public.rp_users;
+
+create or replace function public.rp17_approval_mail_status()
+returns jsonb language plpgsql stable security definer set search_path='' as $$
+begin
+ if not rp17_private.active_admin() then raise exception 'RefPro: Zugriff verweigert.' using errcode='42501'; end if;
+ return (select jsonb_build_object(
+   'sent',count(*) filter(where outcome='accepted'),
+   'failed',count(*) filter(where outcome='failed'),
+   'queued',count(*) filter(where coalesce(outcome,'retry')='retry'))
+   from (select outcome from rp17_private.account_mail190
+     union all select outcome from rp17_private.approval_mail where outcome in ('accepted','failed')) messages);
+end $$;
 
 create function public.rp19_account_mail_claim()
 returns table(id uuid,kind text,attempt integer,email text,registered_at timestamptz)

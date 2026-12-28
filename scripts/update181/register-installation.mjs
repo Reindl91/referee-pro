@@ -21,7 +21,7 @@ export async function registrationQuery({bootstrap=false,previous,verifiedContra
     and proconfig=array['search_path=""'] and encode(sha256(convert_to(prosrc,'UTF8')),'hex')='${hash(body)}')
     from pg_proc where pronamespace='${ns}'::regnamespace and proname='${name}')`);
  }
- if(checks.length!==(upgradeAdministration?17:8))throw Error('Unerwartete SQL-Definitionen');
+ if(checks.length!==(upgradeAdministration?18:8))throw Error('Unerwartete SQL-Definitionen');
  const state=upgradeAdministration?definitions.match(/create function rp17_private\.installation_state181\(\)[\s\S]*?\$state\$;/)?.[0]:'';
  if(upgradeAdministration && !state)throw Error('Unbekannter Installationsnachweis');
  return `set local lock_timeout='3s';
