@@ -147,7 +147,7 @@ export async function verifySite(url,env,site,version,calendar,request=fetch){
     for(const file of ['assets/config17.js','assets/official17.js','assets/crew181.js','assets/home181.js','assets/game-link17.js',
         'assets/admin17.js','assets/schedule17.js','assets/history-match17.js',
         'assets/release18.css','assets/profile18.js','assets/clubs17.js','assets/features17.js','assets/reports17.js',
-        'assets/auth17.js','assets/library17.js','assets/statistics18.js','assets/easyref17.js','assets/app17.js',
+        'assets/auth17.js','assets/beta-admin17.js','assets/library17.js','assets/statistics18.js','assets/easyref17.js','assets/app17.js',
         'assets/setup17.js','sw.js','version.json']){
       const bytes=Buffer.from(await (await read('/'+file)).arrayBuffer());
       verify(createHash('sha256').update(bytes).digest('hex')===site.sums[file],'Dateistand '+file);
@@ -155,6 +155,8 @@ export async function verifySite(url,env,site,version,calendar,request=fetch){
     const deployed=await (await read('/version.json')).json();
     const index=Buffer.from(await (await read('/')).arrayBuffer());
     verify(createHash('sha256').update(index).digest('hex')===site.sums['index.html'],'Dateistand index.html');
+    const admin=Buffer.from(await (await read('/admin/')).arrayBuffer());
+    verify(createHash('sha256').update(admin).digest('hex')===site.sums['admin/index.html'],'Dateistand admin/index.html');
     return deployed.version===version && deployed.commit===env.GITHUB_SHA &&
       index.includes(version);
 }

@@ -44,7 +44,7 @@
             <p id="beta-invite-capacity"></p>
             <p id="beta-invite-privacy" class="admin-release-warning" hidden>Die Datenschutzerklärung fehlt. Gib vor dem Betatest keine Einladungslinks weiter.</p>
             <form id="beta-invite-form" onsubmit="RP17BetaAdmin.invite(event)"><label>E-Mail für Einladung<input type="email" name="email" required maxlength="254"></label>
-              <label>Vorname (optional für die E-Mail)<input name="firstName" maxlength="60" autocomplete="off"></label>
+              <label><span id="beta-invite-name">Vorname (optional für die E-Mail)</span><input name="firstName" maxlength="60" autocomplete="off"></label>
               <button type="submit" value="link">Einladungslink erstellen</button>
               <button type="submit" value="mail">Einladung per E-Mail versenden</button>
             </form>
@@ -102,13 +102,13 @@
         </details>
       </section>
       <section id="beta" hidden>
-        <h2>Beta-Verwaltung</h2>
+        <h2 id="beta-heading">Beta-Verwaltung</h2>
         <details open><summary>Registrierung und Veröffentlichung</summary>
           <p id="beta-registration-ready"></p>
           <form id="beta-registration-form" hidden onsubmit="RP17BetaAdmin.registration(event)">
             <div class="fields"><label>Registrierung<select id="beta-mode"></select></label>
             <label>Neue Konten pro UTC-Tag<input type="number" id="beta-max-signups" min="1" max="50" required></label>
-            <label>Plätze für eingeladene Testkonten<input type="number" id="beta-invite-limit" min="0" max="50" required></label></div>
+            <label><span id="beta-invite-seat-label">Plätze für eingeladene Testkonten</span><input type="number" id="beta-invite-limit" min="0" max="50" required></label></div>
             <div class="fields"><label>Impressum<textarea id="beta-legal-imprint"></textarea></label>
             <label>Datenschutzerklärung<textarea id="beta-legal-privacy"></textarea></label>
             <label>Nutzungshinweise<textarea id="beta-legal-beta"></textarea></label>

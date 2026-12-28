@@ -444,6 +444,7 @@ const RP17 = (() => {
   function loginForm() {
     const isLogin = authMode === 'login';
     const registration = RP17Beta.registration();
+    const invitationOnly = registration==='invite' && globalThis.RefProConfig?.releaseSite===true;
     const isSignUp = authMode === 'signup';
     const action = isLogin ? 'Anmelden' : isSignUp ? 'Konto erstellen' : 'Link senden';
     const password = isLogin || isSignUp ? field('Passwort', 'password', '', 'password', 'required autocomplete="' +
@@ -463,7 +464,9 @@ const RP17 = (() => {
       '<div class="row"><button>' + action + '</button>' +
       (isLogin && passkeys ? '<button class="secondary" type="button" onclick="RP17.passkeyLogin()">Mit Passkey anmelden</button>' : '') + '</div></form>' +
       '<p id="rp17-auth-message" role="status">' + esc(authMessage) + '</p><div class="row">' +
-      (isLogin ? (registration==='closed' ? '<span class="muted">Registrierung derzeit geschlossen</span>' : '<button class="secondary" onclick="RP17.openAuth(\'signup\')">Registrieren</button>') + '<button class="secondary" onclick="RP17.openAuth(\'reset\')">Passwort vergessen</button>' :
+      (isLogin ? (registration==='closed' ? '<span class="muted">Registrierung derzeit geschlossen</span>' :
+        invitationOnly && !inviteCode ? '<span class="muted">Registrierung nur mit persönlichem Einladungslink</span>' :
+          '<button class="secondary" onclick="RP17.openAuth(\'signup\')">Registrieren</button>') + '<button class="secondary" onclick="RP17.openAuth(\'reset\')">Passwort vergessen</button>' :
         '<button class="secondary" onclick="RP17.openAuth()">Zur Anmeldung</button>') +
       '<button class="secondary" onclick="RP17.useLocal()">Lokal verwenden</button>' + RP17Beta.legalLink() + '</div>';
   }
@@ -606,16 +609,20 @@ const RP17 = (() => {
     } finally { button.disabled = false; }
   }
 
+  function readInvitation(url, fragment) {
+    if (!fragment.has('invite')) return false;
+    const code = fragment.get('invite');
+    inviteCode = /^[0-9a-f]{64}$/.test(code) ? code : '';
+    authMessage = inviteCode ? '' : 'Dieser Einladungslink ist ungültig.';
+    url.hash = '';
+    history.replaceState(null, '', url.href);
+    return true;
+  }
+
   function parseLink() {
     const url = new URL(location.href);
     const fragment = new URLSearchParams(url.hash.slice(1));
-    if (fragment.has('invite')) {
-      const code = fragment.get('invite');
-      if (/^[0-9a-f]{64}$/.test(code)) inviteCode = code;
-      else authMessage = 'Dieser Einladungslink ist ungültig.';
-      url.hash = '';
-      history.replaceState(null, '', url.href);
-    }
+    readInvitation(url, fragment);
     const token = url.searchParams.get('token_hash') || fragment.get('token_hash');
     const code = url.searchParams.get('code');
     const type = url.searchParams.get('type') || fragment.get('type') || 'email';
@@ -1148,6 +1155,16 @@ const RP17 = (() => {
     setInterval(resume, 60_000);
     setTimeout(resume, 3500);
     RP17Beta.start();
+    addEventListener('hashchange', () => {
+      const url = new URL(location.href);
+      if (!readInvitation(url, new URLSearchParams(url.hash.slice(1)))) return;
+      if (uid || authLink || recovery) { inviteCode = ''; return; }
+      const allowed = RP17Beta.registration()==='invite';
+      authMode = inviteCode && allowed ? 'signup' : 'login';
+      if (inviteCode && !allowed) authMessage = 'Die Registrierung mit Einladung ist derzeit geschlossen.';
+      unlocked = false;
+      render();
+    });
   }
 
   render = draw;

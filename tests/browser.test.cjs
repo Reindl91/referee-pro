@@ -1519,6 +1519,7 @@ test('opens the beta dashboard and reports feedback with explicit diagnostic con
       if (rpc==='rp17_profile') return reply({id:ids.admin,role:'admin',status:'active',betaSchema:1,permissions:{diagnostics:true}});
       if (rpc==='rp17_beta_overview') return reply({accounts:{total:4,active:3,pending:1,blocked:0,new:2},roles:{admin:1,beta:1,referee:2},
         feedback:0,deletions:0,syncIssues:0,operatorReady:false,registration:{registration:'closed',legal:{}},dailySignups:20,audit:[]});
+      if (rpc==='rp17_beta_invites') return reply({pending:[],limit:2,admitted:0});
       if (rpc==='rp17_beta_activity') { activityCalls++; return reply(null); }
       if (rpc==='rp17_beta_feedback_send') { sent=route.request().postDataJSON(); return reply('test-ticket'); }
       return fixture.intercept(route);
@@ -1552,7 +1553,7 @@ test('opens the beta dashboard and reports feedback with explicit diagnostic con
         '\nglobalThis.RefProConfig={...globalThis.RefProConfig,releaseSite:true};'});
     });
     await page.goto(url+'/admin/');
-    await page.getByRole('button',{name:'Beta-Verwaltung'}).click();
+    await page.getByRole('button',{name:'Benutzerverwaltung'}).click();
     await visible(page.getByText('Registrierung geschlossen.',{exact:false}));
     assert.equal(await page.locator('#beta-mode').inputValue(),'closed');
     assert.deepEqual(await page.locator('#beta-mode option').allTextContents(),['Geschlossen']);
@@ -1575,27 +1576,35 @@ const browserForSafariRegression = () => process.env.REFPRO_WEBKIT ? webkit.laun
   headless:true, args:['--no-sandbox']
 });
 
-test('creates a personal invitation, opens signup on the iPhone layout and revokes an open invitation', {timeout: 30_000}, async () => {
+for(const production of [false,true])test('creates a personal invitation, opens signup on the iPhone layout and revokes an open invitation'+(production?' in production mode':''), {timeout: 30_000}, async () => {
   const {instance,url}=await server();
   const browser=await browserForSafariRegression();
   const fixture=mocks();
   const token='a'.repeat(64), email='testeinladung@example.invalid';
   const target={id:'00000000-0000-4000-8000-000000000075',email,expires:'2026-12-17T17:00:00Z'};
   fixture.snapshots.set(ids.admin,{revision:1,snapshot:{db:{games:[],profile:{setup17:{done:true}}},files:{}}});
-  let pending=[],signup;
+  let pending=[],signup,mode='invite';
+  const legal={privacy:'Datenschutzhinweis für dieses fiktive Testkonto.',contact:'Hilfe test@example.invalid',imprint:'Fiktives Impressum'};
   async function intercept(route) {
     const request=route.request();
     if (request.method()==='OPTIONS') return fixture.intercept(route);
     const endpoint=new URL(request.url()).pathname.split('/').at(-1);
     const reply=json=>route.fulfill({json,headers:{'access-control-allow-origin':'*'}});
-    if (endpoint==='rp17_beta_public') return reply({registration:'invite',legal:{privacy:'Datenschutzhinweis für dieses fiktive Testkonto.',contact:'Hilfe test@example.invalid',imprint:'Fiktives Impressum'}});
+    if (endpoint==='rp17_beta_public') return reply({registration:mode,legal});
     if (endpoint==='rp17_profile') return reply({id:ids.admin,role:'admin',status:'active',betaSchema:1,permissions:{}});
-    if (endpoint==='rp17_beta_overview') return reply({accounts:{total:1},operatorReady:true,registration:{registration:'invite',legal:{}},dailySignups:20,audit:[]});
+    if (endpoint==='rp17_beta_overview') return reply({accounts:{total:1},operatorReady:true,registration:{registration:mode,legal:production?legal:{}},dailySignups:20,audit:[]});
+    if (endpoint==='rp19_registration' && production) {
+      const fields=request.postDataJSON();
+      assert.equal(fields.p_open_registration,fields.p_registration==='manual');
+      mode=fields.p_registration;
+      return reply({registration:mode,legal});
+    }
     if (endpoint==='rp17_beta_activity') return reply(null);
     if (endpoint==='rp17_beta_invites') return reply({pending,limit:2,admitted:0});
-    if (endpoint==='rp17_beta_invite') {
+    if (endpoint===(production?'rp19_invite':'rp17_beta_invite')) {
       assert.equal(request.postDataJSON().p_email,email);
-      pending=[target];
+      if(production)assert.equal(request.postDataJSON().p_name,'Test');
+      pending=[production?{...target,name:'Test'}:target];
       return reply(token);
     }
     if (endpoint==='rp17_beta_revoke_invite') {
@@ -1607,7 +1616,13 @@ test('creates a personal invitation, opens signup on the iPhone layout and revok
     return fixture.intercept(route);
   }
   try {
+    const config=async route=>{
+      const original=await route.fetch();
+      await route.fulfill({response:original,body:(await original.text())+
+        '\nglobalThis.RefProConfig={...globalThis.RefProConfig,releaseSite:true};'});
+    };
     const desktop=await browser.newContext();
+    if(production)await desktop.route('**/assets/config17.js*',config);
     await desktop.route('https://ltvfbktnretrccmqotbv.supabase.co/**',intercept);
     await desktop.route(url+'/api/refpro/beta/invite-mail',async route=>{
       const data=route.request().postDataJSON();
@@ -1621,8 +1636,25 @@ test('creates a personal invitation, opens signup on the iPhone layout and revok
     await login(admin,url,'admin');
     await visible(admin.locator('#nav button').first());
     await admin.goto(url+'/admin/');
-    await admin.getByRole('button',{name:'Beta-Tester einladen'}).click();
-    await visible(admin.locator('#beta-invite-privacy'));
+    if(production){
+      await admin.getByRole('button',{name:'Benutzerverwaltung'}).click();
+      const chooser=admin.locator('#beta-mode');
+      assert.equal(await chooser.inputValue(),'invite');
+      clickConfirm(admin);
+      for(const value of ['closed','manual','invite']){
+        await chooser.selectOption(value);
+        await Promise.all([
+          admin.waitForResponse(response=>response.url().endsWith('/rpc/rp17_beta_overview')&&response.ok()),
+          admin.getByRole('button',{name:'Einstellungen speichern'}).click()
+        ]);
+        await visible(admin.getByText('Registrierungseinstellungen gespeichert.'));
+        await admin.waitForFunction(value=>document.querySelector('#beta-mode').value===value,value);
+      }
+      await admin.getByRole('button',{name:'Benutzer',exact:true}).click();
+    }
+    await admin.getByRole('button',{name:production?'Standardbenutzer einladen':'Beta-Tester einladen'}).click();
+    if(production)await admin.getByLabel('Name',{exact:true}).fill('Test');
+    else await visible(admin.locator('#beta-invite-privacy'));
     await admin.getByLabel('E-Mail für Einladung').fill(email);
     await admin.getByRole('button',{name:'Einladungslink erstellen'}).click();
     await visible(admin.getByRole('button',{name:'Link kopieren'}));
@@ -1631,15 +1663,21 @@ test('creates a personal invitation, opens signup on the iPhone layout and revok
     await visible(admin.getByText('0 von 2 Plätzen belegt, 1 reserviert.'));
 
     const mobile=await browser.newContext({...devices['iPhone 13']});
+    if(production)await mobile.route('**/assets/config17.js*',config);
     await mobile.route('https://ltvfbktnretrccmqotbv.supabase.co/**',intercept);
     const referee=await mobile.newPage();
     referee.setDefaultTimeout(7500);
+    if(production){
+      await referee.goto(url);
+      await visible(referee.getByText('Registrierung nur mit persönlichem Einladungslink'));
+      assert.equal(await referee.getByRole('button',{name:'Registrieren',exact:true}).count(),0);
+    }
     await referee.goto(link);
     await visible(referee.getByRole('heading',{name:'RefPro-Konto erstellen'}));
     assert.equal(referee.url(),url+'/');
     assert.equal(signup,undefined);
     await referee.getByRole('button',{name:'Kontakt',exact:true}).click();
-    assert.equal(await referee.locator('#modal a').getAttribute('href'),'mailto:test@example.invalid');
+    assert.equal(await referee.locator('#modal a[href^="mailto:"]').getAttribute('href'),production?'mailto:kontakt@ref-pro.de':'mailto:test@example.invalid');
     await referee.getByRole('button',{name:'Schließen',exact:true}).click();
     await referee.getByRole('button',{name:'Impressum und Datenschutz'}).click();
     await visible(referee.getByText('Fiktives Impressum',{exact:true}));
@@ -1652,12 +1690,12 @@ test('creates a personal invitation, opens signup on the iPhone layout and revok
     assert.equal(signup.email,email);
     assert.equal(signup.data.refpro_invite,token);
 
-    clickConfirm(admin);
+    if(!production)clickConfirm(admin);
     await admin.getByRole('button',{name:`Einladung für ${email} widerrufen`}).click();
     await visible(admin.getByText('Keine offenen Einladungen.'));
     assert.equal(await admin.getByRole('button',{name:'Link kopieren'}).count(),0);
     await admin.getByLabel('E-Mail für Einladung').fill(email);
-    await admin.getByLabel('Vorname (optional für die E-Mail)').fill('Test');
+    await admin.getByLabel(production?'Name':'Vorname (optional für die E-Mail)',{exact:true}).fill('Test');
     await admin.getByRole('button',{name:'Einladung per E-Mail versenden'}).click();
     await visible(admin.getByText('Einladung vom Maildienst angenommen.',{exact:false}));
     assert.equal(await admin.getByLabel('Persönlicher Einladungslink').inputValue(),url+'/#invite='+token);

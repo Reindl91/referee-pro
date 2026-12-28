@@ -8,6 +8,7 @@ globalThis.RP17BetaAdmin = (() => {
   const states = {new:'Neu',review:'In Prüfung',working:'In Bearbeitung',fixed:'Behoben',closed:'Geschlossen'};
   const releaseSite = globalThis.RefProConfig?.releaseSite === true;
   const modes = {closed:'Geschlossen',invite:'Nur mit Einladung'};
+  const liveModes = {...modes,manual:'Selbstständige Registrierung mit Administratorfreigabe'};
   const permissions = {coaching:'Meine Coachingberichte',statistics:'Erweiterte Statistik',excelImport:'Excel-Import',beta:'Beta-Funktionen',
     extendedRequests:'Erweiterte Abrufe',diagnostics:'Diagnose'};
   const policies = {
@@ -153,10 +154,8 @@ globalThis.RP17BetaAdmin = (() => {
       $('beta-open').hidden = false;
       overview = result;
       summary();
-      const liveModes = {closed:'Geschlossen'};
-      if (result.operatorReady && result.registration.registration==='manual')
-        liveModes.manual='E-Mail-Bestätigung und manuelle Freischaltung';
-      $('beta-mode').innerHTML = option(releaseSite ? liveModes : modes,result.registration.registration);
+      const availableModes = releaseSite ? (result.operatorReady ? liveModes : {closed:modes.closed}) : modes;
+      $('beta-mode').innerHTML = option(availableModes,result.registration.registration);
       $('beta-max-signups').value = result.dailySignups;
       $('beta-registration-ready').textContent = result.operatorReady ? 'Technische Freigabe bestätigt.' :
         'Registrierung geschlossen. Die technische Freigabe muss vor dem Öffnen geprüft und bestätigt werden.';
@@ -176,13 +175,18 @@ globalThis.RP17BetaAdmin = (() => {
         '<p>Keine protokollierten Änderungen.</p>';
       RefProAuth.service('health').then(data=>{accountUsage=data.manualUsage;deletionReady=data.betaDeletionReady===true;}).catch(()=>{});
       if (releaseSite) {
-        // A separately approved launch step, never this screen, opens registration.
-        $('beta-invitations').hidden = $('users-invite').hidden = $('beta-invite-shortcut').hidden = true;
-        $('beta-invite-limit').disabled = true;
-        $('beta-invite-limit').closest('label').hidden = true;
-        $('beta-registration-form').hidden = !Object.hasOwn(liveModes,result.registration.registration);
+        $('beta-open').textContent = 'Benutzerverwaltung';
+        $('users-invite').textContent = 'Standardbenutzer einladen';
+        $('beta-mode').disabled = !result.operatorReady;
+        $('beta-invite-limit').disabled = !result.operatorReady;
+        $('beta-registration-form').querySelector('button').disabled = !result.operatorReady;
+        const name = $('beta-invite-form').elements.firstName;
+        name.required = true;
+        name.maxLength = 100;
+        $('beta-invite-name').textContent = 'Name';
+        $('beta-invite-seat-label').textContent = 'Plätze für eingeladene Konten';
+        $('beta-heading').textContent = 'Benutzerverwaltung';
         for (const key of ['imprint','privacy','contact','beta']) $('beta-legal-'+key).readOnly = true;
-        return;
       }
       try {
         await refreshInvites(result.operatorReady && result.registration.registration === 'invite');
@@ -193,7 +197,7 @@ globalThis.RP17BetaAdmin = (() => {
       }
     } catch (error) {
       $('beta-summary').replaceChildren();
-      $('users-invite').hidden = $('beta-invitations').hidden = $('beta-invite-shortcut').hidden = true;
+      $('beta-registration-form').hidden = $('users-invite').hidden = $('beta-invitations').hidden = $('beta-invite-shortcut').hidden = true;
       if (error?.code!=='PGRST202' && error?.code!=='42883') $('message').textContent=errorText(error);
     }
   }
@@ -204,10 +208,11 @@ globalThis.RP17BetaAdmin = (() => {
     try {
       const mode=$('beta-mode').value;
       if (releaseSite) {
-        if (!overview || (mode!=='closed' && (mode!=='manual' || !overview.operatorReady ||
-            overview.registration.registration!=='manual'))) throw Error('Registrierung gesperrt.');
-        await request('rp17_beta_settings',{p_registration:mode,p_daily_signups:Number($('beta-max-signups').value),
-          p_legal:overview.registration.legal});
+        if (!overview?.operatorReady) return;
+        const opening = mode==='manual' && overview.registration.registration!=='manual';
+        if (opening && !confirm('Selbstständige Registrierung öffnen? Neue Konten benötigen weiterhin eine bestätigte E-Mail-Adresse und deine Freigabe.')) return;
+        await request('rp19_registration',{p_registration:mode,p_daily_signups:Number($('beta-max-signups').value),
+          p_invite_limit:Number($('beta-invite-limit').value),p_open_registration:opening});
       } else {
         await request('rp17_beta_pilot_settings',{p_registration:mode,p_daily_signups:Number($('beta-max-signups').value),
           p_invite_limit:Number($('beta-invite-limit').value),
@@ -232,11 +237,13 @@ globalThis.RP17BetaAdmin = (() => {
     const form = event.target;
     const buttons = [...form.querySelectorAll('button')];
     const byMail = event.submitter?.value === 'mail';
+    const email = form.elements.email.value, name = form.elements.firstName.value.trim();
     buttons.forEach(button=>button.disabled=true);
     try {
       const result = byMail ? await RefProAuth.service('beta/invite-mail',{
-        email:form.elements.email.value,firstName:form.elements.firstName.value
-      }) : {token:await request('rp17_beta_invite',{p_email:form.elements.email.value})};
+        email,firstName:name
+      }) : {token:releaseSite ? await request('rp19_invite',{p_email:email,p_name:name}) :
+        await request('rp17_beta_invite',{p_email:email})};
       const token = result.token;
       const link = new URL('../',document.baseURI);
       link.hash = new URLSearchParams({invite:token});
@@ -248,7 +255,10 @@ globalThis.RP17BetaAdmin = (() => {
         'Teile den Link privat. Er gilt sieben Tage und kann einmal verwendet werden.';
       form.reset();
       await refreshInvites(true);
-    } catch (error) { $('beta-invite-message').textContent=errorText(error); }
+    } catch (error) {
+      $('beta-invite-message').textContent = byMail && error.status===429 ?
+        'Das tägliche Kontingent für Einladungsmails ist erreicht. Du kannst einen Link erstellen und privat teilen.' : errorText(error);
+    }
     finally { buttons.forEach(button=>button.disabled=false); }
   }
 
@@ -302,7 +312,8 @@ globalThis.RP17BetaAdmin = (() => {
           revoke.disabled = false;
         }
       });
-      row.append(`${entry.email} · gültig bis ${date(entry.expires)} `,revoke);
+      const person = entry.name ? `${entry.name} · ${entry.email}` : entry.email;
+      row.append(`${person} · gültig bis ${date(entry.expires)} `,revoke);
       list.append(row);
     }
   }

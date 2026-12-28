@@ -188,7 +188,8 @@ test('custom domain smoke checks reject an old PWA, stale code or disabled resul
      assert.equal(url.search,url.pathname.startsWith('/api/')?'':'?v=0.19.0-'+sha.slice(0,12));
      if(url.pathname===failure)return new Response('stale');
      if(url.pathname==='/api/refpro/results-ready')return Response.json({ready:true,calendar:false});
-     return new Response(await readFile(join(site.pages,url.pathname==='/'?'index.html':url.pathname)));
+     const file=url.pathname.endsWith('/')?url.pathname+'index.html':url.pathname;
+     return new Response(await readFile(join(site.pages,file)));
    };
    const result=verifySite('https://ref-pro.de',{...env,STATISTICS:'enabled',REFPRO_PUBLISHABLE:publishable},site,'0.19.0',false,request);
    if(failure)await assert.rejects(result);
@@ -271,8 +272,8 @@ test('server-side registration checks installed SQL, privileges, privacy, clock 
  create schema cron;create schema auth;create schema rp17_private;
  create table auth.users(id uuid primary key);create table public.rp_users(id uuid primary key,status text);
  create table rp17_private.workspaces(user_id uuid primary key,revision bigint,snapshot jsonb,updated_at timestamptz);
- create table rp17_private.beta_settings(singleton boolean, registration text,legal jsonb);
- insert into rp17_private.beta_settings values(true,'closed',jsonb_build_object('privacy',repeat('x',110)));
+ create table rp17_private.beta_settings(singleton boolean, registration text,legal jsonb,operator_ready boolean);
+ insert into rp17_private.beta_settings values(true,'closed',jsonb_build_object('privacy',repeat('x',110)),false);
  create table rp17_private.refpro181_sealed(digest text,sealed bytea,expiry timestamptz);
  insert into rp17_private.refpro181_sealed select encode(sha256('sample'::bytea),'hex'),'sample'::bytea,now()+interval '1 day';
  alter table rp17_private.refpro181_sealed enable row level security;

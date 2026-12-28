@@ -10,7 +10,7 @@ import {legacyFixtures, legacyPlan, mergeLegacyGames} from './legacy-schedule.mj
 import {archiveActivity, archiveDemand, archiveSources, historyWindows, nextArchiveJob, storeArchive} from './history-archive.mjs';
 import defaultDebSources from './deb-sources17.json' with {type:'json'};
 import {inviteByEmail, invitationMailConfigured} from './beta-invite-mail.mjs';
-import {approvalMailConfigured, sendApprovalMail, operationsKey, productionProject} from './approval-mail.mjs';
+import {approvalMailConfigured, sendApprovalMail, accountMailConfigured, sendAccountMail, operationsKey, productionProject} from './approval-mail.mjs';
 
 const limits = {
   contact: {config: 'CONTACT_DAILY_LIMIT',max:10, perUser:3},
@@ -1379,7 +1379,7 @@ async function serviceHealth(env) {
     remaining:Math.max(0, Math.min(queueLimit-used.sharedDeb, quotas.deb?.remaining ?? 0))} : null;
   return response({healthSchema, workerVersion:env.REFPRO_VERSION?.id ?? null,
     deb:schedule.accessEnabled && (schedule.feedConfigured || schedule.browserWorkerConfigured), feed:schedule.accessEnabled && schedule.feedConfigured,
-    browserRun, approvalMailReady:approvalMailConfigured(env), betaDeletionReady:Boolean(operationsKey(env)), manualUsage:used?.manualUsage ?? null, schedule:{...schedule, progress, queueQuota, settings:storedSettings}, quotas, issues, timezone:'UTC'});
+    browserRun, approvalMailReady:approvalMailConfigured(env)||accountMailConfigured(env), betaDeletionReady:Boolean(operationsKey(env)), manualUsage:used?.manualUsage ?? null, schedule:{...schedule, progress, queueQuota, settings:storedSettings}, quotas, issues, timezone:'UTC'});
 }
 
 function deletionClient(env, authorization) {
@@ -1457,14 +1457,22 @@ async function finalizeDeletion(request,env,user) {
 }
 
 export default {
-  async scheduled(_event, env) {
+  async scheduled(_event, env, context) {
     if(_event.cron===resultsCron){
       env=sourcePolicy(env);
+      if(accountMailConfigured(env)){
+        const mail=sendAccountMail(env,async()=>{
+          const reserved=await budget(env,'reserve',{name:'inviteMail',uid:'approval-mail',limit:dailyLimit(env,'inviteMail')});
+          return reserved.ok;
+        }).catch(()=>console.warn('refpro.account_mail will retry'));
+        if(context)context.waitUntil(mail);
+        else await mail;
+      }
       if(configuredResults(env)){
         const res=await sharedSchedule(new Request('https://budget.invalid/results-clock'),env,'/results-clock',{tick:true});
         if(!res.ok)throw Error('Result scheduler unavailable');
       }
-      return; // Never run mail, deletion or retention tasks on this trigger.
+      return; // The account mail queue never enables deletion or storage maintenance.
     }
     if (!operationsKey(env)) return;
     if (env.SUPABASE_URL === productionProject) {

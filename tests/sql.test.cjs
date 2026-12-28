@@ -1156,3 +1156,104 @@ test('0.18.1 library releases only its own unchanged drafts and never grants mem
   await assert.rejects(rows(),{code:'42501'});
   await assert.rejects(file(6),{code:'42501'});
 });
+
+test('production registration keeps invite-only and confirmation gates, standard roles, and both notification events', async () => {
+  const db=new PGlite();
+  const person='00000000-0000-4000-8000-000000000075';
+  const other='00000000-0000-4000-8000-000000000076';
+  const legal={imprint:'Fiktives Impressum',privacy:'Fiktiver Datenschutzhinweis. '.repeat(5),contact:'Fiktiver Betrieb',beta:'Fiktive Nutzungshinweise'};
+  const load=path=>fs.readFileSync(require.resolve(path),'utf8');
+  const role=async(name,uid='')=>{
+    await db.exec('reset role');
+    await db.query("select set_config('request.jwt.claim.sub',$1,false),set_config('request.jwt.claim.role',$2,false)",[uid,name]);
+    if(name)await db.exec('set role '+name);
+  };
+  const query=(sql,args=[])=>db.query(sql,args).then(result=>result.rows);
+  const enroll=(id,email,invite)=>query('insert into auth.users(id,email,raw_user_meta_data) values($1,$2,$3)',
+    [id,email,invite?{refpro_invite:invite,role:'admin'}:{}]);
+  const registration=(mode,confirm=false)=>query('select rp19_registration($1,20,2,$2)',[mode,confirm]);
+  const issue=()=>query("select rp19_invite('new-fixture@example.invalid','Test Name') token").then(rows=>rows[0].token);
+  const claim=()=>query('select id,kind,email,attempt from rp19_account_mail_claim() order by kind');
+  const activate=()=>query("select rp17_beta_user($1,'referee','active','{}',null,null)",[person]);
+  try {
+    await setup(db);
+    await db.exec("create function auth.role() returns text language sql as $$select current_setting('request.jwt.claim.role',true)$$;");
+    for (const file of fs.readdirSync(require('node:path').resolve(__dirname,'../supabase/migrations')).filter(name=>name.endsWith('.sql')).sort())
+      await db.exec(load('../supabase/migrations/'+file));
+    await db.exec(`create schema cron;
+      create table cron.job(active boolean,jobname text,database text,schedule text,command text);
+      insert into cron.job values(true,'refpro-181-purge',current_database(),'0 22,23 * * *','select rp17_private.usage_purge()'),
+      (true,'refpro-181-sealed-purge',current_database(),'37 * * * *','delete from rp17_private.refpro181_sealed where expiry <= now()');
+      create table rp17_private.refpro181_sealed(digest text,sealed bytea,expiry timestamptz);
+      alter table rp17_private.refpro181_sealed enable row level security;
+      insert into rp17_private.refpro181_sealed select encode(sha256('sample'::bytea),'hex'),'sample'::bytea,now()+interval '1 day';`);
+    for (const file of ['usage','results','history'])await db.exec(load('../supabase/release/0181-'+file+'.sql'));
+    await db.exec('update rp17_private.result_control181 set enabled=true,reports=true');
+    await query('update rp17_private.beta_settings set legal=$1 where singleton',[legal]);
+    const {schemaDigest}=await import('../scripts/update181/release.mjs');
+    const {registrationQuery}=await import('../scripts/update181/register-installation.mjs');
+    const previous=await schemaDigest('enabled','disabled'),verifiedContract=await schemaDigest('enabled','enabled');
+    await db.exec('begin;'+await registrationQuery({bootstrap:true,previous:null,verifiedContract:previous})+'commit;');
+    const upgrade=await registrationQuery({previous,verifiedContract,calendar:true,upgradeAdministration:true});
+    await db.exec('begin;'+upgrade+'commit;');
+    const proof=async()=>Boolean((await query("select refpro_install_check($1,repeat('a',64)) value",[verifiedContract]))[0].value);
+    assert.ok(await proof());
+    assert.equal((await query("select rp17_beta_public()->>'registration' mode"))[0].mode,'closed');
+    await assert.rejects(enroll(person,'new-fixture@example.invalid'),/geschlossen/);
+    await role('authenticated',ids.a);
+    await assert.rejects(registration('invite'),{code:'42501'});
+    await assert.rejects(issue(),{code:'42501'});
+    await assert.rejects(claim(),{code:'42501'});
+    await role('authenticated',ids.admin);
+    await assert.rejects(registration('invite'),/technische Freigabe/);
+    await role('');
+    await query("update rp17_private.beta_settings set operator_ready=true,legal=$1,registration='invite' where singleton",[legal]);
+    assert.ok(await proof());
+    await assert.rejects(enroll(person,'new-fixture@example.invalid'),/Einladung/);
+    await role('authenticated',ids.admin);
+    const revoked=await issue();
+    const [listed]=await query("select rp17_beta_invites()->'pending' entries");
+    assert.equal(listed.entries[0].name,'Test Name');
+    assert.ok(!JSON.stringify(listed).includes(revoked));
+    await query('select rp17_beta_revoke_invite($1)',[listed.entries[0].id]);
+    const token=await issue();
+    await role('');
+    await assert.rejects(enroll(person,'new-fixture@example.invalid',revoked),/Einladung/);
+    await assert.rejects(enroll(person,'wrong-fixture@example.invalid',token),/Einladung/);
+    await enroll(person,'new-fixture@example.invalid',token);
+    await assert.rejects(enroll(other,'new-fixture@example.invalid',token),/Einladung/);
+    assert.deepEqual(await query('select role,status,display_name from public.rp_users where id=$1',[person]),
+      [{role:'referee',status:'pending',display_name:'Test Name'}]);
+    assert.deepEqual(await query('select raw_user_meta_data from auth.users where id=$1',[person]),[{raw_user_meta_data:{role:'admin'}}]);
+    assert.deepEqual(await query('select role from rp17_private.beta_users where id=$1',[person]),[]);
+    await role('authenticated',ids.admin);
+    await assert.rejects(activate(),/noch nicht bestätigt/);
+    await role('service_role');
+    assert.deepEqual(await claim(),[]);
+    await role('');
+    await query('update auth.users set email_confirmed_at=now() where id=$1',[person]);
+    assert.deepEqual(await query('select status from public.rp_users where id=$1',[person]),[{status:'pending'}]);
+    await role('authenticated',ids.admin);
+    await activate();
+    await activate();
+    await role('service_role');
+    const due=await claim();
+    assert.deepEqual(due,[
+      {id:person,kind:'activated',email:'new-fixture@example.invalid',attempt:1},
+      {id:person,kind:'registered',email:null,attempt:1}
+    ]);
+    assert.deepEqual(await claim(),[]);
+    for(const row of due)await query("select rp19_account_mail_finish($1,$2,$3,'accepted')",[row.id,row.kind,row.attempt]);
+    await role('authenticated',ids.admin);
+    await assert.rejects(registration('manual'),/bestätige/);
+    await registration('manual',true);
+    await role('');
+    assert.ok(await proof());
+    await enroll(other,'manual-fixture@example.invalid');
+    assert.deepEqual(await query('select role,status from public.rp_users where id=$1',[other]),[{role:'referee',status:'pending'}]);
+    await role('authenticated',ids.admin);
+    await registration('closed');
+    await role('');
+    await assert.rejects(enroll('00000000-0000-4000-8000-000000000077','closed-fixture@example.invalid'),/geschlossen/);
+  } finally { await db.close(); }
+});

@@ -17,25 +17,41 @@ language sql stable security definer set search_path='' as $state$
           pg_catalog.pg_get_functiondef(p.oid) definition
    from pg_catalog.pg_proc p
    where (p.pronamespace='public'::regnamespace and p.proname in
-     ('rp181_open','rp181_activity','rp181_usage','rp181_enrich','rp181_candidates','rp17_push','rp17_profile','refpro_install_check'))
+     ('rp181_open','rp181_activity','rp181_usage','rp181_enrich','rp181_candidates','rp17_push','rp17_profile','refpro_install_check',
+      'rp19_registration','rp19_invite','rp19_account_mail_claim','rp19_account_mail_finish',
+      'rp17_beta_invite','rp17_beta_invites','rp17_beta_revoke_invite','rp17_beta_public','rp17_beta_user'))
      or (p.pronamespace='rp17_private'::regnamespace and p.proname in
-     ('usage_purge','active_user','installation_state181'))
+     ('usage_purge','active_user','installation_state181','beta_signup','beta_ensure_profile',
+      'beta_activate_verified','beta_signup_profile','enqueue_account_mail190'))
  ), objects as (
    select c.oid,c.relname,c.relrowsecurity,c.relforcerowsecurity,c.relacl,c.relowner,
      (select jsonb_agg(jsonb_build_array(a.attname,a.atttypid,a.attnotnull) order by a.attnum)
        from pg_catalog.pg_attribute a where a.attrelid=c.oid and a.attnum>0 and not a.attisdropped) cols,
      (select jsonb_agg(to_jsonb(p) order by p.polname) from pg_catalog.pg_policy p where p.polrelid=c.oid) policies
    from pg_catalog.pg_class c where c.relnamespace='rp17_private'::regnamespace and c.relname in
-     ('workspaces','usage_day','result_control181','refpro181_sealed','installation181','beta_settings')
+     ('workspaces','usage_day','result_control181','refpro181_sealed','installation181','beta_settings',
+      'beta_invites','beta_admissions','account_mail190')
+ ), triggers as (
+   select t.tgname,t.tgenabled,pg_catalog.pg_get_triggerdef(t.oid) definition
+   from pg_catalog.pg_trigger t
+   join pg_catalog.pg_class c on c.oid=t.tgrelid
+   join pg_catalog.pg_namespace n on n.oid=c.relnamespace
+   where (n.nspname='auth' and c.relname='users' and t.tgname in
+      ('rp17_beta_before_signup','zz_rp17_beta_ensure_profile','rp17_beta_verify_email','rp19_registration_mail'))
+      or (n.nspname='public' and c.relname='rp_users' and t.tgname in ('rp17_beta_new_profile','rp19_activation_mail'))
  )
  select encode(sha256(convert_to(jsonb_build_array(
     (select jsonb_agg(to_jsonb(r) order by r.oid) from routines r),
     (select jsonb_agg(to_jsonb(o) order by o.oid) from objects o),
+    (select jsonb_agg(to_jsonb(t) order by t.tgname) from triggers t),
     (select legal->>'privacy' from rp17_private.beta_settings where singleton)
  )::text,'UTF8')),'hex')
- where exists(select from rp17_private.beta_settings where singleton and registration='closed' and length(legal->>'privacy')>100)
+ where exists(select from rp17_private.beta_settings where singleton and
+    (registration='closed' or registration in ('invite','manual') and operator_ready and
+      (select count(*)=6 and bool_and(tgenabled in ('O','A')) from triggers)) and length(legal->>'privacy')>100)
    and exists(select from rp17_private.result_control181 where singleton and enabled and reports)
-   and (select count(*)=6 and bool_and(relrowsecurity) from objects)
+   and (select count(*) filter(where relname not in ('beta_invites','beta_admissions','account_mail190'))=6
+     and bool_and(relrowsecurity) from objects)
    and (select count(*)=5 and bool_and(prosecdef and not has_function_privilege('anon',oid,'execute')
      and has_function_privilege('authenticated',oid,'execute')=(proname in ('rp181_open','rp181_activity','rp181_usage'))
      and has_function_privilege('service_role',oid,'execute')=(proname in ('rp181_enrich','rp181_candidates')))
