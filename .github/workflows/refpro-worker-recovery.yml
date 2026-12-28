@@ -1,0 +1,106 @@
+name: RefPro recover verified inactive worker
+on:
+  workflow_dispatch:
+permissions:
+  contents: read
+concurrency:
+  group: refpro-pages-production
+  cancel-in-progress: false
+jobs:
+  recover:
+    if: github.repository == 'Reindl91/referee-pro' && github.ref == 'refs/heads/main' && github.actor == 'Reindl91' && github.triggering_actor == 'Reindl91'
+    environment: refpro-pages-production
+    runs-on: ubuntu-24.04
+    timeout-minutes: 8
+    env:
+      STATISTICS: enabled
+      REFPRO_EASYREF: enabled
+    steps:
+      - uses: actions/checkout@34e114876b0b11c390a56381ad16ebd13914f8d5
+        with:
+          persist-credentials: false
+          fetch-depth: 0
+      - uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020
+        with:
+          node-version: '24.22.3'
+      - name: Confirm only operational workflows changed since verified release
+        run: |
+          git merge-base --is-ancestor 14f4dcbc85f6d598ef63ec3d1be2bad75ff8eca9 HEAD
+          git diff --name-only 14f4dcbc85f6d598ef63ec3d1be2bad75ff8eca9 HEAD | while read -r file; do
+            case "$file" in
+              .github/workflows/refpro-worker-diagnosis.yml|.github/workflows/refpro-worker-recovery.yml) ;;
+              *) exit 1 ;;
+            esac
+          done
+      - run: npm ci --prefix .github/refpro-test --ignore-scripts --no-audit --no-fund
+      - run: npm ci --prefix worker --ignore-scripts --no-audit --no-fund
+      - name: Rebuild and verify exact previously approved worker; reconcile only that orphan
+        env:
+          MAIN_READ_TOKEN: ${{ github.token }}
+          WORKER_TOKEN: ${{ secrets.WORKER_TOKEN }}
+          PAGES_TOKEN: ${{ secrets.PAGES_TOKEN }}
+        run: |
+          node --input-type=module <<'JS'
+          import {readFile,mkdtemp} from 'node:fs/promises';
+          import {tmpdir} from 'node:os';
+          import {join} from 'node:path';
+          import {spawnSync} from 'node:child_process';
+          import {createHash} from 'node:crypto';
+          import {validate,cron} from './scripts/update181/worker-release.mjs';
+          import {buildConfig,build} from './scripts/update181/build.mjs';
+          import {schemaDigest,assertHead,project,deploymentUrl} from './scripts/update181/release.mjs';
+          import {assertInstalled} from './scripts/update181/installation.mjs';
+          const must=(ok,phase)=>{if(!ok)throw Error(phase)};
+          const same=(a,b)=>JSON.stringify(a)===JSON.stringify(b);
+          const hash=b=>createHash('sha256').update(b).digest('hex');
+          const env={...process.env};
+          must(env.WORKER_TOKEN&&env.PAGES_TOKEN&&env.WORKER_TOKEN!==env.PAGES_TOKEN,'Access configuration');
+          env.REFPRO_PUBLISHABLE=await buildConfig(env);
+          env.SCHEMA_DIGEST=await schemaDigest('enabled','enabled');
+          must(env.SCHEMA_DIGEST==='905a09f0981f0cee5166d60b48cbbe394bff2609c76114ae6ed9c71fdf7e34cd','Installed contract changed');
+          const root=await mkdtemp(join(tmpdir(),'refpro-recovery-'));
+          const site=await build(join(root,'candidate'),{commit:env.GITHUB_SHA,publishable:env.REFPRO_PUBLISHABLE,statistics:true,easyref:true});
+          const bundle=join(root,'api.mjs');
+          must(spawnSync('.github/refpro-test/node_modules/esbuild/bin/esbuild',['worker/index.mjs','--bundle','--external:node:*','--platform=browser','--format=esm','--outfile='+bundle],{stdio:'ignore',timeout:30000,env:{PATH:env.PATH,HOME:root}}).status===0,'Worker build');
+          const codeHash=hash(await readFile(bundle));
+          must(codeHash==='478ab5fabedb73ac5fa9ae53172fa3ede165649b8083c8657fee8cb4ab4d7d55','Exact worker artifact mismatch');
+          const message='RefPro 0.19.0 14f4dcbc85f6d598ef63ec3d1be2bad75ff8eca9 '+codeHash;
+          const account=(await readFile('.github/refpro-test/deploy.mjs','utf8')).match(/const account = '([a-f0-9]{32})'/)?.[1];
+          must(account,'Account configuration');
+          const base='https://api.cloudflare.com/client/v4/accounts/'+account;
+          async function request(path,token,method='GET',body){
+            const r=await fetch(base+path,{method,redirect:'error',signal:AbortSignal.timeout(20000),headers:{Authorization:'Bearer '+token,...body?{'content-type':'application/json'}:{}},body:body?JSON.stringify(body):undefined});
+            must(r.ok,'Provider HTTP '+r.status);const j=await r.json();must(j.success,'Provider response');return j.result;
+          }
+          const api=(p,m,b)=>request('/workers/scripts/refpro-api'+p,env.WORKER_TOKEN,m,b);
+          const pages=p=>request('/pages/projects/ref-pro'+p,env.PAGES_TOKEN);
+          const page=project(await pages(''));
+          const detail=await pages('/deployments/'+page.id);
+          must(detail.uses_functions===true&&detail.aliases?.includes('https://ref-pro.de')&&detail.services?.REFPRO_API?.service==='refpro-api'&&!detail.services?.REFPRO_API_TEST,'Pages rollback configuration');
+          deploymentUrl(detail.url);
+          const current=async()=>{const v=(await api('/deployments')).deployments[0].versions;must(v.length===1&&v[0].percentage===100&&/^[a-f0-9-]{36}$/.test(v[0].version_id),'Active worker');return v[0].version_id};
+          const latest=async()=> (await api('/versions?per_page=1')).items[0].id;
+          const schedules=async()=>{const d=await api('/schedules');const l=(d.schedules??d).map(v=>v.cron);must(l.every(x=>typeof x==='string')&&new Set(l).size===l.length,'Schedules');return l.sort()};
+          const previous=await current(), id=await latest(), before=await schedules();
+          must(previous.startsWith('bb63a5b1')&&id.startsWith('710789fe')&&previous!==id&&/^[a-f0-9-]{36}$/.test(id)&&before.includes(cron),'Known orphan pair changed');
+          const old=await api('/versions/'+previous),next=await api('/versions/'+id);
+          const preserve=r=>[r.script_runtime.compatibility_date,r.script_runtime.compatibility_flags??[],r.bindings.map(b=>[b.name,b.type,b.text,b.class_name,b.namespace_id]).sort(([a],[b])=>a.localeCompare(b))];
+          validate(old.resources,env,true);validate(next.resources,env,true);
+          must(old.resources.script_runtime.compatibility_flags.includes('nodejs_compat')&&next.annotations?.['workers/message']===message&&same(preserve(old.resources),preserve(next.resources)),'Worker preservation');
+          await assertInstalled(env,site.digest);
+          await assertHead(env);
+          must(await current()===previous&&await latest()===id&&same(await schedules(),before)&&project(await pages('')).id===page.id,'Concurrent change');
+          console.log('Verified exact previously approved artifact, contract, bindings and unchanged schedules.');
+          const activate=version_id=>api('/deployments','POST',{strategy:'percentage',versions:[{version_id,percentage:100}]});
+          try {
+            await activate(id);
+            must(await current()===id&&await latest()===id&&same(await schedules(),before)&&project(await pages('')).id===page.id,'Post-activation check');
+            await assertHead(env);
+          } catch {
+            if(await current()===id&&await latest()===id&&same(await schedules(),before)){
+              await activate(previous);must(await current()===previous,'Rollback confirmation');
+            }
+            throw Error('Recovery stopped; inspect live worker, never repeat indeterminate write');
+          }
+          console.log('Orphan reconciled; Pages unchanged. Normal protected release must still run.');
+          JS
