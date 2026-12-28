@@ -1104,7 +1104,12 @@ test('imports a real legacy worker pairing through the shared cache and assigns 
     });
     await visible(finished.getByText('Penaltyschießen · 0:1',{exact:true}));
     await visible(finished.getByText('Verlängerung · 0:0',{exact:true}));
-    assert.equal(await finished.getByRole('link',{name:'Offizieller Spielbericht'}).getAttribute('href'),historical.source);
+    const previousLink = new URL(historical.source);
+    const currentLink = new URL(await finished.getByRole('link',{name:'Offizieller Spielbericht'}).getAttribute('href'));
+    assert.equal(currentLink.origin, 'https://deb-online.live');
+    assert.equal(currentLink.pathname, '/');
+    assert.equal(currentLink.searchParams.get('hl_game'), previousLink.searchParams.get('gameId'));
+    assert.equal(currentLink.searchParams.get('hl_div'), previousLink.searchParams.get('divisionId'));
     assert.equal(await page.evaluate(()=>db.games.find(game=>game.id==='worker-format-past').fee),222);
     assert.deepEqual(upstreamRequests,['/schedule','/results']);
   } finally { global.fetch = original; Date.now = originalNow; await browser.close(); instance.close(); }
