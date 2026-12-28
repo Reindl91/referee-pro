@@ -2,6 +2,7 @@ const RP17 = (() => {
   const guestCalendar = 'rp-calendar-url';
   const emptySnapshot = {db: structuredClone(defaults), files: {}};
   const recoveryKey = 'refpro17-recovery';
+  const pendingCalendarKey = 'refpro17-pending-calendar';
   const authLinkTitles = {email: 'E-Mail-Adresse bestätigen', signup: 'E-Mail-Adresse bestätigen',
     recovery: 'Passwort zurücksetzen', invite: 'Einladung annehmen', magiclink: 'Anmeldung bestätigen',
     email_change: 'Adressänderung bestätigen'};
@@ -114,6 +115,26 @@ const RP17 = (() => {
     return value;
   }
 
+  function stageCalendar(accountId, link) {
+    if (!link) return true;
+    if (!accountId) return false;
+    try {
+      localStorage.setItem(pendingCalendarKey,JSON.stringify({accountId,link,until:Date.now()+7*86400_000}));
+      return true;
+    } catch { return false; }
+  }
+
+  function restorePendingCalendar() {
+    try {
+      const pending=JSON.parse(localStorage.getItem(pendingCalendarKey));
+      if (!pending) return;
+      if (pending.until<=Date.now()) { localStorage.removeItem(pendingCalendarKey); return; }
+      if (!active() || uid!==pending.accountId) return;
+      if (calendarLink() || storeProfile({},RefProData.easyRefLink(pending.link)))
+        localStorage.removeItem(pendingCalendarKey);
+    } catch { /* Leave existing profile settings intact. */ }
+  }
+
   const protectedInputs = new WeakMap();
   const sensitive = {
     tax: {label: 'Steuer-Nr. / USt-ID', edit: 'Steuerangabe bearbeiten', inputMode: 'text',
@@ -123,23 +144,36 @@ const RP17 = (() => {
   };
 
   function sensitiveField(kind) {
-    if (kind==='calendar' && globalThis.RefProConfig?.easyRefOnline===false)
-      return calendarLink() ? '<p>Dein bisheriger Link bleibt gespeichert. Der Abruf ist pausiert.</p>' : '';
+    if (kind==='calendar' && !active()) return '<p>Den persönlichen Kalenderlink kannst du in einem RefPro-Konto speichern.</p>';
     const {label, edit, value} = sensitive[kind];
     const current = value();
     const display = current ? kind === 'calendar' ? 'Link gespeichert' : current : 'Leer';
     return '<div class="rp17-sensitive" data-profile-field="' + kind + '"><label for="rp17-setting-' + kind + '">' +
       label + ' (optional)</label><div class="row"><textarea id="rp17-setting-' + kind + '" rows="1" readonly autocomplete="off"' +
       ' aria-describedby="rp17-setting-error-' + kind + '">' + esc(display) + '</textarea>' +
-      '<button type="button" class="secondary" onclick="RP17.editSensitive(this)">' + edit + '</button></div>' +
+      '<button type="button" class="secondary" onclick="RP17.editSensitive(this)">' + edit + '</button>' +
+      (kind==='calendar' && current ? '<button type="button" class="secondary" onclick="RP17.removeCalendarLink(this)">EasyRef-Link entfernen</button>' : '') + '</div>' +
       '<p id="rp17-setting-error-' + kind + '" class="rp17-field-error" data-profile-error aria-live="polite"></p></div>';
   }
 
   function editSensitive(button) {
     const row = button.closest('[data-profile-field]');
-    const setting = sensitive[row.dataset.profileField];
-    const input = row.querySelector('textarea');
-    input.value = setting.value();
+    const kind = row.dataset.profileField;
+    const setting = sensitive[kind];
+    let input = row.querySelector('textarea,input');
+    if (kind==='calendar') {
+      const field=document.createElement('input');
+      field.type='password';
+      field.id=input.id;
+      field.setAttribute('aria-describedby',input.getAttribute('aria-describedby'));
+      field.autocomplete='off';
+      field.maxLength=1999;
+      field.placeholder='Persönlichen Link einfügen';
+      input.replaceWith(field);
+      input=field;
+      delete row.dataset.removeCalendar;
+      row.querySelector('[data-profile-error]').textContent='';
+    } else input.value = setting.value();
     input.inputMode = setting.inputMode;
     input.autocapitalize = 'none';
     input.spellcheck = false;
@@ -153,8 +187,21 @@ const RP17 = (() => {
     input.focus();
   }
 
+  function removeCalendarLink(button) {
+    const row=button.closest('[data-profile-field="calendar"]');
+    const input=row.querySelector('textarea,input');
+    input.value='';
+    input.readOnly=true;
+    row.dataset.removeCalendar='true';
+    row.querySelector('[data-profile-error]').textContent='Der Link wird beim Speichern entfernt.';
+    const form=row.closest('form');
+    if (form.id==='rp17-profile-form') { dirty=true; form.dataset.dirty='true'; }
+    row.querySelector('button').hidden=false;
+  }
+
   function readSensitive(form, kind) {
     const row = form.querySelector('[data-profile-field="' + kind + '"]');
+    if (kind==='calendar' && row?.dataset.removeCalendar==='true') return {ok:true,value:''};
     const input = protectedInputs.get(row);
     if (!input) return {ok: true};
     const feedback = row.querySelector('[data-profile-error]');
@@ -162,7 +209,7 @@ const RP17 = (() => {
       const value = sensitive[kind].validate(input.value);
       input.removeAttribute('aria-invalid');
       feedback.textContent = '';
-      return {ok: true, value};
+      return {ok: true, value:kind==='calendar' && !value ? undefined : value};
     } catch (error) {
       feedback.textContent = error.message;
       input.setAttribute('aria-invalid', 'true');
@@ -311,6 +358,12 @@ const RP17 = (() => {
       return false;
     }
     dirty = false;
+    if (calendar!==undefined && uid) {
+      try {
+        const draft=JSON.parse(localStorage.getItem(pendingCalendarKey));
+        if (draft?.accountId===uid) localStorage.removeItem(pendingCalendarKey);
+      } catch {}
+    }
     return true;
   }
 
@@ -361,6 +414,7 @@ const RP17 = (() => {
     syncState = state;
     message = text;
     if (state === 'ok') {
+      restorePendingCalendar();
       if (unlocked && RefProProfile.restore(login?.user.email)) RefProProfile.header(db.profile);
       // The first pull can deliver games after the local schedule has already been checked.
       if (active() && canAssign() && !document.hidden) RP17Features.syncOfficial();
@@ -401,6 +455,10 @@ const RP17 = (() => {
       (isSignUp && registration === 'invite' ? (inviteCode ? '<p>Persönliche Einladung erkannt. Verwende die E-Mail-Adresse, an die sie gerichtet ist.</p>' :
         field('Einladungscode','invite','','text','required maxlength="64" autocomplete="off"')) : '') +
       (isSignUp ? '<details><summary>Profilbild auswählen (optional)</summary>' + RefProProfile.picker() + '</details>' : '') +
+      (isSignUp ? '<details><summary>Persönlicher EasyRef-Kalender (optional)</summary>' +
+        '<label>Persönlicher EasyRef-Link (optional)<input data-signup-calendar type="password" maxlength="1999" ' +
+        'inputmode="url" autocomplete="off" autocapitalize="off" spellcheck="false"></label>' +
+        '<p>Nach der ersten Anmeldung auf diesem Gerät wird der Link in deinem privaten Profil gespeichert.</p></details>' : '') +
       (isSignUp ? '<p>Bestätige deine E-Mail-Adresse.' + (['manual','invite'].includes(registration) ? ' Anschließend schaltet die Administration dein Konto frei.' : '') + '</p>' : '') +
       '<div class="row"><button>' + action + '</button>' +
       (isLogin && passkeys ? '<button class="secondary" type="button" onclick="RP17.passkeyLogin()">Mit Passkey anmelden</button>' : '') + '</div></form>' +
@@ -520,10 +578,22 @@ const RP17 = (() => {
         RefProAuth.remember(true);
         if (RP17Beta.registration()==='closed') throw {code:'signup_disabled'};
         const data = RP17Beta.registration()==='invite' ? {refpro_invite:inviteCode || String(values.get('invite') || '').trim()} : {};
-        RefProAuth.result(await auth.signUp({email,password,options:{emailRedirectTo:RefProAuth.redirect(),data}}));
+        const calendarInput=form.querySelector('[data-signup-calendar]');
+        let calendar;
+        try { calendar=RefProData.easyRefLink(calendarInput?.value); }
+        catch (error) {
+          calendarInput.closest('details').open=true;
+          calendarInput.focus();
+          setAuthMessage(error.message);
+          return;
+        }
+        const signed=RefProAuth.result(await auth.signUp({email,password,options:{emailRedirectTo:RefProAuth.redirect(),data}}));
+        const staged=stageCalendar(signed?.user?.id,calendar);
+        if (calendarInput) calendarInput.value='';
         RefProProfile.stage(email,values.get('avatar18'));
         inviteCode = '';
-        setAuthMessage('Prüfe dein Postfach und bestätige deine E-Mail-Adresse.');
+        setAuthMessage('Prüfe dein Postfach und bestätige deine E-Mail-Adresse.' +
+          (staged ? '' : ' Den EasyRef-Link kannst du später im Profil hinterlegen.'));
       } else {
         RefProAuth.remember(values.has('remember'));
         RefProAuth.result(await auth.signInWithPassword({email, password}));
@@ -1097,7 +1167,7 @@ const RP17 = (() => {
 
   return {
     active, boot, mayNavigate, authSubmit, openAuth, registrationLoaded, useLocal, verifyLink, cancelLink, changePassword, accountAction, checkAccount, signOut,
-    passkeyLogin, registerPasskey, calendarLink, saveCalendar, sensitiveField, editSensitive, readSensitive, profileSettings, saveProfile, storeProfile, viewReady, canUpdate, canAssign, fileStatus, refreshFileStatuses, importLocal, review, resolve, backupReview, useBackupItem, exportFile, removeFiles, savePrivateFiles,
+    passkeyLogin, registerPasskey, calendarLink, saveCalendar, sensitiveField, editSensitive, removeCalendarLink, readSensitive, profileSettings, saveProfile, storeProfile, viewReady, canUpdate, canAssign, fileStatus, refreshFileStatuses, importLocal, review, resolve, backupReview, useBackupItem, exportFile, removeFiles, savePrivateFiles,
     queueSync: () => engine?.schedule(), syncNow: () => engine?.run(undefined, true), showSync, get nowActive() { return unlocked; }, get uid() { return uid; }
   };
 })();

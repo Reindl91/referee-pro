@@ -1,37 +1,31 @@
 const RP17Features = (() => {
-  const calendarPaused = () => globalThis.RefProConfig?.easyRefOnline === false;
+  const calendarPaused = () => globalThis.RefProConfig?.releaseSite ?
+    globalThis.RefProConfig.easyRefOnline!==true : globalThis.RefProConfig?.easyRefOnline===false;
   const calendarHint = 'Der EasyRef-Onlineabruf ist in dieser Version nicht freigegeben. Der Import einer eigenen ICS-Datei ist verfügbar.';
-  const calendarAuto = () => settings().autoCalendar && (!globalThis.RefProConfig?.releaseSite || settings().calendarConsent181===true);
-  const msHour = 3_600_000;
   const settings = () => db.ui17 ??= {};
   let calendarBusy = false, calendarSummary = '', debTask, debQueued = false, debMessage = '';
   let addressMessage = '';
-  let nextCalendar = 0, nextDeb = 0;
+  let nextDeb = 0;
   const quote = value => esc(JSON.stringify(value));
-
-  function changeSetting(name, value) {
-    if (name==='autoCalendar' && calendarPaused()) return;
-    if (name === 'autoCalendar' && value &&
-        !confirm('Der RefPro-Dienst ruft den privaten EasyRef-Link regelmäßig für deine Einteilungen ab. Automatischen Abruf aktivieren?')) {
-      render();
-      return;
-    }
-    if(name==='autoCalendar' && globalThis.RefProConfig?.releaseSite)settings().calendarConsent181=Boolean(value);
-    settings()[name] = value;
-    save();
-    render();
-    if (value) background();
-  }
-
-  function setting(label, name, checked, unavailable = false) {
-    return '<label class="rp17-check"><input type="checkbox"' + (checked ? ' checked' : '') + (unavailable ? ' disabled' : '') +
-      ' onchange="RP17Features.changeSetting(\'' + name + '\',this.checked)"> ' + label + '</label>';
-  }
 
   function calendarSettings() {
     if (calendarPaused()) return '<p>'+calendarHint+'</p>';
-    return RP17.active() ? setting('EasyRef-Einteilungen automatisch übernehmen', 'autoCalendar', calendarAuto()) :
-      '<p class="muted">Der automatische Abruf steht nach der Anmeldung zur Verfügung.</p>';
+    return '<p>Du startest den Abruf unter Spiele. Prüfe neue oder geänderte Einteilungen vor der Übernahme.</p>';
+  }
+
+  function calendarActions() {
+    return !calendarPaused() && RP17.active() ?
+      '<button type="button" onclick="RP17Features.fetchSavedCalendar()">EasyRef – Spiele abrufen</button>' : '';
+  }
+
+  function openCalendarProfile() {
+    closeModal();
+    RefProShell.open('Profil');
+    const section = $('[data-settings-group="calendar"]');
+    if (section) {
+      section.open = true;
+      section.scrollIntoView();
+    }
   }
 
   function setCalendarSummary(count, pending) {
@@ -40,62 +34,35 @@ const RP17Features = (() => {
       (pending ? ' · ' + pending + ' zur Prüfung' : '');
   }
 
-  async function readCalendarOnline(link) {
-    if (calendarPaused()) throw Error(calendarHint);
-    if (RP17.active()) return RefProAuth.service('calendar', {url: link});
-    try {
-      const response = await fetch(link, {credentials: 'omit', cache: 'no-store', referrerPolicy: 'no-referrer', redirect: 'error', signal: typeof AbortSignal.timeout === 'function' ? AbortSignal.timeout(12000) : undefined});
-      if (!response.ok) throw Error();
-      return {ics:decodeICS(await response.arrayBuffer())};
-    } catch { throw Error('Direkter Abruf fehlgeschlagen. Du kannst eine ICS-Datei importieren oder dich für den RefPro-Abruf anmelden.'); }
-  }
-
-  async function fetchCalendarForm(event) {
-    event.preventDefault();
-    if (calendarPaused()) return;
-    const status = $('#calmsg');
-    try {
-      const entered = event.target.elements.calendarLinkInput.value.trim();
-      const link = RefProData.easyRefLink(entered || RP17.calendarLink());
-      if (!link) throw Error('Bitte füge deinen EasyRef-Kalenderlink ein.');
-      if (entered) {
-        const previous = RP17.calendarLink();
-        if(globalThis.RefProConfig?.releaseSite && link!==previous)settings().calendarConsent181=false;
-        RP17.saveCalendar(link);
-        if (!save()) {
-          RP17.saveCalendar(previous);
-          status.textContent = 'Der EasyRef-Link konnte nicht gespeichert werden.';
-          return;
-        }
-      }
-      status.textContent = 'Kalender wird geladen …';
-      const calendar = await readCalendarOnline(link);
-      const notice = calendar.stale ? (calendar.notice || 'Der aktuelle Abruf ist fehlgeschlagen.') + ' Gespeicherte Einteilungen vom ' +
-        new Date(calendar.fetchedAt).toLocaleString('de-DE', {timeZone:'Europe/Berlin'}) + ' Uhr werden angezeigt.' : '';
-      if (status.isConnected && $('#modal').open) await previewCalendar(calendar.ics, notice);
-    } catch (error) { if (status.isConnected) status.textContent = error.message; }
-  }
-
-  async function automaticCalendar() {
-    if (calendarPaused() || calendarBusy || !calendarAuto() || !RP17.calendarLink() || Date.now() < nextCalendar) return;
+  async function fetchSavedCalendar() {
+    if (calendarPaused() || !RP17.active() || calendarBusy) return;
     const link = RP17.calendarLink();
+    if (!link) {
+      show('<h2>EasyRef – Spiele abrufen</h2><p>Hinterlege zuerst deinen persönlichen Kalenderlink.</p>' +
+        '<button onclick="RP17Features.openCalendarProfile()">EasyRef-Link im Profil hinterlegen</button>' +
+        '<button class="secondary" onclick="closeModal()">Schließen</button>');
+      return;
+    }
+    const uid = RP17.uid;
+    show('<h2>EasyRef – Spiele abrufen</h2><p id="calmsg" role="status">Kalender wird geladen …</p>' +
+      '<button class="secondary" onclick="closeModal()">Schließen</button>');
+    const status = $('#calmsg');
+    const accepts = () => RP17.active() && RP17.uid === uid && RP17.calendarLink() === link;
+    const current = () => status.isConnected && $('#modal').open && accepts();
     calendarBusy = true;
-    nextCalendar = Date.now() + 4 * msHour;
     try {
-      const calendar = await readCalendarOnline(link);
-      if (calendar.stale) {
-        nextCalendar = Date.now() + Math.max(msHour, (calendar.retryAfter || 0) * 1000);
-        return;
-      }
-      const incoming = calendarRows17(calendar.ics);
-      if (RP17.calendarLink() !== link || !RP17.active()) return;
-      await RefProOfficial.load();
-      if (RP17.calendarLink() !== link || !RP17.active()) return;
-      RefProEasyRef.sync(incoming.filter(item => item.date >= today()));
-      await debSync(true, null, false, true);
-      if (['Home','Spiele'].includes(tab) && RP17.viewReady()) render();
-    } catch (error) { nextCalendar = Date.now() + Math.max(msHour, (error.retryAfter || 0) * 1000); }
-    finally { calendarBusy = false; }
+      const calendar = await RefProAuth.service('calendar', {url: link},'POST',{accountId:uid});
+      if (!current()) return;
+      const feed = await RefProEasyRef.feedKey(link);
+      if (!current()) return;
+      const notice = calendar.stale ? 'EasyRef ist gerade nicht erreichbar. Gezeigt werden die zuletzt gespeicherten Einteilungen.' : '';
+      await previewCalendar(calendar.ics, notice, {feed, fresh:!calendar.stale, current, accepts});
+    } catch (error) {
+      if (current()) status.textContent = error.status === 403 ?
+        'Der EasyRef-Abruf ist derzeit nicht freigegeben.' : error.status === 429 ?
+        'Das Abruflimit ist erreicht. Versuche es später erneut.' :
+        'Der Kalender konnte nicht geladen werden. Prüfe die Verbindung und deinen gespeicherten EasyRef-Link.';
+    } finally { calendarBusy = false; }
   }
 
   async function debSync(manual = false, specificId, assignments = false, followUp = false) {
@@ -319,12 +286,11 @@ const RP17Features = (() => {
   const background = () => {
     if (!RP17.active() || !navigator.onLine || $('#modal').open) return;
     if (RP17Trips.useSaved() && (tab === 'Home' || tab === 'Spiele')) render();
-    automaticCalendar();
     debSync();
     RP17Setup.ready();
   };
 
-  return {calendarSettings, changeSetting, setCalendarSummary, fetchCalendarForm, background,
+  return {calendarSettings, calendarActions, openCalendarProfile, setCalendarSummary, fetchSavedCalendar, background,
     manualDeb, feeLookup, gamesPanel, repairCalendarAddresses, officialCard, reportLink, resultLines, gameDetails, notes, saveNotes,
     archivedReceipts, expenses, pickSeason, pickView, refreshResult,
     syncOfficial: () => debSync(true, null, false, true)};
@@ -355,5 +321,4 @@ document.addEventListener('click', event => {
     RP17Features.gameDetails(card.dataset.gameCard);
   }
 });
-fetchCalendar = RP17Features.fetchCalendarForm;
 lookupMatch = RP17Features.feeLookup;

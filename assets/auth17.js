@@ -83,6 +83,7 @@ globalThis.RefProAuth = (() => {
       throw Error('Online-Abruf deaktiviert. Nutze die manuelle Eingabe oder eine eigene Datei.');
     const login = await session();
     if (!login) throw Error('Bitte zuerst anmelden.');
+    if (options.accountId && options.accountId!==login.user?.id) throw Error('Das angemeldete Konto hat sich geändert.');
     let response;
     const controller = new AbortController();
     const timeout = setTimeout(() => controller.abort(), options.cacheOnly ? 8_000 : path.startsWith('deb/') ? 60_000 : path === 'route' ? 55_000 : 45_000);

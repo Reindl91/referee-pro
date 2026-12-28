@@ -353,12 +353,14 @@ test('mobile and desktop app migrate, synchronize, resolve conflicts and export 
     await page.getByRole('button', {name: 'Mit DEB LIVE abgleichen'}).click();
     await visible(page.getByText('Keine offenen Ergebnisse zum Abgleich.'));
     assert.equal(debReads, before);
-    await page.getByRole('button', {name: 'EasyRef importieren'}).click();
-    await page.getByLabel('Kalenderadresse', {exact: true}).fill('Test-Autofill-Passwort-123!');
-    await page.getByRole('button', {name: 'Jetzt abrufen'}).click();
-    await visible(page.getByText('Bitte füge einen gültigen EasyRef-Kalenderlink', {exact: false}));
-    await page.getByLabel('Kalenderadresse', {exact: true}).fill('https://easyref.gamepitch.net/fixture.ics');
-    await page.getByRole('button', {name: 'Jetzt abrufen'}).click();
+    await page.getByRole('button', {name: 'EasyRef – Spiele abrufen'}).click();
+    await page.getByRole('button', {name: 'EasyRef-Link im Profil hinterlegen'}).click();
+    await page.getByRole('button', {name: 'EasyRef-Link bearbeiten'}).click();
+    await page.getByLabel('Persönlicher EasyRef-Link (optional)', {exact:true}).fill('https://easyref.gamepitch.net/fixture.ics');
+    await page.locator('#rp17-profile-form').getByRole('button', {name:'Speichern',exact:true}).click();
+    await visible(page.getByText('Profil gespeichert.',{exact:true}));
+    await nav(page,'Spiele');
+    await page.getByRole('button', {name: 'EasyRef – Spiele abrufen'}).click();
     await visible(page.getByRole('heading', {name: 'EasyRef-Einteilungen prüfen'}));
     await visible(page.getByText('2 neu · 0 vorhanden · 0 geändert'));
     const secondAssignment = page.getByRole('checkbox', {name: 'Tölzer Löwen U20 – EV Füssen übernehmen'});
@@ -460,8 +462,7 @@ test('mobile and desktop app migrate, synchronize, resolve conflicts and export 
     assert.ok(!JSON.stringify(snapshot()).includes(unexpectedEmail));
     await editTax.click();
     await taxField.fill('   ');
-    await editCalendar.click();
-    await calendarField.fill('');
+    await profile.getByRole('button',{name:'EasyRef-Link entfernen',exact:true}).click();
     await profile.getByLabel('Kontakt-E-Mail (optional)').fill('');
     await saveProfile.click();
     await visible(profile.getByText('Profil gespeichert.'));
@@ -2711,8 +2712,15 @@ test('release gates preserve private calendar settings and offer local ICS previ
     });
     await login(page,url,'a',true);
     await nav(page,'Profil');await waitSynced(page);
-    assert.equal(await page.getByText('EasyRef-Link bearbeiten').count(),0);
+    assert.equal(await page.getByLabel('Persönlicher EasyRef-Link (optional)').inputValue(),'Link gespeichert');
+    await page.getByRole('button',{name:'EasyRef-Link bearbeiten'}).click();
+    assert.equal(await page.getByLabel('Persönlicher EasyRef-Link (optional)').inputValue(),'');
+    const newLink='https://easyref.gamepitch.net/changed-while-paused.ics';
+    await page.getByLabel('Persönlicher EasyRef-Link (optional)').fill(newLink);
+    await page.locator('#rp17-profile-form').getByRole('button',{name:'Speichern',exact:true}).click();
+    await visible(page.getByText('Profil gespeichert.',{exact:true}));
     await nav(page,'Spiele');
+    assert.equal(await page.getByRole('button',{name:'EasyRef – Spiele abrufen'}).count(),0);
     assert.equal(await page.getByText('Mit DEB LIVE abgleichen').count(),0);
     await page.getByRole('button',{name:'EasyRef importieren'}).click();
     assert.equal(await page.getByLabel('Kalenderadresse').count(),0);
@@ -2720,7 +2728,7 @@ test('release gates preserve private calendar settings and offer local ICS previ
       'DTSTART:20270108T193000','SUMMARY:Kalender Heim – Kalender Gast','END:VEVENT','END:VCALENDAR'].join('\r\n');
     await page.getByLabel('ICS-Datei auswählen').setInputFiles({name:'Test.ics',mimeType:'text/calendar',buffer:Buffer.from(ics)});
     await visible(page.getByRole('heading',{name:'EasyRef-Einteilungen prüfen'}));
-    assert.deepEqual(await page.evaluate(()=>[RP17.calendarLink(),db.ui17.autoCalendar,db.games.length]),[calendar17,true,0]);
+    assert.deepEqual(await page.evaluate(()=>[RP17.calendarLink(),db.ui17.autoCalendar,db.games.length]),[newLink,true,0]);
     await page.getByRole('button',{name:'Alle übernehmen',exact:true}).click();
     assert.deepEqual(await page.evaluate(()=>db.games.map(g=>[g.home,g.away,g.date])),
       [['Kalender Heim','Kalender Gast','2027-01-08']]);
@@ -2791,42 +2799,132 @@ test('public contact retries safely and 0.18.1 statistics are gated and rendered
   } finally {await browser.close();instance.close();}
 });
 
-test('0.18.1 approved EasyRef resumes only after fresh consent and stops when the saved calendar changes', {timeout:30000},async()=>{
-  const {instance,url}=await server();
-  const browser=await browserForSafariRegression(), fixture=mocks();
-  const calendar17='https://easyref.gamepitch.net/private-fixture.ics';
-  const profile={season:'2026/27',name:'Test',setup17:{done:true}};
-  fixture.snapshots.set(ids.a,{revision:1,snapshot:{db:{profile,calendar17,ui17:{autoCalendar:true},
-    games:[],coaches:[],rules:[],receipts:[],rates:{}},files:{}}});
-  try {
-    const page=await browser.newPage({...devices['iPhone 13'],serviceWorkers:'block'});
-    let calls=0;
-    await page.route('**/*',async route=>{
-      const target=new URL(route.request().url());
-      if(target.host==='ltvfbktnretrccmqotbv.supabase.co')return fixture.intercept(route);
-      if(target.origin!==url)return route.abort();
-      if(target.pathname==='/assets/config17.js'){
-        const original=await route.fetch();
-        return route.fulfill({response:original,body:await original.text()+
-          '\nglobalThis.RefProConfig={...globalThis.RefProConfig,releaseSite:true,easyRefOnline:true,officialOnline:false};'});
-      }
-      if(target.pathname==='/api/refpro/calendar'){
-        calls++;
-        return route.fulfill({json:{ics:'BEGIN:VCALENDAR\r\nVERSION:2.0\r\nEND:VCALENDAR'}});
-      }
-      if(target.pathname.startsWith('/api/'))return route.fulfill({json:{venues:[]}});
-      return route.continue();
-    });
+test('personal EasyRef import on iPhone PWA stages privately, previews changes and uses only manual requests', {timeout:60000},async()=>{
+  const fixture=mocks();
+  const link='https://easyref.gamepitch.net/personal-fixture.ics';
+  const otherLink='https://easyref.gamepitch.net/changed-fixture.ics';
+  const profile={season:'2026/27',name:'Test Konto',setup17:{done:true},cost:.3};
+  fixture.snapshots.set(ids.a,{revision:1,snapshot:{db:{profile,ui17:{autoCalendar:true,calendarConsent181:true},
+    games:[],coaches:[],receipts:[],rules:[],rates:{}},files:{}}});
+  let stage=0, calls=0, signedUp=false, requestedLink;
+  const event=(n,time='193000',status='CONFIRMED',sequence=0)=>['BEGIN:VEVENT','UID:calendar-'+n+'@example.invalid',
+    'DTSTART:202701'+String(n).padStart(2,'0')+'T'+time,'STATUS:'+status,'SEQUENCE:'+sequence,
+    'SUMMARY:Kalender Heim '+n+' – Kalender Gast '+n,'X-EASYREF-LEAGUE:DEB Oberliga Süd',
+    'LOCATION:Test-Eishalle','END:VEVENT'];
+  const {instance,url}=await server(async(target,res)=>{
+    const send=(data,status=200,headers={})=>res.writeHead(status,{...headers,'Content-Type':'application/json'}).end(JSON.stringify(data));
+    if(target.pathname==='/assets/config17.js'){
+      const config=await fs.readFile(path.join(root,'assets/config17.js'),'utf8');
+      res.writeHead(200,{'Content-Type':'application/javascript'}).end(config.replace('https://ltvfbktnretrccmqotbv.supabase.co',url)+
+        '\n globalThis.RefProConfig={...globalThis.RefProConfig,releaseSite:true,easyRefOnline:true,officialOnline:false};');
+      return true;
+    }
+    if(!/^\/(auth|rest|api)\//.test(target.pathname))return false;
+    const req=res.req,chunks=[];
+    for await(const part of req)chunks.push(part);
+    const body=()=>JSON.parse(Buffer.concat(chunks).toString()||'{}');
+    if(target.pathname==='/auth/v1/signup'){
+      signedUp=true;
+      assert.equal(body().email,'a@example.invalid');
+      assert.deepEqual(body().data,{});
+      assert.ok(!JSON.stringify(body()).includes(link));
+      send({user:{id:ids.a,email:'a@example.invalid',aud:'authenticated',user_metadata:{},app_metadata:{}}});
+    }else if(target.pathname==='/rest/v1/rpc/rp17_beta_public'){
+      send({registration:'manual',legal:{}});
+    }else if(target.pathname==='/api/refpro/calendar'){
+      assert.equal(target.search,'');
+      assert.equal(req.method,'POST');
+      assert.ok(req.headers.authorization?.startsWith('Bearer '));
+      requestedLink=body().url;calls++;
+      const rows=stage ? [event(8,'194500','CONFIRMED',1),event(9,'193000','CANCELLED',1),event(11)] :
+        [event(8),event(9),event(10),event(11)];
+      send({ics:['BEGIN:VCALENDAR','VERSION:2.0',...rows.flat(),'END:VCALENDAR'].join('\r\n')});
+    }else if(target.pathname.startsWith('/api/'))send({});
+    else await fixture.intercept({request:()=>({url:()=>target.href,headers:()=>req.headers,method:()=>req.method,postDataJSON:body}),
+      fulfill:({status,json,headers})=>send(json,status,headers)});
+    return true;
+  });
+  const browser=await browserForSafariRegression();
+  try{
+    const context=await browser.newContext({...devices['iPhone 13']});
+    await context.addInitScript(()=>Object.defineProperty(navigator,'standalone',{get:()=>true}));
+    await context.route('https://**',r=>r.abort());
+    const page=await context.newPage();
+    await page.clock.setFixedTime(new Date('2026-12-18T10:00:00Z'));
+    await page.addLocatorHandler(page.locator('#modal').getByRole('button',{name:'Später erledigen',exact:true}),
+      button=>button.click(),{noWaitAfter:true});
+    await page.goto(url);
+    await page.getByRole('button',{name:'Registrieren',exact:true}).click();
+    await page.getByLabel('E-Mail-Adresse',{exact:true}).fill('a@example.invalid');
+    await page.getByLabel('Passwort',{exact:true}).fill('Testpasswort-123');
+    await page.getByText('Persönlicher EasyRef-Kalender (optional)',{exact:true}).click();
+    await page.getByLabel('Persönlicher EasyRef-Link (optional)',{exact:true}).fill(link);
+    assert.ok(await page.locator('#rp17-auth-form').evaluate((form,value)=>![...new FormData(form).values()].includes(value),link));
+    await page.getByRole('button',{name:'Konto erstellen'}).click();
+    await visible(page.getByText(/Prüfe dein Postfach/));
+    assert.ok(signedUp);
+    assert.equal(calls,0);
+    assert.ok(await page.evaluate(()=>!!localStorage.getItem('refpro17-pending-calendar')));
+    await page.getByRole('button',{name:'Zur Anmeldung',exact:true}).click();
     await login(page,url,'a',true);
     await nav(page,'Profil');await waitSynced(page);
-    assert.equal(await page.evaluate(()=>{RP17Features.background();return RP17Features.calendarSettings().includes(' checked')}),false);
+    await page.waitForFunction(()=>!localStorage.getItem('refpro17-pending-calendar')&&!!RP17.calendarLink());
+    assert.equal(await page.getByLabel('Persönlicher EasyRef-Link (optional)').inputValue(),'Link gespeichert');
+    assert.equal(await page.evaluate(value=>document.documentElement.outerHTML.includes(value),link),false);
     assert.equal(calls,0);
-    page.once('dialog',d=>d.accept());
-    const called=page.waitForResponse(r=>r.url().endsWith('/api/refpro/calendar')&&r.ok(),{timeout:5000});
-    await page.evaluate(()=>RP17Features.changeSetting('autoCalendar',true));await called;
+    await nav(page,'Spiele');
+    const dialog=page.getByRole('dialog');
+    async function fetchCalendar(){
+      await page.getByRole('button',{name:'EasyRef – Spiele abrufen',exact:true}).click();
+      await visible(dialog.getByRole('heading',{name:'EasyRef-Einteilungen prüfen'}));
+    }
+    await fetchCalendar();
+    assert.equal(requestedLink,link);
     assert.equal(calls,1);
-    assert.equal(await page.evaluate(()=>db.ui17.calendarConsent181),true);
-    assert.equal(await page.evaluate(()=>{RP17.storeProfile({},'https://easyref.gamepitch.net/changed.ics');return db.ui17.calendarConsent181}),false);
+    assert.equal(await dialog.locator('input[type=password],input[type=url],input[type=file]').count(),0);
+    await visible(dialog.getByText(/19:30.*DEB Oberliga Süd.*Test-Eishalle/).first());
+    await dialog.getByRole('checkbox',{name:/Kalender Heim 9/}).uncheck();
+    await dialog.getByRole('button',{name:'Auswahl übernehmen',exact:true}).click();
+    await page.waitForFunction(()=>db.games.length===3);
+    await fetchCalendar();
+    await visible(dialog.getByText(/1 neu · 3 vorhanden/));
+    await dialog.getByRole('button',{name:'Alle übernehmen',exact:true}).click();
+    await page.waitForFunction(()=>db.games.length===4);
+    stage=1;
+    await fetchCalendar();
+    await visible(dialog.getByText('Im aktuellen Abruf nicht enthalten. Die Einteilung bleibt gespeichert.'));
+    await visible(dialog.getByText('Abgesagt',{exact:true}));
+    assert.ok(await dialog.locator('[data-easyref-submit]').isDisabled());
+    await dialog.getByRole('checkbox',{name:/Kalender Heim 8/}).check();
+    await dialog.getByRole('button',{name:'Auswahl übernehmen',exact:true}).click();
+    assert.deepEqual(await page.evaluate(()=>db.games.map(g=>[g.date,g.time,g.status]).sort()),[
+      ['2027-01-08','19:45','Eingeteilt'],['2027-01-09','19:30','Eingeteilt'],
+      ['2027-01-10','19:30','Eingeteilt'],['2027-01-11','19:30','Eingeteilt']
+    ]);
+    await nav(page,'Profil');
+    const form=page.locator('#rp17-profile-form');
+    await form.getByRole('button',{name:'EasyRef-Link bearbeiten'}).click();
+    const field=form.getByLabel('Persönlicher EasyRef-Link (optional)',{exact:true});
+    assert.equal(await field.inputValue(),'');
+    await field.fill(otherLink);
+    await form.getByRole('button',{name:'Speichern',exact:true}).click();
+    await visible(form.getByText('Profil gespeichert.'));
+    assert.equal(calls,3);
+    await nav(page,'Spiele');
+    await fetchCalendar();
+    assert.equal(requestedLink,otherLink);
+    assert.equal(await dialog.getByText(/Im aktuellen Abruf nicht enthalten/).count(),0);
+    await dialog.getByRole('button',{name:'Abbrechen',exact:true}).click();
+    await nav(page,'Profil');
+    await form.getByRole('button',{name:'EasyRef-Link entfernen'}).click();
+    await form.getByRole('button',{name:'Speichern',exact:true}).click();
+    await visible(form.getByText('Profil gespeichert.'));
+    await page.evaluate(()=>RP17.syncNow());
+    await waitSynced(page);
+    await page.waitForFunction(()=>!RP17.calendarLink());
+    assert.equal(fixture.snapshots.get(ids.a).snapshot.db.calendar17,undefined);
+    assert.equal(fixture.snapshots.get(ids.a).snapshot.db.games.length,4);
+    assert.equal(calls,4);
   }finally{await browser.close();instance.close()}
 });
 

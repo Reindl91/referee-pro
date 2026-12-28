@@ -12,6 +12,21 @@ globalThis.RefProEasyRef = (() => {
     calendarLocation:'Spielstätte', address:'Stadionadresse', address17:'Stadionadresse', city:'Spielort', arenaId17:'Spielstätte'};
   const mark = row => Object.fromEntries(categories.map(key => [key, value(row[key])]));
 
+  async function feedKey(link) {
+    const bytes = await crypto.subtle.digest('SHA-256',new TextEncoder().encode(link));
+    return Array.from(new Uint8Array(bytes), byte=>byte.toString(16).padStart(2,'0')).join('');
+  }
+
+  function missingAssignments(rows, games, feed, day) {
+    if (!feed || !rows.length) return [];
+    const dates = rows.map(row=>RefProScheduleData.day(row.date)).filter(Boolean).sort();
+    if (!dates.length) return [];
+    const present = new Set(rows.map(row=>row.uid));
+    return games.filter(game=>game.calendarFeed17===feed && game.calendarUid && !present.has(game.calendarUid) &&
+      game.date>=day && game.date>=dates[0] && game.date<=dates.at(-1) &&
+      !['Abgesagt','Abgelehnt','Absolviert'].includes(game.status) && game.result15?.status!=='Beendet');
+  }
+
   function currentEvents(rows) {
     const store = new Map();
     for (const row of rows) {
@@ -133,13 +148,15 @@ globalThis.RefProEasyRef = (() => {
     return action.kind === 'new' || action.kind === 'changed' && Object.keys(action.patch ?? {}).length > 0;
   }
 
-  function apply(actions, games, setupGame, content, newFee, protect = RefProFees.protectedFee) {
+  function apply(actions, games, setupGame, content, newFee, protect = RefProFees.protectedFee, feed) {
     const updated = new Map(games.map(game => [game.id, game]));
     const count = {added:0, changed:0, linked:0};
+    const origin = feed ? {calendarFeed17:feed} : {};
     for (const entry of actions) {
       if (entry.kind === 'new') {
         const game = setupGame(entry.row);
-        updated.set(game.id, {...game, calendarUid: entry.row.uid, calendarSequence17:entry.row.sequence17 ?? 0, calendar17Original:mark(entry.row)});
+        updated.set(game.id, {...game,...origin,calendarUid:entry.row.uid,
+          calendarSequence17:entry.row.sequence17 ?? 0,calendar17Original:mark(entry.row)});
         count.added++;
       } else if (entry.kind === 'changed' && selected(entry)) {
         const old = updated.get(entry.game.id);
@@ -149,12 +166,12 @@ globalThis.RefProEasyRef = (() => {
           const proposed = newFee({...game,tariff:''});
           Object.assign(game, {tariff:proposed.tariff, fee:proposed.fee, feeSource:proposed.feeSource});
         }
-        updated.set(old.id, {...game, calendarSequence17:entry.row.sequence17 ?? 0, calendar17Original:entry.baseline});
+        updated.set(old.id, {...game,...origin,calendarSequence17:entry.row.sequence17 ?? 0,calendar17Original:entry.baseline});
         count.changed++;
       } else if (entry.link) {
         const old = updated.get(entry.game.id);
         const baseline = Object.fromEntries(categories.filter(key => same(old[key], entry.row[key])).map(key => [key,value(old[key])]));
-        updated.set(old.id,{...old, calendarUid:entry.row.uid, calendarSequence17:entry.row.sequence17 ?? 0, calendar17Original:baseline});
+        updated.set(old.id,{...old,...origin,calendarUid:entry.row.uid,calendarSequence17:entry.row.sequence17 ?? 0,calendar17Original:baseline});
         count.linked++;
       }
     }
@@ -174,7 +191,9 @@ globalThis.RefProEasyRef = (() => {
     const chosen = boxes.filter(box=>box.checked).length;
     const button = form.querySelector('[data-easyref-submit]');
     button.disabled = !chosen;
-    button.textContent = chosen === boxes.length ? 'Alle übernehmen' : 'Auswahl übernehmen';
+    const newBoxes = boxes.filter(box=>box.dataset.newGame==='true');
+    const allNew = newBoxes.length && chosen===newBoxes.length && newBoxes.every(box=>box.checked);
+    button.textContent = chosen === boxes.length ? 'Alle übernehmen' : allNew ? 'Alle neuen übernehmen' : 'Auswahl übernehmen';
     form.querySelector('[data-easyref-selected]').textContent = chosen + ' ausgewählt';
   }
 
@@ -203,41 +222,50 @@ globalThis.RefProEasyRef = (() => {
     });
   }
 
-  function preview(rows) {
+  function preview(rows, options = {}) {
     const actions = officialActions(rows);
     const counter = kind => actions.filter(action => action.kind === kind).length;
     const history = RP17Trips.historicalRoutes(db, central15?.venues ?? [], completed);
+    const missing = options.fresh ? missingAssignments(rows,db.games,options.feed,today()) : [];
+    const cancellations = actions.filter(action=>action.row.status==='Abgesagt' && action.game && action.game.status!=='Abgesagt').length;
     const summary = counter('new') + ' neu · ' + counter('existing') + ' vorhanden · ' + counter('changed') +
-      ' geändert' + (counter('review') ? ' · ' + counter('review') + ' zu prüfen' : '');
+      ' geändert' + (cancellations ? ' · ' + cancellations + ' abgesagt' : '') +
+      (missing.length ? ' · ' + missing.length + ' im Abruf nicht enthalten' : '') +
+      (counter('review') ? ' · ' + counter('review') + ' zu prüfen' : '');
     const cards = actions.map(action=>{
       const source = action.row;
       const official = action.official;
       const g = official.state === 'matched' ? RefProOfficial.review(source, official.row) : source;
       const fees = action.kind === 'new' && g.officialId15 ? autoFee(g) : null;
       const proposal = RP17Trips.knownRoute(db, RP17Trips.identify(g, central15?.venues ?? []), history);
-      const controls = selected(action) ? '<input type="checkbox" name="pick" value="' + esc(g.uid) + '" checked aria-label="' +
+      const controls = selected(action) ? '<input type="checkbox" name="pick" value="' + esc(g.uid) + '"' +
+        (action.kind==='new' ? ' data-new-game="true" checked' : '') + ' aria-label="' +
         esc([source.home,source.away].join(' – ')) + ' übernehmen">' : '';
-      const summaries = [g.officialLeague17 || 'Spielplanabgleich offen', g.venue, fees?.fee!=null ? money(fees.fee) : fees ? 'Honorar prüfen' : '',
+      const summaries = [g.officialLeague17 || (g.league!=='Unbekannt' && g.league) || 'Spielplanabgleich offen',
+        g.venue || g.city, fees?.fee!=null ? money(fees.fee) : fees ? 'Honorar prüfen' : '',
         proposal && !proposal.review && !proposal.alternatives?.length ? 'Streckenvorschlag ' + proposal.totalKm + ' km' : ''].filter(Boolean).join(' · ');
       const options = action.kind === 'new' && official.choices?.length ? '<label>Offizielles Spiel auswählen<select onchange="RefProEasyRef.showChoice(this)" name="official:' +
         esc(source.uid) + '"><option value="">Später zuordnen</option>' + official.choices.map(row => '<option value="' +
           esc(row.key) + '">' + esc(RefProOfficial.label(row)) + '</option>').join('') + '</select></label><small data-easyref-official aria-live="polite"></small>' : '';
       return '<div class="rp17-easyref-row"><label>' + controls + '<span><strong data-easyref-teams>' + RP17ClubsFor(g, 'import') + '</strong><small>' +
         esc([date(g.date), g.time, summaries].filter(Boolean).join(' · ')) +
-        '</small></span><span class="pill">' + category[action.kind] + '</span></label>' + options +
+        '</small></span><span class="pill">' + (source.status==='Abgesagt' ? 'Abgesagt' : category[action.kind]) + '</span></label>' + options +
         (action.changes?.length ? '<small>Änderungen in EasyRef · ' + esc(review(action.changes)) + '</small>' : '') +
         (action.blocked?.length ? '<small>Zur Prüfung · ' + esc(review(action.blocked)) + '</small>' : '') + '</div>';
     }).join('');
+    const absent = missing.map(game=>'<div class="rp17-easyref-row"><strong>' + RP17ClubsFor(game,'import') +
+      '</strong><small>' + esc([date(game.date),game.time,game.league,game.venue||game.city].filter(Boolean).join(' · ')) +
+      '</small><p>Im aktuellen Abruf nicht enthalten. Die Einteilung bleibt gespeichert.</p></div>').join('');
     show('<h2>EasyRef-Einteilungen prüfen</h2><p data-easyref-counts>' + esc(summary) + '</p>' +
       '<form onsubmit="applyCalendar(event)" onchange="RefProEasyRef.updateSelection(this)"><div class="rp17-easyref-list">' +
-      (cards || '<p>Keine übernehmbaren Einteilungen gefunden.</p>') + '</div><div class="row rp17-easyref-actions">' +
+      (cards || '<p>Keine übernehmbaren Einteilungen gefunden.</p>') + absent + '</div><div class="row rp17-easyref-actions">' +
       '<button data-easyref-submit>Alle übernehmen</button><span data-easyref-selected role="status"></span>' +
       '<button type="button" class="secondary" onclick="closeModal()">Abbrechen</button></div></form>' +
       '<button type="button" class="secondary" onclick="repairExisting(true)">Ortsnamen und Schreibweisen prüfen</button>');
     updateSelection($('#modal form'));
   }
 
-  function persist(chosen, actions, selections = new Map()) {
+  function persist(chosen, actions, selections = new Map(), feed) {
     const before = db.games;
     const beforeConflicts = db.calendar17Conflicts;
     const claims = new Set(before.flatMap(game => [game.officialKey17,
@@ -256,7 +284,7 @@ globalThis.RefProEasyRef = (() => {
       const match = matches.get(row.uid);
       return match ? {...RefProOfficial.review(game, match), id:RefProScheduleData.localOfficialId(match) || game.id,
         ...(selections.get(row.uid) ? {officialSelection17:'manual'} : {})} : game;
-    }, central15, autoFee, RefProAssignments.locked);
+    }, central15, autoFee, RefProAssignments.locked,feed);
     const conflicts = actions.filter(action => action.blocked?.length).map(action=>action.row.uid);
     db.games = next.games;
     db.calendar17Conflicts = [...new Set(conflicts)];
@@ -271,32 +299,26 @@ globalThis.RefProEasyRef = (() => {
     return next.count;
   }
 
-  function commit(event, rows) {
+  function commit(event, rows, preview = {}) {
     event.preventDefault();
+    if (preview.accepts && !preview.accepts()) return;
     const form = new FormData(event.currentTarget);
     const picks = new Set(form.getAll('pick'));
     if (!picks.size) return;
     const actions = officialActions(rows);
     const chosen = actions.filter(action=>picks.has(action.row.uid) && selected(action) || action.link || action.blocked?.length && !selected(action));
-    const count = persist(chosen, actions, new Map([...picks].map(uid => [uid, form.get('official:' + uid)])));
+    const count = persist(chosen, actions, new Map([...picks].map(uid => [uid, form.get('official:' + uid)])),preview.feed);
     if (!count) return;
     closeModal();
     RP17Features.setCalendarSummary(count, actions.filter(action=>action.blocked?.length).length);
     go('Spiele');
+    if (count.added) {
+      const newDate = chosen.some(action=>action.kind==='new' && action.row.date>=today());
+      RP17Features.pickView('gameTab',newDate?'next':'past');
+    }
     RP17Setup.ready();
     RP17Features.syncOfficial();
   }
 
-  function sync(rows) {
-    RefProArenas.submit(rows);
-    const actions = officialActions(rows);
-    const chosen = actions.filter(action=>selected(action) || action.link || action.blocked?.length);
-    if (!chosen.length && !db.calendar17Conflicts?.length) return;
-    if (!chosen.some(action=>selected(action) || action.link) && same(db.calendar17Conflicts ?? [],
-      actions.filter(action=>action.blocked?.length).map(action=>action.row.uid))) return;
-    const count = persist(chosen, actions);
-    if (count) RP17Features.setCalendarSummary(count, actions.filter(action=>action.blocked?.length).length);
-  }
-
-  return {plan,apply,mark,selected,preview,updateSelection,showChoice,commit,sync};
+  return {feedKey,missingAssignments,plan,apply,mark,selected,preview,updateSelection,showChoice,commit};
 })();

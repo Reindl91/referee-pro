@@ -83,9 +83,8 @@ globalThis.RP17Setup = (() => {
     const html = [() => personFields(profile,true) + startFields(profile) +
       field('Eigene Kosten €/km','cost',profile.cost,'number','min="0" step="0.01"') +
       '<details><summary>Profilbild auswählen (optional)</summary>' + RefProProfile.picker(profile) + '</details>',
-    () => bankFields(profile) + (globalThis.RefProConfig?.easyRefOnline===false ?
-      '<p>Eigene ICS-Dateien kannst du unter Spiele einlesen. Der Online-Abruf ist pausiert.</p>' : '<h3>EasyRef-Kalender (optional)</h3><p>Öffne in EasyRef den Kalender deiner Einteilungen und kopiere den persönlichen Link zum Kalenderabo (ICS). Wähle hier „EasyRef-Link bearbeiten“ und füge ihn ein. Halte den Link privat. RefPro kann darüber deine Einteilungen übernehmen.</p>' +
-      RP17.sensitiveField('calendar')) + associationFields(profile), () => ''];
+    () => bankFields(profile) + '<h3>EasyRef-Kalender (optional)</h3><p>Kopiere in EasyRef den persönlichen Link zum ICS-Kalenderabo und halte ihn privat.</p>' +
+      RP17.sensitiveField('calendar') + associationFields(profile), () => ''];
     show('<h2>RefPro einrichten</h2><p class="muted">Schritt ' + (step + 1) + ' von ' + steps.length + '</p>' +
       '<p>Alle Angaben sind freiwillig. Du kannst direkt starten und sie bei Bedarf im Profil ergänzen.</p>' +
       '<progress max="' + steps.length + '" value="' + (step + 1) + '" aria-label="Einrichtungsfortschritt"></progress>' +

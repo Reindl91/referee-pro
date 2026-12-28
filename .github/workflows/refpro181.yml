@@ -17,7 +17,7 @@ concurrency:
 # Both builds use one policy. Production must confirm the installed contract on each release.
 env:
   STATISTICS: enabled
-  REFPRO_EASYREF: disabled
+  REFPRO_EASYREF: enabled
 jobs:
   access:
     if: github.repository == 'Reindl91/referee-pro' && github.ref == 'refs/heads/main' && github.actor == 'Reindl91' && github.triggering_actor == 'Reindl91'
@@ -52,11 +52,11 @@ jobs:
         with:
           node-version: '24.22.3'
       - run: npm ci --prefix tests --ignore-scripts --no-audit --no-fund
-      - name: Synchronisierung im iPhone-Profil mit WebKit
+      - name: EasyRef und Synchronisierung im iPhone-Profil mit WebKit
         working-directory: tests
         run: |
           node node_modules/playwright/cli.js install --with-deps webkit
-          REFPRO_WEBKIT=1 node --test --test-name-pattern='result sync on iPhone PWA' browser.test.cjs
+          REFPRO_WEBKIT=1 node --test --test-name-pattern='personal EasyRef import on iPhone PWA|result sync on iPhone PWA' browser.test.cjs
       - name: Isolierte Tests
         run: |
           export REFPRO_CHROMIUM="$(command -v google-chrome || command -v chromium)"

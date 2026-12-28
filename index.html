@@ -122,17 +122,13 @@ function editRule(){show(`<h2>Regelwerk hinzufügen</h2><form onsubmit="storeRul
   if(!confirm('Regelwerk entfernen?'))return;
   if(await RP17.removeFiles([i,'rule-index09:'+i],next=>{next.rules=next.rules.filter(r=>r.id!==i)}))render();
 }
-let calendarPending=[];
+let calendarPending=[], calendarPreview={};
 function calendarImport(){
-  if(globalThis.RefProConfig?.easyRefOnline===false){
-    show(`<h2>EasyRef Kalender</h2>${RP17Features.calendarSettings()}<p>Speichere deinen Kalender in EasyRef als ICS-Datei und wähle die Datei hier aus. Du kannst die Einteilungen vor der Übernahme prüfen.</p><label>ICS-Datei auswählen<input type="file" accept=".ics,text/calendar" onchange="readCalendar(this)"></label>
-      <p>Übernimm nur Angaben, für die du berechtigt bist. Bestätigte Spiele werden bei angemeldeten Konten synchronisiert.</p>
-      ${RP17.calendarLink()?'<button class="secondary" onclick="if(confirm(&quot;Gespeicherten Kalenderlink entfernen?&quot;)){RP17.saveCalendar(\'\');save();closeModal()}">Link vergessen</button>':''}
-      <button onclick="closeModal()">Schließen</button>`);
-    return;
-  }
-  show(`<h2>EasyRef Kalender</h2><p>Ein RefPro-Konto kann den Kalenderlink privat speichern und neue Einteilungen abrufen.</p><form method="post" autocomplete="off" onsubmit="fetchCalendar(event)">${field('Kalenderadresse','calendarLinkInput','','text','inputmode="url" autocomplete="off" autocapitalize="off" spellcheck="false"')}${RP17.calendarLink()?'<small>Leer lassen, um den gespeicherten Link abzurufen.</small>':''}<button>Jetzt abrufen</button></form><p id="calmsg"></p><hr><label>Alternativ: ICS-Datei auswählen<input type="file" accept=".ics,text/calendar" onchange="readCalendar(this)"></label><button class="secondary" onclick="RP17.saveCalendar('');save();closeModal()">Link vergessen</button>`)}
-async function fetchCalendar(e){return RP17Features.fetchCalendarForm(e)}
+  show(`<h2>EasyRef Kalender</h2>${RP17Features.calendarSettings()}<p>Speichere deinen Kalender in EasyRef als ICS-Datei und wähle die Datei hier aus. Du kannst die Einteilungen vor der Übernahme prüfen.</p>
+    <label>ICS-Datei auswählen<input type="file" accept=".ics,text/calendar" onchange="readCalendar(this)"></label>
+    <p>Übernimm nur Angaben, für die du berechtigt bist. Bestätigte Spiele werden bei angemeldeten Konten synchronisiert.</p>
+    <button onclick="closeModal()">Schließen</button>`);
+}
 async function readCalendar(input){if(input.files[0])try{await previewCalendar(decodeICS(await input.files[0].arrayBuffer()))}catch{alert('Kalenderdatei konnte nicht gelesen werden.')}}
 function parseCalendar(s){s=cleanText(s);if(!/BEGIN:VCALENDAR/i.test(s))throw Error('Keine ICS-Datei');let out=[], event=null;let un=v=>v.replace(/\\n/gi,'\n').replace(/\\([,;\\])/g,'$1');for(let line of s.replace(/\r?\n[ \t]/g,'').split(/\r?\n/)){if(line==='BEGIN:VEVENT'){event={};continue}if(line==='END:VEVENT'){if(event)out.push(event);event=null;continue}if(!event)continue;let k=line.indexOf(':');if(k<0)continue;let name=line.slice(0,k).split(';')[0].toUpperCase();if(['UID','DTSTART','SUMMARY','LOCATION','DESCRIPTION','STATUS','RECURRENCE-ID','RRULE','SEQUENCE','CATEGORIES','X-EASYREF-LEAGUE','X-EASYREF-ROLE','X-EASYREF-SYSTEM','X-EASYREF-PHASE','X-EASYREF-GAME-ID'].includes(name))event[name]=un(line.slice(k+1));}return out}
 function calendarDate(v){let m=/^(\d{4})(\d{2})(\d{2})(?:T(\d{2})(\d{2})(\d{2})?(Z)?)?$/.exec(v||'');if(!m)return null;if(m[7]){let d=new Date(`${m[1]}-${m[2]}-${m[3]}T${m[4]}:${m[5]}:${m[6]||'00'}Z`);return {date:d.toLocaleDateString('sv-SE',{timeZone:'Europe/Berlin'}),time:d.toLocaleTimeString('de-DE',{timeZone:'Europe/Berlin',hour:'2-digit',minute:'2-digit'})}}return {date:`${m[1]}-${m[2]}-${m[3]}`,time:m[4]?`${m[4]}:${m[5]}`:''}}
@@ -163,15 +159,17 @@ function calendarRows17(s){
       status:e.STATUS==='CANCELLED'?'Abgesagt':'Eingeteilt'},central15)];
   });
 }
-async function previewCalendar(s, notice = ''){
+async function previewCalendar(s, notice = '', options = {}){
   const rows=calendarRows17(s), modal=$('#modal'), generation=modal.firstChild;
   const label=$('#calmsg');if(label) label.textContent='Offizielle Spielpläne werden abgeglichen …';
   if(rows.length) await Promise.race([RefProOfficial.load(),new Promise(resolve=>setTimeout(resolve,5000))]);
-  if(!modal.open||modal.firstChild!==generation)return;
-  calendarPending=rows;RefProEasyRef.preview(rows);
+  if(!modal.open||modal.firstChild!==generation||options.current&&!options.current())return;
+  const uid=RP17.uid;
+  calendarPreview={feed:options.feed,fresh:options.fresh,accepts:options.accepts||(()=>RP17.uid===uid)};
+  calendarPending=rows;RefProEasyRef.preview(rows,calendarPreview);
   if(notice){const info=document.createElement('p');info.setAttribute('role','status');info.textContent=notice;modal.querySelector('h2')?.after(info);}
 }
-function applyCalendar(e){RefProEasyRef.commit(e,calendarPending)}
+function applyCalendar(e){RefProEasyRef.commit(e,calendarPending,calendarPreview)}
 
 
 
@@ -300,7 +298,7 @@ function gameList14(q='',league=''){
   return gs.map(g=>gameCard(g,upcoming?'games':'past')).join('')||'<p class="muted">Keine Spiele in dieser Ansicht.</p>';
 }
 
-function gamePanel14(){let pending=games().filter(g=>g.pendingCalendar14||g.status==='Angefragt');return `<div class="row spread"><h1>Spiele</h1><button onclick="RefProGameLink.add()">+ Spiel hinzufügen</button></div><div class="rp13-toggle"><button class="${gameTab14==='next'?'active':''}" onclick="RP17Features.pickView('gameTab','next')">Einteilung</button><button class="${gameTab14==='past'?'active':''}" onclick="RP17Features.pickView('gameTab','past')">Vergangene Spiele</button></div><div class="card"><div class="row"><button onclick="calendarImport()">EasyRef importieren</button><button class="secondary" onclick="repairExisting(false)">Ortsnamen</button></div><div class="gamefilter19">${RefProShell.leaguePicker()}<input id="search" aria-label="Spiele suchen" placeholder="Spiele suchen" oninput="filterGames()"></div></div>${db.pendingSeed14?.length?`<div class="card rp14-warning"><button onclick="review14()">${db.pendingSeed14.length} Excel-Zuordnungen prüfen</button></div>`:''}${pending.length?`<details class="card"><summary>${pending.length} unbestätigte Einteilungen</summary>${pending.map(game=>gameCard(game)).join('')}</details>`:''}<div id="glist">${gameList14()}</div>`}
+function gamePanel14(){let pending=games().filter(g=>g.pendingCalendar14||g.status==='Angefragt');return `<div class="row spread"><h1>Spiele</h1><button onclick="RefProGameLink.add()">+ Spiel hinzufügen</button></div><div class="rp13-toggle"><button class="${gameTab14==='next'?'active':''}" onclick="RP17Features.pickView('gameTab','next')">Einteilung</button><button class="${gameTab14==='past'?'active':''}" onclick="RP17Features.pickView('gameTab','past')">Vergangene Spiele</button></div><div class="card"><div class="row">${RP17Features.calendarActions()}<button onclick="calendarImport()" class="secondary">EasyRef importieren</button><button class="secondary" onclick="repairExisting(false)">Ortsnamen</button></div><div class="gamefilter19">${RefProShell.leaguePicker()}<input id="search" aria-label="Spiele suchen" placeholder="Spiele suchen" oninput="filterGames()"></div></div>${db.pendingSeed14?.length?`<div class="card rp14-warning"><button onclick="review14()">${db.pendingSeed14.length} Excel-Zuordnungen prüfen</button></div>`:''}${pending.length?`<details class="card"><summary>${pending.length} unbestätigte Einteilungen</summary>${pending.map(game=>gameCard(game)).join('')}</details>`:''}<div id="glist">${gameList14()}</div>`}
 function statPanel14(){return RefProStatistics.panel()+(db.pendingSeed14?.length?`<div class="card rp14-warning"><button onclick="review14()">${db.pendingSeed14.length} Excel-Zuordnungen prüfen</button></div>`:'')+`<details class="card"><summary>Statistik exportieren</summary><button onclick="statCSV12()">CSV exportieren</button> <button class="secondary" onclick="statPrint12()">PDF / Drucken</button></details>`}
 
 Object.assign(color13,{'Oberliga':'#c9212c','U20 DNL':'#d6a53c','U17':'#858585','BEV Bayernliga':'#87664d','BEV Landesliga':'#567da0'});
