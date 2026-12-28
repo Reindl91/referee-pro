@@ -73,6 +73,7 @@ globalThis.RP17History = (() => {
   }
 
   function needsArchive(game){
+    if (!RefProSchedule.supportsDeb(game)) return false;
     if (!localKey(game))return isImported(game);
     return !game.officialRecheck17 && !['Abgesagt','Abgelehnt','Verschoben','Abgebrochen'].includes(game.status) &&
       game.date<new Date(Date.now()-120*86400000).toISOString().slice(0,10) &&
@@ -122,6 +123,7 @@ globalThis.RP17History = (() => {
       $('[data-history-results]').replaceChildren();
     }
     try {
+      if (!imports.length) return;
       await RefProOfficial.load();
       if (canWork(job)) await loadArchive(job,imports);
       const schedules = index();

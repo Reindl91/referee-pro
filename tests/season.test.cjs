@@ -85,11 +85,33 @@ test('keeps U17 divisions separate and resolves the official rate after applying
 
 test('uses the same sport order for official classes and distinguishes BEV youth leagues with shared rates', () => {
   const keys = RefProFees.classes(content.fees).map(group=>group.key);
-  assert.deepEqual(keys.slice(0,8),['DEB Oberliga','DEB DNL Division 1','DEB DNL Division 2','DEB DNL Division 3',
+  assert.deepEqual(keys.slice(0,9),['DEL2','DEB Oberliga','DEB DNL Division 1','DEB DNL Division 2','DEB DNL Division 3',
     'DEB U17 Division 1','DEB U17 Division 2','DEB U15','DEB DFEL']);
   assert.ok(keys.indexOf('BEV U15 Bayernliga') < keys.indexOf('BEV U15 Landesliga'));
   assert.equal(quote({league:'BEV U15 Bezirksliga',system:'2',role:'SR'}),80);
   assert.equal(quote({league:'BEV U20 Bayernliga Meisterrunde',system:'2',role:'SR'}),100);
+});
+
+test('DEL2 official roles determine the standard fee without inferring a system, phase or travel allowance',()=>{
+  const del2={...game,league:'DEL-2',system:'',competitionPhase17:'Playoffs',cost:.32,km:100,hours:4};
+  const referee=RefProFees.proposal(del2,content.fees);
+  const lines=RefProFees.proposal({...del2,role:'LR'},content.fees);
+  assert.equal(referee.fee,530);
+  assert.equal(lines.fee,328);
+  assert.equal(referee.system,'');
+  assert.equal(referee.role,'Hauptschiedsrichter');
+  const personal=[{label:'DEL2',season:del2.season,system:'',role:'Hauptschiedsrichter',amount:540},
+    {label:'DEL2',season:del2.season,system:'4',role:'Hauptschiedsrichter',amount:550}];
+  assert.equal(RefProFees.proposal(del2,content.fees,personal).fee,540);
+  assert.equal(RefProFees.proposal({...del2,system:'4'},content.fees,personal).fee,550);
+  assert.equal(RefProFees.proposal({...del2,role:'LR'},content.fees,personal).fee,328);
+  assert.equal(RefProData.gameFinance({...del2,...lines}).travel,32);
+  assert.equal(RefProData.gameFinance({...del2,...lines}).hours,4);
+  assert.equal(RefProFees.proposal({...del2,role:'Schiedsrichter'},content.fees).fee,null);
+  assert.equal(RefProFees.quote({...del2,status:'Abgesagt'},content.fees),null);
+  assert.equal(RefProFees.quote({...del2,tariff:'DEB Oberliga Hauptrunde'},content.fees),null);
+  assert.equal(RefProFees.context({...del2,officialLeague17:'DEB Oberliga',deb16:{org:'DEB'}}).competition,'DEL2');
+  assert.deepEqual(RefProClubs.statisticsCompetition(del2),{org:'DEL2',keys:['DEL2'],label:'DEL2'});
 });
 
 test('repairs previously automatic fees in place while preserving private and settled values', () => {

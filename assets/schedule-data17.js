@@ -195,5 +195,13 @@ globalThis.RefProScheduleData = (() => {
     const interval = age < 2 * 3600_000 ? 15 * 60_000 : age < 86400_000 ? 3600_000 : 6 * 3600_000;
     return Math.max(end, (last || 0) + interval);
   }
-  return {day, time, url, row, officials, feed, coverage, gameLink, portalLink, reportHref, linkMatches, localOfficialId, berlinDay, startAt, expectedEndAt, resultPhase, resultDue};
+  function manualReport(value) {
+    if(typeof value!=='string' || value.length>2000 || !/^https:\/\//i.test(value.trim())) return '';
+    try {
+      const link=new URL(value.trim());
+      return link.protocol==='https:' && !link.username && !link.password ? link.href : '';
+    } catch { return ''; }
+  }
+
+  return {day, time, url, row, officials, feed, coverage, gameLink, portalLink, reportHref, manualReport, linkMatches, localOfficialId, berlinDay, startAt, expectedEndAt, resultPhase, resultDue};
 })();

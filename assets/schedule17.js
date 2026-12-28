@@ -6,6 +6,7 @@ globalThis.RefProSchedule = (() => {
   const minutes = value => value ? Number(value.slice(0, 2)) * 60 + Number(value.slice(3, 5)) : null;
   const gameNumber = value => canonical(value).replace(/^(spiel(?:nummer| nr)?|nr)\s+/, '').replace(/^0+(?=\d)/, '');
   const ageOf = RefProClubs.ageOf;
+  const supportsDeb = game => !RefProFees.isDel2(game);
   const sideAge = (name, row) => ageOf(name) || ageOf(row.age || row.league);
   const reserve = name => {
     const value = norm(name).replace(/\bu\s?\d{1,2}\b/g, '').trim();
@@ -40,6 +41,7 @@ globalThis.RefProSchedule = (() => {
   }
 
   function competitionSources(game, content) {
+    if (!supportsDeb(game)) return {shared:[],other:[]};
     const home = RefProClubs.squadSources(game.home, game.season, content);
     const away = RefProClubs.squadSources(game.away, game.season, content);
     const shared = [...new Set([...home, ...away])].filter(url => home.some(a => sourceMatches(a,url)) && away.some(b => sourceMatches(b,url)));
@@ -123,9 +125,9 @@ globalThis.RefProSchedule = (() => {
   const cachedIndex = (shared, imported, stale = false) => index([
     imported && {...imported, officialRolling:false}, shared && {...shared, stale}
   ]);
-  const openAssignment = game => !game.officialId15 && !game.historyImport17 && Boolean(game.date && game.home && game.away) &&
+  const openAssignment = game => supportsDeb(game) && !game.officialId15 && !game.historyImport17 && Boolean(game.date && game.home && game.away) &&
     !['Abgesagt','Abgelehnt','Verschoben'].includes(game.status);
-  const claimed = (candidate, id, games) => games.some(game => game.id !== id &&
+  const claimed = (candidate, id, games) => games.some(game => supportsDeb(game) && game.id !== id &&
     (game.officialKey17 === candidate.key || !game.officialKey17 && game.officialId15 === candidate.id && candidate.key.startsWith('deb-online.live:')));
   function available(game, games, schedules, content) {
     const answer = match(game, schedules, content);
@@ -133,6 +135,7 @@ globalThis.RefProSchedule = (() => {
   }
 
   function match(game, schedules, content) {
+    if (!supportsDeb(game)) return {state:'manual'};
     if (game.officialKey17 || game.officialId15) {
       const candidates = game.officialKey17 ? [schedules.byKey.get(game.officialKey17)].filter(Boolean) :
         schedules.byOfficialId.get(game.officialId15) ?? [];
@@ -174,10 +177,11 @@ globalThis.RefProSchedule = (() => {
 
   function linkDuplicates(row, games, content) {
     const sameOfficial = game => game.officialId15?.toLowerCase() === row.id || game.officialKey17?.toLowerCase() === row.key;
-    const exact = games.filter(sameOfficial);
+    const candidates = games.filter(supportsDeb);
+    const exact = candidates.filter(sameOfficial);
     if (exact.length) return {exact, possible:[]};
     const possible = [];
-    for (const game of games) {
+    for (const game of candidates) {
       if (game.officialId15 || game.officialKey17) continue;
       if (String(game.number || '').toLowerCase() === row.id) { exact.push(game); continue; }
       const evidence = compare(game,row,content);
@@ -219,6 +223,7 @@ globalThis.RefProSchedule = (() => {
   }
 
   function crew(game,row){
+    if (!supportsDeb(game)) return game;
     if(game.crewManual181 || game.colleagues && game.colleagues!==game.crewSource181 ||
        game.officialRecheck17 || !row || !row.key || game.officialKey17 && game.officialKey17!==row.key ||
        game.officialId15 && game.officialId15!==row.id || game.date!==row.date ||
@@ -234,6 +239,7 @@ globalThis.RefProSchedule = (() => {
   }
 
   function apply(game, row, content, fee) {
+    if (!supportsDeb(game)) return game;
     if (game.officialKey17 && game.officialKey17 !== row.key || game.officialId15 && game.officialId15 !== row.id) return game;
     const next = {...RefProAddress.normalizeCalendarVenue(game,content?.venues ?? []), officialId15:row.id, officialKey17:row.key, officialPending17:false};
     delete next.officialRecheck17;
@@ -301,7 +307,7 @@ globalThis.RefProSchedule = (() => {
     const fixtures = new Map(), results = new Map();
     const add = (map, url, weight) => map.set(url, (map.get(url) ?? 0) + weight);
     for (const game of games) {
-      if (game.historyImport17 && !game.officialId15 || ['Abgesagt', 'Abgelehnt', 'Verschoben'].includes(game.status)) continue;
+      if (!supportsDeb(game) || game.historyImport17 && !game.officialId15 || ['Abgesagt', 'Abgelehnt', 'Verschoben'].includes(game.status)) continue;
       const hoursAway = (RefProScheduleData.startAt(game) - now)/hours;
       if (!Number.isFinite(hoursAway) || hoursAway < (game.officialId15 ? -168 : -72) || hoursAway > 72) continue;
       if (game.officialId15) {
@@ -325,6 +331,6 @@ globalThis.RefProSchedule = (() => {
     const ranked = map => [...map].sort((a,b) => b[1] - a[1] || a[0].localeCompare(b[0])).slice(0,12).map(([url]) => url);
     return {urls:ranked(fixtures), resultUrls:ranked(results)};
   }
-  return {crew,index, cachedIndex, match, available, claimed, openAssignment, apply, complete, linkDuplicates, linkStatus, trackedLink, teamMatch,
+  return {supportsDeb, crew,index, cachedIndex, match, available, claimed, openAssignment, apply, complete, linkDuplicates, linkStatus, trackedLink, teamMatch,
     competitionSources, sourceMatches, priorityTargets};
 })();

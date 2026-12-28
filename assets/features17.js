@@ -66,6 +66,7 @@ const RP17Features = (() => {
   }
 
   async function debSync(manual = false, specificId, assignments = false, followUp = false) {
+    if (specificId && db.games.some(game=>game.id===specificId && !RefProSchedule.supportsDeb(game))) return '';
     if (globalThis.RefProConfig?.officialOnline===false && !db.games.some(g=>g.linkImport17?.lookup181)) return 'Spielplanabruf deaktiviert.';
     if (!RP17.active()) return debMessage;
     if (debTask) {
@@ -108,6 +109,7 @@ const RP17Features = (() => {
   async function feeLookup(i) {
     const status = $('#liveStatus'), form = $('#feeForm');
     if (!status || !form) return;
+    if (db.games.some(game=>game.id===i && !RefProSchedule.supportsDeb(game))) return;
     if (!RP17.active()) { status.textContent = 'Online-Abgleich nach Anmeldung verfügbar.'; return; }
     status.textContent = 'DEB LIVE wird abgefragt …';
     const choice = form.elements.tariff.value;
@@ -159,6 +161,7 @@ const RP17Features = (() => {
   }
 
   function officialCard(game) {
+    if (!RefProSchedule.supportsDeb(game)) return reportLink(game);
     const row = game.result15;
     const source = RefProScheduleData.url(game.deb16?.source, 'report');
     return '<div class="rp17-official">' +
@@ -171,9 +174,10 @@ const RP17Features = (() => {
   }
 
   function reportLink(game, officialOnly = false) {
-    const official = RefProScheduleData.url(game.result15?.source,'report') || RefProScheduleData.url(game.deb16?.source,'report') || RefProScheduleData.url(game.officialImportLink17,'report');
+    const fromDeb = RefProSchedule.supportsDeb(game);
+    const official = fromDeb && (RefProScheduleData.url(game.result15?.source,'report') || RefProScheduleData.url(game.deb16?.source,'report') || RefProScheduleData.url(game.officialImportLink17,'report'));
     const manual = game.resultManual15 && safeURL15(game.result15?.source);
-    const url = RefProScheduleData.reportHref(official) || (!officialOnly && manual);
+    const url = RefProScheduleData.reportHref(official) || ((!officialOnly || !fromDeb) && manual);
     return url ? '<a class="btn secondary" target="_blank" rel="noopener noreferrer" href="' + esc(url) + '">' +
       (official ? 'Offizieller Spielbericht' : 'Spielbericht öffnen') + '</a>' : '';
   }
@@ -271,7 +275,7 @@ const RP17Features = (() => {
     save();
     render();
     if (name === 'gameTab' && value === 'past' && RP17.active() &&
-        db.games.some(game=>game.officialId15 && ['done','unconfirmed'].includes(state12(game)) && !RefProSchedule.complete(game))) {
+        db.games.some(game=>RefProSchedule.supportsDeb(game) && game.officialId15 && ['done','unconfirmed'].includes(state12(game)) && !RefProSchedule.complete(game))) {
       const account = RP17.uid;
       // Read the shared cache as the user opens the results view; matching stays coalesced.
       RefProOfficial.load(true).then(() => { if (account === RP17.uid) debSync(true,null,false,true); });
@@ -279,6 +283,7 @@ const RP17Features = (() => {
   }
 
   async function refreshResult(i) {
+    if (db.games.some(game=>game.id===i && !RefProSchedule.supportsDeb(game))) return;
     await sync15();
     alert(await debSync(true, i));
   }

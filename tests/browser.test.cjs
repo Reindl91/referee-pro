@@ -2857,7 +2857,8 @@ test('personal EasyRef import on iPhone PWA stages privately, previews changes a
   let stage=0, calls=0, signedUp=false, requestedLink;
   const event=(n,time='193000',status='CONFIRMED',sequence=0)=>['BEGIN:VEVENT','UID:calendar-'+n+'@example.invalid',
     'DTSTART:202701'+String(n).padStart(2,'0')+'T'+time,'STATUS:'+status,'SEQUENCE:'+sequence,
-    'SUMMARY:Kalender Heim '+n+' – Kalender Gast '+n,'X-EASYREF-LEAGUE:DEB Oberliga Süd',
+    'SUMMARY:Kalender Heim '+n+' – Kalender Gast '+n,n===11?'X-EASYREF-LEAGUE:DEL 2':'X-EASYREF-LEAGUE:DEB Oberliga Süd',
+    ...(n===11?['X-EASYREF-ROLE:LSR']:[]),
     'LOCATION:Test-Eishalle','END:VEVENT'];
   const {instance,url}=await server(async(target,res)=>{
     const send=(data,status=200,headers={})=>res.writeHead(status,{...headers,'Content-Type':'application/json'}).end(JSON.stringify(data));
@@ -2938,6 +2939,10 @@ test('personal EasyRef import on iPhone PWA stages privately, previews changes a
     await visible(dialog.getByText(/1 neu · 3 vorhanden/));
     await dialog.getByRole('button',{name:'Alle übernehmen',exact:true}).click();
     await page.waitForFunction(()=>db.games.length===4);
+    assert.deepEqual(await page.evaluate(()=>{
+      const {league,fee,role,system,officialPending17}=db.games.find(game=>game.date==='2027-01-11');
+      return {league,fee,role,system,officialPending17};
+    }),{league:'DEL2',fee:328,role:'Linienrichter',system:'',officialPending17:undefined});
     stage=1;
     await fetchCalendar();
     await visible(dialog.getByText('Im aktuellen Abruf nicht enthalten. Die Einteilung bleibt gespeichert.'));
@@ -3054,4 +3059,97 @@ test('result sync on iPhone PWA merges clocks and shows real differences in Germ
    const final=fixture.snapshots.get(ids.a).snapshot.db.games[0];
    assert.equal(final.result15.hs,4);assert.equal(final.resultManual15,true);assert.equal(final.fee,90);
  }finally{await browser.close();instance.close()}
+});
+
+test('DEL2 manual entry uses role pay, manual reports and shared statistics without DEB requests', {timeout:45_000}, async()=>{
+  const {instance,url}=await server();
+  const executablePath=process.env.REFPRO_CHROMIUM || (existsSync('/usr/bin/chromium') ? '/usr/bin/chromium' : undefined);
+  const browser=await chromium.launch({executablePath,headless:true,args:['--no-sandbox']});
+  const fixture=mocks();
+  const profile={season:'2026/27',name:'Test Konto',street:'Teststraße 1',city:'12345 Musterstadt',setup17:{done:true},cost:.32};
+  fixture.snapshots.set(ids.a,{revision:1,snapshot:{db:{profile,games:[],coaches:[],receipts:[],rules:[],rates:{}},files:{}}});
+  const deb=[];
+  try {
+    const context=await browser.newContext({...devices['iPhone 13']});
+    await context.route('https://ltvfbktnretrccmqotbv.supabase.co/**',fixture.intercept);
+    await context.route('**/api/refpro/**',route=>{
+      const path=new URL(route.request().url()).pathname;
+      if(path.startsWith('/api/refpro/deb/'))deb.push(path);
+      return route.fulfill({json:{games:[],venues:[],logos:[]}});
+    });
+    const page=await context.newPage();
+    await page.clock.setFixedTime(new Date('2026-12-18T10:00:00Z'));
+    await page.addLocatorHandler(page.locator('#modal').getByRole('button',{name:'Später erledigen',exact:true}),
+      button=>button.click(),{noWaitAfter:true});
+    await login(page,url,'a',true);
+    await nav(page,'Spiele');
+    await page.getByRole('button',{name:'+ Spiel hinzufügen',exact:true}).click();
+    const modal=page.locator('#modal');
+    await modal.getByRole('button',{name:'Manuell hinzufügen',exact:true}).click();
+    const form=modal.locator('#rp17-game-form');
+    await form.getByLabel('Spielklasse manuell auswählen',{exact:true}).selectOption('DEL2');
+    await form.getByLabel('Funktion',{exact:true}).selectOption('Linienrichter');
+    assert.equal(await form.getByLabel('Honorar €',{exact:true}).inputValue(),'328');
+    await form.getByLabel('Funktion',{exact:true}).selectOption('Hauptschiedsrichter');
+    assert.equal(await form.getByLabel('Honorar €',{exact:true}).inputValue(),'530');
+    assert.equal(await form.getByLabel('Schiedsrichtersystem',{exact:true}).inputValue(),'');
+    await form.getByLabel('Heimmannschaft',{exact:true}).fill('EV Landshut');
+    await form.getByLabel('Gastmannschaft',{exact:true}).fill('ESV Kaufbeuren');
+    await form.locator('[name="status"]').selectOption('Absolviert');
+    await form.getByLabel('Kollegen',{exact:true}).fill('LSR Eva Beispiel');
+    await form.getByLabel('Hin- und Rückfahrt km',{exact:true}).fill('80');
+    await form.getByRole('button',{name:'Speichern',exact:true}).click();
+    await page.waitForFunction(()=>db.games.some(g=>g.league==='DEL2'&&g.fee===530));
+    await page.evaluate(()=>result15(db.games.find(g=>g.league==='DEL2').id));
+    const result=modal.locator('form');
+    await result.locator('[name="status"]').selectOption('Beendet');
+    await result.getByLabel('Tore Heim',{exact:true}).fill('4');
+    await result.getByLabel('Tore Gast',{exact:true}).fill('2');
+    await result.getByLabel('Drittelergebnisse',{exact:true}).fill('1:0 · 1:1 · 2:1');
+    await result.getByText('Weitere Ergebnisangaben',{exact:true}).click();
+    await result.getByLabel('Eigenen Spielbericht verlinken',{exact:true}).fill('https://example.invalid/del2/report');
+    await result.getByRole('button',{name:'Speichern',exact:true}).click();
+    await page.waitForFunction(()=>db.games[0].resultManual15===true);
+    const saved=await page.evaluate(()=>{
+      const g=db.games[0];
+      return {league:g.league,fee:g.fee,travel:RefProData.gameFinance(g).travel,result:g.result15.periods,
+        source:g.result15.source,minuteDefaults:RefProTime.plan(g,db.profile).arena,manualCrew:g.crewManual181};
+    });
+    assert.deepEqual(saved,{league:'DEL2',fee:530,travel:25.6,result:'1:0 · 1:1 · 2:1',
+      source:'https://example.invalid/del2/report',minuteDefaults:null,manualCrew:true});
+    await page.evaluate(()=>receipt(db.games[0].id));
+    const invoice=await page.evaluate(async()=>{
+      const savedReceipt=db.receipts[0];
+      return {net:savedReceipt.net,pdf:await receiptPDF(savedReceipt).text()};
+    });
+    assert.equal(invoice.net,530);
+    assert.match(invoice.pdf,/\(DEL2\)/);
+    assert.doesNotMatch(invoice.pdf,/BAYERISCHER EISSPORT-VERBAND|inkl\. Tagesspesen/);
+    await page.evaluate(()=>closeModal());
+    await nav(page,'Profil');
+    const defaults=page.locator('#rp17-assignment-defaults');
+    await defaults.getByLabel('Spielklasse',{exact:true}).selectOption('DEL2');
+    const personal=page.locator('[data-settings-group="assignments"] details').filter({hasText:'Persönliche Gebührensätze'});
+    await personal.locator('summary').click();
+    await personal.getByLabel('Tarif',{exact:true}).selectOption('DEL2');
+    assert.equal(await personal.locator('[name="system"]').inputValue(),'');
+    assert.equal(await personal.locator('[name="amount"]').getAttribute('placeholder'),'328');
+    await personal.locator('[name="role"]').selectOption('Hauptschiedsrichter');
+    assert.equal(await personal.locator('[name="amount"]').getAttribute('placeholder'),'530');
+    await personal.locator('[name="amount"]').fill('540');
+    await personal.getByRole('button',{name:'Persönlichen Satz speichern'}).click();
+    const fees=await page.evaluate(()=>({
+      tariff:db.personalRates15.find(rate=>rate.label==='DEL2')?.amount,
+      current:RefProAssignments.quote({...db.games[0],feeConfirmed:false}).fee,
+      original:db.games[0].fee
+    }));
+    assert.deepEqual(fees,{tariff:540,current:540,original:530});
+    await nav(page,'Statistik');
+    await page.getByLabel('Wettbewerbsfilter').getByRole('button',{name:'DEL2',exact:true}).click();
+    await page.getByRole('button',{name:'Kollegen',exact:true}).click();
+    await visible(page.getByText('Eva Beispiel',{exact:false}).first());
+    await page.getByRole('button',{name:'Vereine',exact:true}).click();
+    await visible(page.locator('#rp17-club-statistics').getByText(/Landshut/).first());
+    assert.deepEqual(deb,[]);
+  } finally { await browser.close(); instance.close(); }
 });

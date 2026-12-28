@@ -15,18 +15,25 @@ globalThis.RefProCrew=(()=>{
     if(expected && !people.some(p=>key(p.name)===own && p.role===expected))return '';
     return people.filter(p=>key(p.name)!==own).map(p=>p.role+' '+p.name).join('; ');
   }
-  function calendar(description,self){
+  function ownRole(people,self){
+    const identity=key(self);
+    if(!identity)return '';
+    const roles=[...new Set(people.filter(p=>key(p.name)===identity).map(p=>p.role))];
+    return roles.length===1 ? roles[0] : '';
+  }
+  function calendar(description,self,includeOwnRole=false){
     const officials=[];
     for(const line of description.split(/\r?\n/)){
       const m=/^\s*(HSR|LR|LSR|Hauptschiedsrichter|Linienrichter)\s*[12]?\s*:\s*(.+)$/i.exec(line);
       if(!m)continue;
       for(const name of m[2].split(/[;\/]/))officials.push({role:m[1],name});
     }
-    const members=new Map();
-    for(const p of RefProScheduleData.officials({officials})){
+    const members=new Map(), people=RefProScheduleData.officials({officials});
+    for(const p of people){
       if(key(p.name)!==key(self))members.set(key(p.name),p.role+' '+p.name);
     }
-    return members.size?{colleagues:[...members.values()].join('; ')}:{};
+    const role=includeOwnRole && ownRole(people,self);
+    return {...(members.size?{colleagues:[...members.values()].join('; ')}:{}),...(role?{assignmentRole17:role}:{})};
   }
   function parse(value){
     if(typeof value!=='string')return [];
@@ -43,7 +50,8 @@ globalThis.RefProCrew=(()=>{
     const stats=new Map(),self=key(me),seen=new Set();
     for(const g of games){
       if(['Abgesagt','Abgelehnt','Verschoben','Angefragt'].includes(g.status))continue;
-      const id=g.officialKey17||g.officialId15&&'deb-online.live:'+g.officialId15||g.calendarUid||g.id;
+      const official = globalThis.RefProFees?.isDel2(g) ? '' : g.officialKey17 || g.officialId15 && 'deb-online.live:'+g.officialId15;
+      const id=official||g.calendarUid||g.id;
       if(!id||seen.has(id))continue;
       const members=new Map();
       for(const p of parse(g.colleagues)){
@@ -87,5 +95,5 @@ globalThis.RefProCrew=(()=>{
       <p class="muted">Jeder gemeinsame Einsatz zählt einmal. Wähle einen Namen, um die Spiele zu sehen.</p>
       <button class="stat-link" onclick="RefProShell.past()">Spielberichte ansehen ›</button></div></section>`;
   }
-  return {key,teammates,calendar,ranking,parse,panel,details,reset:()=>{filter=""},select:value=>{filter=value;render();document.querySelector('.rp181-crew')?.scrollIntoView()}};
+  return {key,teammates,ownRole,calendar,ranking,parse,panel,details,reset:()=>{filter=""},select:value=>{filter=value;render();document.querySelector('.rp181-crew')?.scrollIntoView()}};
 })();

@@ -37,7 +37,7 @@ export async function build(output,{demo=false,publishable,statistics=false,easy
       let text=await readFile(path,'utf8');
       if(['index.html','admin/index.html','assets/admin17.js','assets/beta17.js','assets/profile18.js','sw.js','sw-recovery.html','version.json'].includes(name)){
         text=text.replaceAll('0.18.0',version);
-        if(name.endsWith('index.html'))text=text.replace(/((?:release18|profile18|reports17|clubs17|config17|app17|features17|auth17|fees17|easyref17|setup17|schedule-data17|schedule17|history-match17|history-review17|official17|statistics18|library17|import-core17|import-workbook17|game-link17|admin17|beta-admin17|beta17|home181|crew181)\.(?:css|js)\?v=)[\w.-]+/g,(_match,prefix)=>prefix+assetVersion);
+        if(name.endsWith('index.html'))text=text.replace(/((?:release18|profile18|reports17|clubs17|config17|app17|assignments17|features17|auth17|fees17|easyref17|setup17|time19|schedule-data17|schedule17|history-match17|history-review17|official17|statistics18|library17|import-core17|import-workbook17|import17|game-link17|admin17|beta-admin17|beta17|home181|crew181)\.(?:css|js)\?v=)[\w.-]+/g,(_match,prefix)=>prefix+assetVersion);
       }
       if(name==='version.json' && commit && !demo){
         text=JSON.stringify({...JSON.parse(text),commit})+'\n';

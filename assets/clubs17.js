@@ -227,6 +227,7 @@ globalThis.RefProClubs = (() => {
   }
 
   function gameClub(game, side, content) {
+    if (globalThis.RefProFees?.isDel2(game)) return resolve(game[side], 'DEL2', content);
     const stored = game[side + 'Club17'];
     return stored && index(content).ids.get(stored) || resolve(game[side], game.officialLeague17 || game.league, content);
   }
@@ -332,10 +333,12 @@ globalThis.RefProClubs = (() => {
   }
 
   function statisticsTeam(game, side, content) {
-    const name = clean(game[side]), officialName = clean(game.deb16?.[side]);
+    const del2 = globalThis.RefProFees?.isDel2(game);
+    const name = clean(game[side]), officialName = del2 ? '' : clean(game.deb16?.[side]);
     const league = game.officialLeague17 || game.league;
     const valid = gameClub(game,side,content);
-    const official = resolve(officialName,league,content) || index(content).ids.get(game[side + 'Club17']) || (game.officialId15 ? valid : null);
+    const official = !del2 && (resolve(officialName,league,content) || index(content).ids.get(game[side + 'Club17']) ||
+      (game.officialId15 ? valid : null));
     if (official) return {club:official,candidates:[],editable:false};
     const field = side === 'home' ? 'statisticsHomeClub17' : 'statisticsAwayClub17';
     if (Object.hasOwn(game,field)) {
@@ -360,6 +363,7 @@ globalThis.RefProClubs = (() => {
   const statisticsHome = (game,content) => statisticsTeam(game,'home',content);
 
   function statisticsCompetition(game) {
+    if (RefProFees.isDel2(game)) return {org:'DEL2',keys:['DEL2'],label:'DEL2'};
     const fields = RefProFees.competitionFields(game);
     const text = norm([fields.league,fields.division,fields.age].filter(Boolean).join(' '));
     const dnl = /\bdnl\s*(?:(?:div(?:ision)?\s*)?([123]|iii|ii|i)\b)?/.exec(text);
@@ -421,7 +425,7 @@ globalThis.RefProClubs = (() => {
       }
     }
     const unique = values=>[...new Set(values.filter(Boolean))];
-    const priority = ['Oberliga gesamt','Oberliga Nord','Oberliga Süd','DNL gesamt','DNL Division 1','DNL Division 2',
+    const priority = ['DEL2','Oberliga gesamt','Oberliga Nord','Oberliga Süd','DNL gesamt','DNL Division 1','DNL Division 2',
       'DNL Division 3','U17 gesamt','U17 Division 1','U17 Division 2','DFEL','BEV gesamt','Bayernliga','Landesliga','Bezirksliga'];
     const rank = key=>priority.includes(key) ? priority.indexOf(key) : priority.length;
     return {rows:selected.length,counted,review,records:[...records.values()].sort((a,b)=>b.games.length-a.games.length || a.name.localeCompare(b.name,'de')),

@@ -3,7 +3,7 @@ globalThis.RefProStatistics = (() => {
   const sum = (rows, get) => round(rows.reduce((total,row) => total + (get(row) ?? 0), 0));
   const dimensions = {season:'Saison', month:'Monat', org:'Verband', league:'Spielklasse', role:'Funktion', system:'Spielsystem', age:'Altersklasse'};
   const classify = game => ({season:game.season || '', month:game.date?.slice(0,7) || '',
-    org:game.deb16?.org || game.association || RefProFees.context(game)?.org || '',
+    org:RefProFees.isDel2(game) ? 'DEL2' : game.deb16?.org || game.association || RefProFees.context(game)?.org || '',
     league:RefProFees.context(game)?.competition || game.league || '',
     role:RefProFees.roleFrom(game.role) || game.role || game.officialRole181 || '', system:RefProFees.systemFrom(game.system) || game.system || '',
     age:RefProClubs.statisticsAge(game) || ''});
@@ -74,6 +74,7 @@ globalThis.RefProStatistics = (() => {
   }
 
   function categories(game){
+    if (RefProFees.isDel2(game)) return ['DEL2'];
     const label=String(game.league||game.officialLeague17||'').trim();
     const text=[label,game.officialLeague17,game.competitionAge17,game.deb16?.age].filter(Boolean).join(' ');
     const age=RefProClubs.statisticsAge(game);
@@ -98,7 +99,7 @@ globalThis.RefProStatistics = (() => {
   const clubGames=()=>view==='clubs'?completed():visibleGames(db.games.filter(active14));
   const clubScope=()=>view==='clubs'?'Absolvierte Einsätze':'Absolvierte und geplante Einsätze';
   function navigation(){
-    const fixed=['Oberliga','Nachwuchs gesamt','DEB','BEV','DNL/U20','U17','Bayernliga'];
+    const fixed=['DEL2','Oberliga','Nachwuchs gesamt','DEB','BEV','DNL/U20','U17','Bayernliga'];
     const extra=[...new Set(db.games.filter(active14).flatMap(categories))].filter(v=>!fixed.includes(v)&&!['DNL','U20'].includes(v)).sort((a,b)=>a.localeCompare(b,'de'));
     const tabs=[['all','Übersicht'],['crew','Kollegen'],...(RP17Beta.has('statistics')?[['clubs','Vereine']]:[]),['group','Spielklassen'],['month','Monate']];
     return `<h1>Statistik</h1><div class="tabs19">${tabs.map(([k,label])=>`<button aria-pressed="${k===view}" onclick="RefProStatistics.select('view','${k}')">${label}</button>`).join('')}</div>

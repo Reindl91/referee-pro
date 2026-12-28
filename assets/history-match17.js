@@ -3,7 +3,8 @@ globalThis.RefProHistoryMatch = (() => {
   const norm = value => RefProClubs.norm(value).replace(/ae/g,'a').replace(/oe/g,'o').replace(/ue/g,'u');
   const numberKey = value => norm(value).replace(/^(?:spiel(?:nummer| nr)?|nr)\s+/,'').replace(/^0+(?=\d)/,'');
   const contains = (full,part) => Boolean(part && (' ' + full + ' ').includes(' ' + part + ' '));
-  const localKey = game => game.officialKey17 || (game.officialId15 ? 'deb-online.live:' + game.officialId15 : '');
+  const localKey = game => !RefProSchedule.supportsDeb(game) ? '' :
+    game.officialKey17 || (game.officialId15 ? 'deb-online.live:' + game.officialId15 : '');
   const tracked = ['home','away','homeClub17','awayClub17','time','number','league','officialKey17','officialId15',
     'officialLeague17','deb16','competitionPhase17','venue','city','address','address17','arenaId17','result15','officialPending17','colleagues','crewSource181','officialRole181'];
 
@@ -37,6 +38,7 @@ globalThis.RefProHistoryMatch = (() => {
   }
 
   function windowFor(game) {
+    if (!RefProSchedule.supportsDeb(game)) return null;
     const local=competition(game), date=RefProScheduleData.day(game.date);
     if (!date || local.invalid || !(local.age || local.level)) return null;
     const hint={month:date.slice(0,7),org:['deb','bev'].includes(local.org) ? local.org.toUpperCase() : '',
@@ -124,6 +126,7 @@ globalThis.RefProHistoryMatch = (() => {
   }
 
   function inspect(game,index,content,remoteCache) {
+    if (!RefProSchedule.supportsDeb(game)) return {state:'manual'};
     if (!index || !RefProScheduleData.day(game.date)) return {state:'unavailable'};
     if (localKey(game)) return {state:'assigned'};
     const explicit = RefProScheduleData.gameLink(game.officialImportLink17) || RefProScheduleData.gameLink(
@@ -185,7 +188,7 @@ globalThis.RefProHistoryMatch = (() => {
   }
 
   function apply(game,row,content,checked) {
-    if (localKey(game)) return game;
+    if (!RefProSchedule.supportsDeb(game) || localKey(game)) return game;
     const official = RefProSchedule.apply(game,row,content,{checked});
     const next = {...game};
     for (const key of tracked) {

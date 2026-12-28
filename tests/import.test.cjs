@@ -9,6 +9,8 @@ require('../assets/clubs17-data.js');
 require('../assets/logo-data17.js');
 require('../assets/deb-logo-sources17.js');
 require('../assets/clubs17.js');
+require('../assets/fees17.js');
+require('../assets/schedule-data17.js');
 require('../assets/import-core17.js');
 require('../assets/import-workbook17.js');
 
@@ -24,6 +26,34 @@ const read = (extension, bytes) => {
   self.onmessage({data: {extension, buffer}});
   return structuredClone(answer);
 };
+
+test('imports DEL2 workbook games by role and preserves supplied or previously recorded amounts',()=>{
+  const rows=[
+    ['Datum','Liga','Spielnummer','Heim','Gast','Funktion','Honorar','Gefahrene Kilometer','Spielbericht-Link'],
+    ['01.11.2026','DEL-2','D01','Landshut','Kaufbeuren','LSR','',50,'https://examples.invalid/report/d01'],
+    ['02.11.2026','DEL2','D02','Rosenheim','Regensburg','HSR',490,65,''],
+    ['03.11.2026','DEL2','D03','Bad Nauheim','Rosenheim','HSR','',35,'']
+  ];
+  const book=XLSX.utils.book_new();
+  XLSX.utils.book_append_sheet(book,XLSX.utils.aoa_to_sheet(rows),'Spiele');
+  const sheets=read('xlsx',Buffer.from(XLSX.write(book,{type:'buffer',bookType:'xlsx'}))).sheets;
+  const record={id:'old',date:'2026-11-03',league:'DEL2',home:'Bad Nauheim',away:'Rosenheim',number:'D03',
+    role:'Hauptschiedsrichter',status:'Absolviert',fee:475,feeConfirmed:true,km:35};
+  const draft={sheets:sheets.map(sheet=>RefProWorkbook.sheetSetup(sheet)),choices:new Map([['0:3','use:old']]),corrections:new Map()};
+  const plan=RefProWorkbook.plan(draft,{games:[record],profile:{cost:.30}},{today:'2026-12-28',content});
+  const byNumber=new Map(plan.games.map(entry=>[entry.game.number,entry]));
+  const first=byNumber.get('D01');
+  assert.equal(first.game.league,'DEL2');
+  assert.equal(first.game.fee,328);
+  assert.equal(first.calculatedFee,true);
+  assert.equal(first.game.result15.source,'https://examples.invalid/report/d01');
+  assert.equal(first.game.officialImportLink17,undefined);
+  assert.equal(RefProData.gameFinance(first.game,.30).travel,15);
+  assert.equal(byNumber.get('D02').game.fee,490);
+  assert.equal(byNumber.get('D02').game.feeConfirmed,true);
+  assert.equal(byNumber.get('D03')?.game.fee??record.fee,475);
+  assert.equal(plan.supportsDeb,false);
+});
 
 test('maps future EasyRef clubs locally and gates each raster logo by documented approval', () => {
   const {resolve, associate, importVenue, validate, permittedLogo, safeLogo} = RefProClubs;

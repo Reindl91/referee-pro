@@ -184,18 +184,23 @@ globalThis.RefProImport = (() => {
       'number', 'role', 'system', 'venue', 'city', 'address', 'departure', 'colleagues', 'notes']) {
       put(key, readable(cell(key)));
     }
-    if (!game.colleagues && globalThis.RefProScheduleData?.officials) {
+    const del2 = globalThis.RefProFees?.isDel2(game);
+    if (del2) game.league = 'DEL2';
+    if ((!game.colleagues || del2 && !game.role) && globalThis.RefProScheduleData?.officials) {
       const officials=[];
       (headings||[]).forEach((h,i)=>{
         const role=/^(HSR|LSR|LR|Hauptschiedsrichter|Linienrichter)\s*[12]?$/i.exec(readable(h));
         if(role)officials.push({role:role[1],name:readable(row[i])});
       });
       const self=typeof db==='undefined'?'':db?.profile?.name;
-      const names=RefProScheduleData.officials({officials})
+      const crew=RefProScheduleData.officials({officials});
+      const names=crew
         .filter(p=>!self||!globalThis.RefProCrew||RefProCrew.key(p.name)!==RefProCrew.key(self));
-      if(names.length)game.colleagues=names.map(p=>p.role+' '+p.name).join('; ');
+      if(!game.colleagues && names.length)game.colleagues=names.map(p=>p.role+' '+p.name).join('; ');
+      if (del2 && !game.role) put('role',globalThis.RefProCrew?.ownRole(crew,self));
     }
-    if (readable(cell('officialImportLink17'))) {
+    const report = readable(cell('officialImportLink17'));
+    if (report && !del2) {
       const link = RefProScheduleData.gameLink(readable(cell('officialImportLink17')));
       if (link) game.officialImportLink17 = link.url;
       else bad('officialImportLink17');
@@ -253,6 +258,13 @@ globalThis.RefProImport = (() => {
         game.result15 = {status: finished ? 'Beendet' : 'Unvollständig', hs: home, as: away, finish: result?.[3] || '', periods};
         game.resultManual15 = true;
       }
+    }
+    if (report && del2) {
+      const source = RefProScheduleData.manualReport(report);
+      if (source) {
+        game.result15 = {...(game.result15 ?? {}),source};
+        game.resultManual15 = true;
+      } else bad('officialImportLink17');
     }
     if (game.status === 'Absolviert') game.feeLocked = true;
     if (game.fee != null) {

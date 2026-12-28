@@ -4,10 +4,17 @@ globalThis.RefProFees = (() => {
     .replace(/\p{M}/gu, '').replace(/[^a-z0-9]+/g, ' ').trim();
   const levels = ['Bayernliga','Landesliga','Bezirksliga'];
   const ages = ['20','17','15','13','11','9','7','23'];
-  const hierarchy = ['DEB Oberliga', ...[1,2,3].map(div => 'DEB DNL Division ' + div),
+  const hierarchy = ['DEL2','DEB Oberliga', ...[1,2,3].map(div => 'DEB DNL Division ' + div),
     'DEB U17 Division 1','DEB U17 Division 2','DEB U17','DEB U15','DEB DFEL',
     ...levels.map(level => 'BEV ' + level + ' Senioren'), ...levels.map(level => 'BEV ' + level + ' Frauen'),
     ...ages.flatMap(age => [...levels.map(level => 'BEV U' + age + ' ' + level), 'BEV U' + age])];
+  const del2Label = value => /\bdel\s*2\b/.test(norm(value));
+  const isDel2 = game => del2Label(game.league) ||
+    !game.competitionEdited17 && del2Label(game.officialLeague17) ||
+    !classification(game.league) && (del2Label(game.association) || !game.competitionEdited17 && del2Label(game.tariff));
+  const del2Rates = Object.freeze({label:'DEL2',version:'Betreibervorgabe',h:530,l:328});
+  const del2Roles = ['Hauptschiedsrichter','Linienrichter'];
+  const del2Options = () => ['', '1','2','3','4'].flatMap(system=>del2Roles.map(role=>({system,role})));
   const divisionOf = text => {
     const raw = /\bdiv(?:ision)?\s*(iii|ii|i|[123])\b/.exec(text)?.[1];
     return {i:'1',ii:'2',iii:'3'}[raw] ?? raw ?? '';
@@ -32,6 +39,7 @@ globalThis.RefProFees = (() => {
 
   function classification(value) {
     const text = norm(value);
+    if (del2Label(text)) return {competition:'DEL2',phase:phases(text)};
     if (/\b(?:testspiele?|freundschaftsspiele?|sichtung)\b/.test(text) ||
         /\bpokal\b/.test(text) && !/bezirksliga/.test(text)) return null;
     const age = /\bu\s*(7|9|11|13|15|17|20|23)\b/.exec(text)?.[1];
@@ -94,7 +102,7 @@ globalThis.RefProFees = (() => {
   function roleFrom(value) {
     const text = norm(value);
     const leading = /\b(hsr|hauptschiedsrichter|hauptreferee|head referee)\b/.test(text);
-    const lines = /\b(lsr|lsp|linienrichter|linesperson|linesman)\b/.test(text);
+    const lines = /\b(lsr|lsp|linienrichter|linesperson|linesman)\b/.test(text) || /^lr(?: [12])?$/.test(text);
     if (leading !== lines) return leading ? 'Hauptschiedsrichter' : 'Linienrichter';
     if (!leading && /^(?:sr|schiedsrichter|referee)$/.test(text)) return 'Schiedsrichter';
     return '';
@@ -112,6 +120,7 @@ globalThis.RefProFees = (() => {
   }
 
   function competitionFields(game) {
+    if (isDel2(game)) return {league:'DEL2',org:'DEL2',age:'Senioren',division:'',phase:game.competitionPhase17 || ''};
     const manual = game.competitionEdited17 === true;
     return {
       league: !manual && game.officialLeague17 || game.league || '',
@@ -124,6 +133,7 @@ globalThis.RefProFees = (() => {
 
   function context(game) {
     const fields = competitionFields(game);
+    if (fields.league==='DEL2') return classification([fields.league,fields.phase].filter(Boolean).join(' '));
     const namedDivision = divisionOf(norm(fields.league));
     const reportedDivision = divisionOf(norm(fields.division));
     if (namedDivision && reportedDivision && namedDivision !== reportedDivision) return null;
@@ -136,7 +146,7 @@ globalThis.RefProFees = (() => {
     const org = clean(fields.org).toUpperCase();
     if (game.linkImport17 && !['DEB','BEV'].includes(org)) return null;
     if (['DEB','BEV'].includes(org) && knownLeague && !knownLeague.competition.startsWith(org + ' ')) return null;
-    const fromLeague = classification(title);
+    const fromLeague = del2Label(fields.org) && !isDel2(game) ? knownLeague : classification(title);
     if (fields.phase && fromLeague) {
       return {...fromLeague,phase:classification(fromLeague.competition + ' ' + fields.phase)?.phase ?? []};
     }
@@ -178,6 +188,7 @@ globalThis.RefProFees = (() => {
     const manual = Boolean(values.tariff);
     const assignmentContext = context(values) ?? (manual && !fields.org && !fields.age && !fields.division ? classification(values.tariff) : null);
     if (!assignmentContext) return null;
+    if (assignmentContext.competition==='DEL2')return values.tariff && !del2Label(values.tariff) ? null : del2Rates;
     const system = systemFrom(values.system);
     let matches = fees.filter(row => row.verified === true && secureSource(row.source) &&
       row.season === values.season && inPeriod(row, values.date));
@@ -214,21 +225,23 @@ globalThis.RefProFees = (() => {
 
   function needsPhase(game, fees) {
     const detected = context(game);
+    if (detected?.competition==='DEL2') return false;
     if (!detected || detected.phase.length || !(game.officialId15 || game.competitionEdited17)) return false;
     return fees.some(row => row.verified === true && row.season === game.season && inPeriod(row, game.date) &&
       appliesTo(classification(row.label)?.competition,detected.competition,phaseFor(row)) && phaseFor(row).some(phase => !['alle','hauptrunde'].includes(phase)));
   }
 
   function options(game, fees) {
+    if (isDel2(game)) return del2Options();
     if (needsPhase(game, fees)) return [];
     return ['1','2','3','4'].flatMap(system => rolesFor(selectOfficial({...game, tariff:'', system}, fees)).map(role => ({system, role})));
   }
 
   function classes(fees) {
-    const groups = new Map();
+    const groups = new Map([['DEL2',del2Options()]]);
     for (const row of fees) {
       const key = classification(row.label)?.competition;
-      if (!key || row.verified !== true || !secureSource(row.source)) continue;
+      if (!key || key==='DEL2' || row.verified !== true || !secureSource(row.source)) continue;
       const choices = hierarchy.filter(competition => appliesTo(key,competition,phaseFor(row)) &&
         (competition !== key || !/^BEV U(?:20|17|15|13)$|^DEB U17$/.test(key)) &&
         !(competition === 'BEV U17 Bezirksliga' || competition === 'BEV U20 Bezirksliga'));
@@ -246,11 +259,22 @@ globalThis.RefProFees = (() => {
   }
 
   function quote(values, fees = [], personal = []) {
-    if (values.exception && values.exception !== 'regulär' || values.timeSurcharge === 'Ja' || !systemFrom(values.system)) return null;
+    if (values.exception && values.exception !== 'regulär' || values.timeSurcharge === 'Ja') return null;
     const role = roleFrom(values.role);
     if (!role || needsPhase(values, fees)) return null;
     const row = selectOfficial(values, fees);
     if (!row) return null;
+    if (row===del2Rates) {
+      if (!del2Roles.includes(role) || ['Abgesagt','Abgelehnt','Verschoben'].includes(values.status)) return null;
+      const system = systemFrom(values.system);
+      const rates = personal.filter(entry => entry.label===row.label && entry.season===values.season &&
+        roleFrom(entry.role)===role && Number.isFinite(entry.amount) && entry.amount>=0);
+      const exact = rates.filter(entry => String(entry.system)===system);
+      const matching = exact.length ? exact : rates.filter(entry => entry.system==='');
+      if (matching.length===1) return {amount:matching[0].amount,personal:true,row};
+      return {amount:role==='Linienrichter' ? row.l : row.h,row};
+    }
+    if (!systemFrom(values.system)) return null;
     const label = row.label;
     const system = systemFrom(values.system);
     if (!rolesFor(row).includes(role) && !(rolesFor(row)[0] === 'Schiedsrichter' && role === 'Hauptschiedsrichter')) return null;
@@ -286,7 +310,8 @@ globalThis.RefProFees = (() => {
     const offered = legal.includes(roleFrom(role)) ? quote(value, fees, personal) : null;
     return {system, role, tariff:offered?.row?.label || '', fee:offered?.amount ?? null,
       assignmentDefault17:{...(systemFromPreset ? {system} : {}), ...(roleFromPreset ? {role} : {})},
-      feeSource:offered?.personal ? 'Persönlicher Gebührensatz' : offered?.row ? 'Verband · ' + offered.row.version : '',
+      feeSource:offered?.personal ? 'Persönlicher Gebührensatz' : offered?.row===del2Rates ? 'DEL2 · Betreibervorgabe' :
+        offered?.row ? 'Verband · ' + offered.row.version : '',
       feeConfirmed:false};
   }
 
@@ -313,5 +338,5 @@ globalThis.RefProFees = (() => {
   }
 
   return {assignment, classification, competitionFields, context, phases, selectOfficial, options, needsPhase, classes, quote, proposal,
-    roleFrom, systemFrom, protectedFee, withDefaults, compareClasses, defaultFor};
+    roleFrom, systemFrom, protectedFee, withDefaults, compareClasses, defaultFor, del2Label, isDel2};
 })();

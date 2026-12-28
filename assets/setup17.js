@@ -191,7 +191,7 @@ globalThis.RP17Setup = (() => {
       const context = RefProFees.context(game);
       const options = RefProFees.options(game,changes());
       const assigned = options.some(item => item.system === RefProFees.systemFrom(game.system) && item.role === RefProFees.roleFrom(game.role));
-      if (!game.officialId15 && game.calendarUid && !game.competitionEdited17) add('class:' + game.id,'class',game);
+      if (RefProSchedule.supportsDeb(game) && !game.officialId15 && game.calendarUid && !game.competitionEdited17) add('class:' + game.id,'class',game);
       else if (context && !RefProAssignments.locked(game) && options.length && !assigned)
         add('crew:' + context.competition + options.map(item => item.system + item.role).join('|'),'crew',game,context.competition);
       else if (context && !RefProAssignments.locked(game) && !options.length && RefProFees.needsPhase(game,changes()))

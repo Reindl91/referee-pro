@@ -11,7 +11,7 @@ globalThis.RefProAssignments = (() => {
   const placeOption = (label, name, options, value) => '<label>' + label + '<select name="' + name + '" aria-label="' + esc(label) + '">' +
     options.map(([key, title]) => markup(key, title, value)).join('') + '</select></label>';
   const competitionPicker = (label, name, definitions) => '<label>' + label + '<select name="' + name + '" aria-label="' + esc(label) + '">' +
-    markup('','Spielklasse wählen','') + ['DEB','BEV'].map(org => '<optgroup label="' + org + '">' + definitions
+    markup('','Spielklasse wählen','') + markup('DEL2','DEL2','') + ['DEB','BEV'].map(org => '<optgroup label="' + org + '">' + definitions
       .filter(group => group.key.startsWith(org + ' ')).map(group => markup(group.key,group.key.slice(4),'')).join('') + '</optgroup>').join('') + '</select></label>';
 
   function profilePanel() {
@@ -40,7 +40,8 @@ globalThis.RefProAssignments = (() => {
     const saved = changed === 'assignmentClass' ? config()[assignmentClass.value] : null;
     const oldSystem = saved?.system || (changed !== 'assignmentClass' ? assignmentSystem.value : '');
     const offered = [...new Set(group?.pairs.map(item => item.system) ?? [])];
-    assignmentSystem.innerHTML = markup('', 'System wählen', '') + offered.map(system => markup(system, labelSystem(system), oldSystem)).join('');
+    assignmentSystem.innerHTML = markup('',offered.includes('') ? 'System offen' : 'System wählen',oldSystem) +
+      offered.filter(Boolean).map(system => markup(system,labelSystem(system),oldSystem)).join('');
     const oldRole = saved?.role || (changed !== 'assignmentClass' ? assignmentRole.value : '');
     const legal = group?.pairs.filter(item => item.system === assignmentSystem.value) ?? [];
     assignmentRole.innerHTML = markup('', 'Funktion wählen', '') + legal.map(item => markup(item.role, item.role, oldRole)).join('');
@@ -57,8 +58,12 @@ globalThis.RefProAssignments = (() => {
   }
 
   function updateGame(game) {
+    const del2 = RefProFees.isDel2(game);
+    const del2Automatic = game.feeSource === 'DEL2 · Betreibervorgabe' ||
+      game.tariff === 'DEL2' && game.feeSource === 'Persönlicher Gebührensatz';
+    if (del2 && (game.date < today() || hasNum(game.fee) && !del2Automatic)) return game;
     if (RefProFees.protectedFee(game, '', db.receipts) || !game.date || !RefProFees.context(game) || ['Abgesagt','Abgelehnt'].includes(game.status) ||
-        (game.calendarUid || game.officialPending17) && !game.officialId15 && !game.competitionEdited17) return game;
+        !del2 && (game.calendarUid || game.officialPending17) && !game.officialId15 && !game.competitionEdited17) return game;
     if (game.date < today()) {
       if (!game.officialId15 || !/^Verband · /.test(game.feeSource || '')) return game;
       const current = RefProFees.quote({...game,tariff:''}, fees());
@@ -111,7 +116,7 @@ globalThis.RefProAssignments = (() => {
   function gameFields(game, assignmentOnly = false) {
     const meta = RefProFees.competitionFields(game);
     const unresolved = (game.calendarUid || game.officialPending17) && !game.officialId15 && !RefProFees.context(game);
-    const competition = (unresolved ? competitionPicker('Spielklasse manuell auswählen', 'competitionChoice', optionGroups()) : '') +
+    const competition = (unresolved || !game.id && !meta.league ? competitionPicker('Spielklasse manuell auswählen', 'competitionChoice', optionGroups()) : '') +
       '<div class="rp17-fields">' + field('Liga / Verband', 'league', meta.league, 'text', 'list="leagues"') +
       field('Verband (optional)', 'association', meta.org) + field('Altersklasse (optional)', 'competitionAge17', meta.age) +
       field('Division / Spielgruppe (optional)', 'competitionDivision17', meta.division) + field('Wettbewerbsphase', 'competitionPhase17', meta.phase,
@@ -148,7 +153,7 @@ globalThis.RefProAssignments = (() => {
     if (!optionGroups().some(group => group.key === selection)) return;
     const {league, association, competitionAge17, competitionDivision17, competitionPhase17} = form.elements;
     const age = /\bU\d{1,2}\b/.exec(selection)?.[0] ?? (/\bDNL\b/.test(selection) ? 'U20' :
-      /\b(?:DFEL|Frauen)\b/.test(selection) ? 'Frauen' : /\b(?:Oberliga|Senioren)\b/.test(selection) ? 'Senioren' : '');
+      /\b(?:DFEL|Frauen)\b/.test(selection) ? 'Frauen' : /\b(?:DEL2|Oberliga|Senioren)\b/.test(selection) ? 'Senioren' : '');
     league.value = selection;
     association.value = selection.split(' ', 1)[0];
     competitionAge17.value = age;
@@ -184,7 +189,9 @@ globalThis.RefProAssignments = (() => {
       let currentRole = initial?.role ?? role.value;
       if (legalRoles.length && currentRole && !legalRoles.includes(currentRole) && changed) currentRole = '';
       const extra = changed ? [] : [currentRole].filter(Boolean);
-      system.innerHTML = markup('', 'System wählen', '') + [...new Set([...(available.length ? available : systems), currentSystem])].filter(Boolean)
+      const del2 = RefProFees.isDel2(draft);
+      if (del2) currentRole = RefProFees.roleFrom(currentRole) || currentRole;
+      system.innerHTML = markup('',del2 ? 'System offen' : 'System wählen','') + [...new Set([...(available.length ? available : systems), currentSystem])].filter(Boolean)
         .map(value => markup(value,labelSystem(value),currentSystem)).join('');
       role.innerHTML = markup('', 'Funktion wählen', '') + [...new Set([...(legalRoles.length ? legalRoles : available.length ? [] : [...roles,'Coach','Beobachter']), ...extra])]
         .map(value => markup(value,value,currentRole)).join('');
@@ -201,6 +208,7 @@ globalThis.RefProAssignments = (() => {
         message.textContent = proposed.fee != null ? 'Honorarvorschlag · ' + money(proposed.fee) :
           form.elements.competitionChoice && !RefProFees.context(current) ? 'Wähle die Spielklasse, um deinen Standardeinsatz und das Honorar zu übernehmen.' :
           RefProFees.needsPhase(current, fees()) ? 'Bitte gib die Wettbewerbsphase an.' :
+          del2 ? 'Bitte wähle Hauptschiedsrichter oder Linienrichter.' :
           available.length ? 'Bitte wähle ein zulässiges System und die Funktion.' : 'Für diese Angaben liegt kein eindeutiger Gebührensatz vor.';
       }
       system.setCustomValidity('');
@@ -212,7 +220,7 @@ globalThis.RefProAssignments = (() => {
 
   function saveGame(form, original, newImport = false) {
     const game = readGame(form, original);
-    if (!newImport && original?.officialId15 && ['date','time','home','away','number'].some(key => (game[key] || '') !== (original[key] || '')))
+    if (!newImport && original?.officialId15 && !RefProFees.isDel2(game) && ['date','time','home','away','number'].some(key => (game[key] || '') !== (original[key] || '')))
       game.officialRecheck17 = true;
     const {system, role, fee} = form.elements;
     game.feeManual17 = form.elements.feeManual17.checked;
@@ -248,7 +256,7 @@ globalThis.RefProAssignments = (() => {
   function header(game) {
     const meta = RefProFees.competitionFields(game);
     const league = meta.league && !/^unbekannt$/i.test(meta.league) ? meta.league : 'Spielklasse offen';
-    const org = meta.org && !league.toUpperCase().startsWith(meta.org.toUpperCase() + ' ') ? meta.org : '';
+    const org = meta.org && league.toUpperCase()!==meta.org.toUpperCase() && !league.toUpperCase().startsWith(meta.org.toUpperCase() + ' ') ? meta.org : '';
     const age = meta.age && !league.toLowerCase().includes(meta.age.toLowerCase()) ? meta.age : '';
     const division = meta.division && !league.toLowerCase().includes(meta.division.toLowerCase()) ? meta.division : '';
     return [org, league, age, division, meta.phase].filter(Boolean).join(' · ');

@@ -7,6 +7,32 @@ import {stageLibrary,insertLibrary,requireCompleteLibrary} from '../scripts/upda
 const require=createRequire(import.meta.url);
 for(const name of ['data17','address17','clubs17-data','catalog17-data','clubs17','schedule-data17','fees17','schedule17','history-match17','import-core17','import-workbook17','home181','crew181'])require('../assets/'+name+'.js');
 const content=RefProClubs.withDefaults(require('../data/content.json'));
+test('DEL2 assignments never schedule or fetch DEB reports even with an older DEB association',async()=>{
+  const {backfill}=await import('../worker/backfill181.mjs');
+  const del2={id:'del2-manual',date:'2026-11-12',home:'Landshut',away:'Rosenheim',league:'DEL 2',time:'19:30',
+    officialId15:'legacy',officialLeague17:'DEB Oberliga',deb16:{org:'DEB'},fee:328};
+  const index=RefProSchedule.index([]);
+  assert.deepEqual(RefProSchedule.match(del2,index,content),{state:'manual'});
+  assert.deepEqual(RefProHistoryMatch.inspect(del2,index,content),{state:'manual'});
+  assert.deepEqual(RefProSchedule.priorityTargets([del2],[],content),{urls:[],resultUrls:[]});
+  const legacy={id:'legacy',key:'deb-online.live:legacy'};
+  assert.equal(RefProSchedule.claimed(legacy,'another-game',[del2]),false);
+  assert.deepEqual(RefProSchedule.linkDuplicates(legacy,[del2],content),{exact:[],possible:[]});
+  const calls=[];
+  const result=await backfill({fetch:()=>assert.fail('DEL2 game must not read or request a DEB fixture')},async path=>{
+    calls.push(path);
+    return [{user_id:'fixture',games:[del2],reports:true}];
+  },Date.UTC(2026,11,28),true);
+  assert.deepEqual(result,{changed:0});
+  assert.deepEqual(calls,['/rest/v1/rpc/rp181_candidates']);
+  const {categories}=await import('../assets/statistics18.js').then(()=>globalThis.RefProStatistics);
+  assert.deepEqual(categories(del2),['DEL2']);
+  const teams=RefProClubs.statisticsData([{...del2,home:'EV Landshut',away:'Starbulls Rosenheim',
+    homeClub17:'bad-toelz',deb16:{home:'Bad Tölz',age:'U17'}}],
+    content,{league:'DEL2',age:'Senioren'});
+  assert.equal(teams.records.length,2);
+  assert.ok(teams.records.every(team=>/landshut|rosenheim/i.test(team.name)));
+});
 test('single-cell Excel game, officials and financial lock',()=>{
   const sheet=RefProWorkbook.sheetSetup({name:'Spiele',rows:[['Spiel','HSR 1','LSR','Honorar'],['U17-Spiel in Garmisch am 13.10.2026','Beispiel, Eva','Tim Test','88,50']]});
   const {game,problems}=RefProImport.parseRow(sheet.rows[1],sheet.mapping,{headings:sheet.rows[0],today:'2026-12-19',content});

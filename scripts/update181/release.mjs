@@ -148,7 +148,8 @@ export async function verifySite(url,env,site,version,calendar,request=fetch){
         'assets/admin17.js','assets/schedule17.js','assets/history-match17.js',
         'assets/release18.css','assets/profile18.js','assets/clubs17.js','assets/features17.js','assets/reports17.js',
         'assets/auth17.js','assets/beta-admin17.js','assets/library17.js','assets/statistics18.js','assets/easyref17.js','assets/app17.js',
-        'assets/setup17.js','sw.js','version.json']){
+        'assets/setup17.js','assets/fees17.js','assets/assignments17.js','assets/time19.js','assets/import-core17.js',
+        'assets/import-workbook17.js','assets/import17.js','sw.js','version.json']){
       const bytes=Buffer.from(await (await read('/'+file)).arrayBuffer());
       verify(createHash('sha256').update(bytes).digest('hex')===site.sums[file],'Dateistand '+file);
     }

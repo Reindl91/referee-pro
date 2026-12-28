@@ -18,7 +18,7 @@ globalThis.RefProTime = (() => {
     const league = classification(game);
     const custom = profile?.timeClasses19?.[league];
     const timing = game.timePlan19;
-    const standard = defaults([league,game.competitionAge17,game.deb16?.age].filter(Boolean).join(' '));
+    const standard = RefProFees.isDel2(game) ? {} : defaults([league,game.competitionAge17,game.deb16?.age].filter(Boolean).join(' '));
     const before = numeric(timing?.before) ?? numeric(custom?.before) ?? standard.before ?? null;
     const duration = numeric(timing?.duration) ?? numeric(custom?.duration) ?? standard.duration ?? null;
     const start = time(game.time);

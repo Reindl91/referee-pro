@@ -70,9 +70,9 @@ globalThis.RP17Import = (() => {
       if (!sheets.length || sheets.every(sheet => !sheet.rows.length)) throw Error('In der Datei wurden keine Tabellenzeilen gefunden.');
       draft = {name: file.name.slice(0, 180), owner, page: 0, corrections: new Map(), choices: new Map(),
         sheets: sheets.map(sheet => sheetSetup(sheet))};
-      review();
+      const firstPlan = review();
       const current = draft;
-      RefProOfficial.load().then(() => {
+      if (firstPlan?.supportsDeb) RefProOfficial.load().then(() => {
         if (draft === current && RP17.uid === owner && $('#modal').open && $('#modal [data-history-import-review]')) review();
       }).catch(() => {});
     } catch (error) {
@@ -250,6 +250,7 @@ globalThis.RP17Import = (() => {
       '<div class="row"><button onclick="RP17Import.commit()"' + (!next ? ' disabled' : '') + '>Import bestätigen</button>' +
       '<button class="secondary" onclick="closeModal()">Abbrechen</button></div>');
     if (settingsOpen) settings($('#modal [data-import-advanced]'));
+    return result;
   }
 
   function choose(key, value) {
@@ -311,7 +312,7 @@ globalThis.RP17Import = (() => {
     for (const key of ['statisticsHomeClub17','statisticsAwayClub17']) {
       if (prior && Object.hasOwn(prior,key)) game[key] = prior[key];
     }
-    if (game.fee != null && (!prior || prior.fee !== game.fee)) {
+    if (!entry.calculatedFee && game.fee != null && (!prior || prior.fee !== game.fee)) {
       game.feeConfirmed = game.feeLocked = true;
       game.feeSource = 'Tabellenimport · erfasstes Honorar';
       if (prior?.excelId) game.excelNet = null;

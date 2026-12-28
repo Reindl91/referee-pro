@@ -484,7 +484,17 @@ globalThis.RefProWorkbook = (() => {
       }
     }
     for (const row of rows.filter(row => row.problemFields.length)) review.push(row);
-    return {games: included, expenses: expenses.filter(row => !row.covered), review, columnIssues, counts};
+    for (const entry of included) {
+      const game = entry.game;
+      if (entry.before || !blank(game.fee) || !globalThis.RefProFees?.isDel2(game)) continue;
+      const tariff = RefProFees.proposal(game);
+      if (tariff.fee != null) {
+        Object.assign(game,tariff);
+        entry.calculatedFee = true;
+      }
+    }
+    return {games: included, expenses: expenses.filter(row => !row.covered), review, columnIssues, counts,
+      supportsDeb:rows.some(row=>row.kind==='games' && !globalThis.RefProFees?.isDel2(row.game))};
   }
 
   function totals(plan, rate) {

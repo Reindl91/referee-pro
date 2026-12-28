@@ -214,7 +214,7 @@ globalThis.RefProEasyRef = (() => {
       if (!answers.has(game)) answers.set(game, RefProOfficial.candidates(game));
       return answers.get(game);
     };
-    return plan(rows, db.games, central15, game => game.officialKey17 ||
+    return plan(rows, db.games, central15, game => !RefProSchedule.supportsDeb(game) ? null : game.officialKey17 ||
       (game.officialId15 ? 'deb-online.live:' + game.officialId15 : answer(game).row?.key), RefProAssignments.locked).map(action => {
       const official = answer(action.game?.officialId15 ? action.game : action.row);
       if (action.kind === 'new' && official.state === 'duplicate') return {...action, official, kind:'existing'};
@@ -236,7 +236,7 @@ globalThis.RefProEasyRef = (() => {
       const source = action.row;
       const official = action.official;
       const g = official.state === 'matched' ? RefProOfficial.review(source, official.row) : source;
-      const fees = action.kind === 'new' && g.officialId15 ? autoFee(g) : null;
+      const fees = action.kind === 'new' && (g.officialId15 || !RefProSchedule.supportsDeb(g)) ? autoFee(g) : null;
       const proposal = RP17Trips.knownRoute(db, RP17Trips.identify(g, central15?.venues ?? []), history);
       const controls = selected(action) ? '<input type="checkbox" name="pick" value="' + esc(g.uid) + '"' +
         (action.kind==='new' ? ' data-new-game="true" checked' : '') + ' aria-label="' +
@@ -280,7 +280,7 @@ globalThis.RefProEasyRef = (() => {
       return true;
     });
     const next = apply(accepted, before, row => {
-      const game = setup({...row, officialPending17:true});
+      const game = setup(RefProSchedule.supportsDeb(row) ? {...row,officialPending17:true} : row);
       const match = matches.get(row.uid);
       return match ? {...RefProOfficial.review(game, match), id:RefProScheduleData.localOfficialId(match) || game.id,
         ...(selections.get(row.uid) ? {officialSelection17:'manual'} : {})} : game;

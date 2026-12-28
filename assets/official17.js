@@ -121,6 +121,7 @@ globalThis.RefProOfficial = (() => {
   }
 
   function candidates(game) {
+    if (!RefProSchedule.supportsDeb(game)) return {state:'manual'};
     const link = RefProScheduleData.gameLink(game.officialCalendarLink17);
     const row = link && byLink(link);
     if (row && !game.officialId15) return {state:RefProSchedule.claimed(row,game.id,db.games) ? 'duplicate' : 'matched',row};
@@ -169,7 +170,7 @@ globalThis.RefProOfficial = (() => {
   async function syncLinked(explicit=false,specificId){
     if(!RP17.active()||!(RP17.canAssign()||explicit))return '';
     const account=RP17.uid, now=Date.now(), index=publishedLinks();
-    const targets=db.games.filter(g=>(!specificId||g.id===specificId) && g.linkImport17?.lookup181===true && g.officialId15 &&
+    const targets=db.games.filter(g=>RefProSchedule.supportsDeb(g) && (!specificId||g.id===specificId) && g.linkImport17?.lookup181===true && g.officialId15 &&
       !g.officialRecheck17 && !g.resultManual15 && !['Abgesagt','Abgelehnt'].includes(g.status));
     const key=g=>account+'|'+g.officialKey17;
     const changed=new Map();
@@ -244,6 +245,8 @@ globalThis.RefProOfficial = (() => {
   }
 
   async function retry(gameId, button) {
+    const target = db.games.find(game=>game.id===gameId);
+    if (!target || !RefProSchedule.supportsDeb(target)) return;
     if ($('#modal').open && !RP17Dialog.confirmDiscard()) return;
     if ($('#modal').open) RP17Dialog.reset();
     const edit = Boolean($('#rp17-game-form')), modal = $('#modal').open;
@@ -267,6 +270,7 @@ globalThis.RefProOfficial = (() => {
       ',this)">Spiel erneut zuordnen</button>' : '';
 
   function status(game) {
+    if (!RefProSchedule.supportsDeb(game)) return '';
     if (!game.officialId15 && !RefProSchedule.openAssignment(game) || ['Abgesagt','Abgelehnt'].includes(game.status)) return '';
     if (game.officialId15) {
       if (game.officialRecheck17) return 'Terminänderung · offizieller Abgleich ausstehend';
@@ -301,6 +305,7 @@ globalThis.RefProOfficial = (() => {
   }
 
   function details(game) {
+    if (!RefProSchedule.supportsDeb(game)) return '';
     const metadata = game.deb16 ?? {};
     const choices = candidates(game).choices;
     const links = [[RefProScheduleData.url(metadata.scheduleSource, 'schedule'), 'Offizieller Spielplan']].filter(([url]) => url);
@@ -318,13 +323,13 @@ globalThis.RefProOfficial = (() => {
   }
 
   const correctionWindow = game => {
-    if(!game.officialId15 || game.resultManual15 || !isComplete(game))return false;
+    if(!RefProSchedule.supportsDeb(game) || !game.officialId15 || game.resultManual15 || !isComplete(game))return false;
     const age=Date.now()-RefProScheduleData.startAt(game);
     return age>=0 && age<8*86400_000;
   };
-  const eligible = game => game.officialId15 ?
+  const eligible = game => RefProSchedule.supportsDeb(game) && (game.officialId15 ?
     ((!isComplete(game) || !game.resultManual15 && !RefProScheduleData.url(game.result15?.source || game.deb16?.source,'report')) &&
-      ['playing','awaiting'].includes(RefProScheduleData.resultPhase(game)) || !game.deb16?.org || game.officialRecheck17) : RefProSchedule.openAssignment(game);
+      ['playing','awaiting'].includes(RefProScheduleData.resultPhase(game)) || !game.deb16?.org || game.officialRecheck17) : RefProSchedule.openAssignment(game));
 
   function reconcile(reprice, explicit = false) {
     if (!RP17.canAssign() && !explicit) return '';
@@ -332,6 +337,7 @@ globalThis.RefProOfficial = (() => {
     let changed = 0, pending = 0, ambiguous = 0;
     const updated = [];
     for (const game of originals) {
+      if (!RefProSchedule.supportsDeb(game)) { updated.push(game); continue; }
       let next = game;
       if (game.officialId15 && !game.crewManual181 && !game.officialRecheck17 && !eligible(game) && !game.linkImport17) {
         if(current().byOfficialId.get(game.officialId15)?.some(row=>row.officials?.length)){
@@ -379,7 +385,7 @@ globalThis.RefProOfficial = (() => {
     if (!RP17.active() || account !== RP17.uid) return '';
     // Submit early hints even when a scheduled match has not started yet.
     prioritize(db.games)?.catch(()=>{});
-    const hasLinkGames = db.games.some(game => game.linkImport17);
+    const hasLinkGames = db.games.some(game => RefProSchedule.supportsDeb(game) && game.linkImport17);
     if (!db.games.some(eligible) && !db.games.some(correctionWindow) && !hasLinkGames) {
       const repriced = reprice && (RP17.canAssign() || explicit) ? RefProAssignments.reprice() : 0;
       return repriced ? repriced + ' Honorare aktualisiert.' : 'Keine offenen Ergebnisse zum Abgleich.';

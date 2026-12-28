@@ -175,7 +175,9 @@ function rosterPatch(a,request,row,content) {
 
 export async function backfill(queue,call,now,reports=false,storage){
   const rpc=(name,body={})=>call('/rest/v1/rpc/rp181_'+name,{admin:true,body});
-  const accounts=await rpc('candidates'), hints=new Map(), dates=new Set();
+  const accounts=(await rpc('candidates')).map(account=>({...account,games:account.games.filter(RefProSchedule.supportsDeb)}))
+    .filter(account=>account.games.length);
+  const hints=new Map(), dates=new Set();
   if(!accounts.length)return {changed:0};
   const cache=await queue.fetch('https://budget.invalid/official-schedule-cached');
   const current=cache.ok && RefProScheduleData.feed(await cache.json());
