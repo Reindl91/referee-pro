@@ -88,3 +88,26 @@ test('production uses the guarded invitation RPC and separate account notificati
     assert.notEqual(mail[1].idempotency,mail[3].idempotency);
   }finally{global.fetch=before}
 });
+
+
+test('account mail diagnostic exposes only boolean readiness and identifies each missing prerequisite',async()=>{
+  const {accountMailConfiguration,accountMailConfigured,productionProject}=await import('../worker/approval-mail.mjs');
+  const env={SUPABASE_URL:productionProject,RP18_MAIL_APPROVED:'true',
+    SUPABASE_PRODUCTION_STORAGE_KEY:'sb_secret_fixture',RESEND_INVITE_API_KEY:'re_fixture',RESEND_INVITE_FROM:'mail@example.invalid'};
+  assert.equal(accountMailConfigured(env),true);
+  assert.ok(Object.values(accountMailConfiguration(env)).every(v=>v===true));
+  const failures={
+    productionProject:{SUPABASE_URL:'https://test.example.invalid'},
+    isolatedFromBeta:{SUPABASE_BETA_STORAGE_KEY:'fixture'},
+    productionKey:{SUPABASE_PRODUCTION_STORAGE_KEY:' '},
+    mailApproved:{RP18_MAIL_APPROVED:'false'},
+    resendKeyFormat:{RESEND_INVITE_API_KEY:'wrong'},
+    senderFormat:{RESEND_INVITE_FROM:'not an email'}
+  };
+  for(const [name,override] of Object.entries(failures)){
+    const config=accountMailConfiguration({...env,...override});
+    assert.deepEqual(Object.keys(config).filter(k=>!config[k]),[name]);
+    assert.ok(Object.values(config).every(v=>typeof v==='boolean'));
+    assert.equal(accountMailConfigured({...env,...override}),false);
+  }
+});
