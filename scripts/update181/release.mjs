@@ -126,20 +126,28 @@ export async function assertHead(env,request=fetch){
 }
 export async function verifySite(url,env,site,version,calendar,request=fetch){
     if(url!=='https://ref-pro.de')deploymentUrl(url);
-    const read=async p=>{const r=await request(new URL(p,url),{cache:'no-store',redirect:'error',signal:AbortSignal.timeout(10000)});check(r.ok);return r};
-    await assertResults(url,request,calendar);
+    const verify=(ok,stage)=>{if(!ok)throw Error('Liveprüfung: '+stage)};
+    const read=async p=>{
+      let r;
+      try{r=await request(new URL(p,url),{cache:'no-store',redirect:'error',signal:AbortSignal.timeout(10000)})}
+      catch{throw Error('Liveprüfung: Abruf '+p)}
+      if(!r.ok)throw Error('Liveprüfung: HTTP '+r.status+' '+p);
+      return r;
+    };
+    const result=await (await read('/api/refpro/results-ready')).json();
+    verify(result.ready===true && (result.calendar===true)===calendar,'Ergebnisdienst');
     const conf=await (await read('/assets/config17.js')).text();
     const flags=JSON.parse(conf.slice(conf.indexOf('{'),conf.lastIndexOf('}')+1));
-    check(flags.officialOnline===true && flags.linkLookup181===true && flags.releaseSite===true && flags.easyRefOnline===calendar &&
+    verify(flags.officialOnline===true && flags.linkLookup181===true && flags.releaseSite===true && flags.easyRefOnline===calendar &&
       flags.supabase==='https://ricpnsfulcepzcseylnm.supabase.co' && flags.publishableKey===env.REFPRO_PUBLISHABLE &&
       flags.api==='/api/refpro/' && flags.clubLogos===true && flags.ruleDownloads===false && flags.externalModel===false &&
-      (flags.usage181===true)===(env.STATISTICS==='enabled'));
+      (flags.usage181===true)===(env.STATISTICS==='enabled'),'App-Konfiguration');
     for(const file of ['assets/config17.js','assets/official17.js','assets/crew181.js','assets/home181.js','assets/game-link17.js',
         'assets/admin17.js','assets/schedule17.js','assets/history-match17.js',
         'assets/release18.css','assets/profile18.js','assets/clubs17.js','assets/features17.js','assets/reports17.js',
         'assets/auth17.js','assets/library17.js','assets/statistics18.js','assets/easyref17.js','sw.js','version.json']){
       const bytes=Buffer.from(await (await read('/'+file)).arrayBuffer());
-      check(createHash('sha256').update(bytes).digest('hex')===site.sums[file]);
+      verify(createHash('sha256').update(bytes).digest('hex')===site.sums[file],'Dateistand '+file);
     }
     const deployed=await (await read('/version.json')).json();
     return deployed.version===version && deployed.commit===env.GITHUB_SHA &&
@@ -187,7 +195,15 @@ async function main(env){
   async verify(url,version){
     deploymentUrl(url);
     for(const address of [url,'https://ref-pro.de']){
-      if(!await verifySite(address,env,site,version,calendar))return false;
+      const target=address===url?'Bereitstellung':'Live-Domain';
+      try{
+        if(await verifySite(address,env,site,version,calendar))continue;
+        console.warn(target+' – Version oder App-Startseite weicht ab.');
+      }catch(error){
+        const detail=error instanceof Error && error.message.startsWith('Liveprüfung: ')?error.message:'Antwortformat oder Verarbeitung';
+        console.warn(target+' – '+detail);
+      }
+      return false;
     }
     await worker.check();
     await assertInstalled(env,site.digest);
