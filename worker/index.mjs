@@ -10,7 +10,7 @@ import {legacyFixtures, legacyPlan, mergeLegacyGames} from './legacy-schedule.mj
 import {archiveActivity, archiveDemand, archiveSources, historyWindows, nextArchiveJob, storeArchive} from './history-archive.mjs';
 import defaultDebSources from './deb-sources17.json' with {type:'json'};
 import {inviteByEmail, invitationMailConfigured} from './beta-invite-mail.mjs';
-import {approvalMailConfigured, sendApprovalMail, accountMailConfigured, sendAccountMail, operationsKey, productionProject} from './approval-mail.mjs';
+import {approvalMailConfigured, sendApprovalMail, accountMailConfigured, accountMailConfiguration, sendAccountMail, operationsKey, productionProject} from './approval-mail.mjs';
 
 const limits = {
   contact: {config: 'CONTACT_DAILY_LIMIT',max:10, perUser:3},
@@ -1460,17 +1460,24 @@ export default {
   async scheduled(_event, env, context) {
     if(_event.cron===resultsCron){
       env=sourcePolicy(env);
-      if(accountMailConfigured(env)){
-        const mail=sendAccountMail(env,async()=>{
+      const mailConfiguration=accountMailConfiguration(env);
+      const mail=Object.values(mailConfiguration).every(Boolean)
+        ? sendAccountMail(env,async()=>{
           const reserved=await budget(env,'reserve',{name:'inviteMail',uid:'approval-mail',limit:dailyLimit(env,'inviteMail')});
           return reserved.ok;
-        }).catch(()=>console.warn('refpro.account_mail will retry'));
-        if(context)context.waitUntil(mail);
-        else await mail;
-      }
-      if(configuredResults(env)){
-        const res=await sharedSchedule(new Request('https://budget.invalid/results-clock'),env,'/results-clock',{tick:true});
-        if(!res.ok)throw Error('Result scheduler unavailable');
+        }).then(()=>console.info('refpro.account_mail completed')).catch(error=>{
+          const status=/^Account mail queue unavailable \(HTTP (\d{3})\)$/.exec(error?.message ?? '')?.[1];
+          console.warn('refpro.account_mail will retry',{httpStatus:status ?? null});
+        })
+        : Promise.resolve().then(()=>console.warn('refpro.account_mail skipped',mailConfiguration));
+      if(context)context.waitUntil(mail);
+      try {
+        if(configuredResults(env)){
+          const res=await sharedSchedule(new Request('https://budget.invalid/results-clock'),env,'/results-clock',{tick:true});
+          if(!res.ok)throw Error('Result scheduler unavailable');
+        }
+      } finally {
+        await mail;
       }
       return; // The account mail queue never enables deletion or storage maintenance.
     }
