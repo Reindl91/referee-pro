@@ -6,8 +6,9 @@ import {schemaDigest} from './release.mjs';
 const hash=s=>createHash('sha256').update(s).digest('hex');
 const sql=file=>readFile(new URL('../../supabase/release/0181-'+file+'.sql',import.meta.url),'utf8');
 
-export async function registrationQuery({bootstrap=false,previous,verifiedContract}){
- const contract=await schemaDigest('enabled','disabled');
+export async function registrationQuery({bootstrap=false,previous,verifiedContract,calendar=false}){
+ if(typeof calendar!=='boolean')throw Error('Unbestätigte Kalenderfreigabe');
+ const contract=await schemaDigest('enabled',calendar?'enabled':'disabled');
  if(contract!==verifiedContract || (bootstrap ? previous!==null : typeof previous!=='string' || !/^[0-9a-f]{64}$/.test(previous)))
    throw Error('Unbestätigter Installationsstand');
  const definitions=(await Promise.all(['usage','history','installation'].map(sql))).join('\n');

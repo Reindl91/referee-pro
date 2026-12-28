@@ -9,10 +9,6 @@ on:
         description: 'Livefreigabe für den geprüften Stand'
         type: boolean
         default: false
-      inspect_release:
-        description: 'Fehlgeschlagene Pages-Bereitstellung lesend prüfen (Commit)'
-        type: string
-        default: ''
 permissions:
   contents: read
 concurrency:
@@ -40,11 +36,10 @@ jobs:
           MAIN_READ_TOKEN: ${{ github.token }}
           WORKER_TOKEN: ${{ secrets.WORKER_TOKEN }}
           PAGES_TOKEN: ${{ secrets.PAGES_TOKEN }}
-          INSPECT_RELEASE: ${{ inputs.inspect_release }}
         run: node scripts/update181/access.mjs
   verify:
     needs: access
-    if: github.event_name == 'workflow_dispatch' && inputs.inspect_release == ''
+    if: github.event_name == 'workflow_dispatch'
     runs-on: ubuntu-24.04
     timeout-minutes: 20
     outputs:

@@ -1,11 +1,10 @@
 // Fixed targets only. Auth headers are never sent to either public site.
-import {readFile,mkdtemp,rm} from 'node:fs/promises';
-import {join,resolve} from 'node:path';
-import {tmpdir} from 'node:os';
+import {readFile} from 'node:fs/promises';
+import {resolve} from 'node:path';
 import {fileURLToPath} from 'node:url';
-import {build,buildConfig} from './build.mjs';
+import {buildConfig} from './build.mjs';
 import {validate} from './worker-release.mjs';
-import {project,deploymentUrl,assertHead,verifySite} from './release.mjs';
+import {project,deploymentUrl,assertHead} from './release.mjs';
 
 const must=x=>{if(!x)throw Error('access')};
 const publicSite='https://ref-pro.de';
@@ -58,26 +57,6 @@ export async function access(env,request=fetch,progress=()=>{}){
    return [data.version,data.commit].join('/');
  }));
  must(versions[0]===versions[1]);
- if(env.INSPECT_RELEASE){
-   progress('Fehlgeschlagene Pages-Bereitstellung');
-   must(env.GITHUB_EVENT_NAME==='workflow_dispatch' && /^[a-f0-9]{40}$/.test(env.INSPECT_RELEASE));
-   const releases=await api(p+'/deployments',env.PAGES_TOKEN);
-   const candidate=releases.find(d=>d.id!==old.id && d.environment==='production' &&
-     d.latest_stage?.status==='success' && d.deployment_trigger?.metadata?.commit_hash===env.INSPECT_RELEASE);
-   must(candidate);
-   const deployment=await api(p+'/deployments/'+candidate.id,env.PAGES_TOKEN);
-   must(deployment.uses_functions===true && deployment.services?.REFPRO_API?.service==='refpro-api' &&
-     !deployment.services?.REFPRO_API_TEST);
-   const target=deploymentUrl(deployment.url);
-   const dir=await mkdtemp(join(tmpdir(),'refpro-release-inspection-'));
-   try{
-     const statistics=env.STATISTICS==='enabled',calendar=env.REFPRO_EASYREF==='enabled';
-     const site=await build(join(dir,'candidate'),{commit:env.INSPECT_RELEASE,publishable:key,statistics,easyref:calendar});
-     const expected={...env,GITHUB_SHA:env.INSPECT_RELEASE,REFPRO_PUBLISHABLE:key};
-     must(await verifySite(target,expected,site,site.version,calendar,request));
-     console.log('Die zurückgenommene Bereitstellung liefert das erwartete Paket.');
-   }finally{await rm(dir,{recursive:true,force:true})}
- }
  return key;
 }
 
@@ -89,6 +68,5 @@ if(process.argv[1] && resolve(process.argv[1])===fileURLToPath(import.meta.url))
  }catch(error){
   // Never attach response text, request details, or authorization values.
   const status=Number.isInteger(error?.http)&&error.http>=400&&error.http<=599?' HTTP '+error.http:'';
-  const stage=error instanceof Error && error.message.startsWith('Liveprüfung: ')?' – '+error.message:'';
-  console.error('Vorprüfung gestoppt – '+phase+status+stage);process.exitCode=1}
+  console.error('Vorprüfung gestoppt – '+phase+status);process.exitCode=1}
 }

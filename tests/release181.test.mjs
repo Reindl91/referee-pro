@@ -64,9 +64,10 @@ test('0.19.0 release package carries link, results, EasyRef policy and only the 
    const fn=await read('functions/api/refpro/[[path]].js');
    assert.match(fn,/env\.REFPRO_API\.fetch/);assert.doesNotMatch(fn,/REFPRO_API_TEST/);
    const html=await read('index.html');
-   for(const name of ['game-link17','official17','schedule17','schedule-data17','features17','auth17']){
-     assert.ok(html.includes(name+'.js?v=0.19.0'),name);
+   for(const name of ['game-link17','official17','schedule17','schedule-data17','features17','auth17','setup17']){
+     assert.ok(html.includes(name+'.js?v=0.19.0-'+sha.slice(0,12)),name);
    }
+   assert.match(await read('sw.js'),new RegExp('calendar-1-'+sha.slice(0,12)));
  }
 });
 
@@ -180,10 +181,11 @@ test('custom domain smoke checks reject an old PWA, stale code or disabled resul
  t.after(()=>rm(folder,{recursive:true,force:true}));
  const publishable='sb_publishable_isolated';
  const site=await build(join(folder,'live'),{publishable,commit:sha,statistics:true});
- for(const failure of ['','/sw.js','/assets/release18.css','/assets/clubs17.js','/assets/crew181.js','/assets/game-link17.js','/assets/admin17.js','/assets/history-match17.js','/api/refpro/results-ready','/version.json']){
+ for(const failure of ['','/','/sw.js','/assets/release18.css','/assets/clubs17.js','/assets/crew181.js','/assets/game-link17.js','/assets/admin17.js','/assets/history-match17.js','/assets/app17.js','/assets/setup17.js','/api/refpro/results-ready','/version.json']){
    const request=async (url,options)=>{
      assert.equal(url.origin,'https://ref-pro.de');
      assert.equal(options.redirect,'error');
+     assert.equal(url.search,url.pathname.startsWith('/api/')?'':'?v=0.19.0-'+sha.slice(0,12));
      if(url.pathname===failure)return new Response('stale');
      if(url.pathname==='/api/refpro/results-ready')return Response.json({ready:true,calendar:false});
      return new Response(await readFile(join(site.pages,url.pathname==='/'?'index.html':url.pathname)));
