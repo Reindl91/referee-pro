@@ -1652,13 +1652,14 @@ for(const production of [false,true])test('creates a personal invitation, opens 
       assert.equal(await chooser.inputValue(),'invite');
       clickConfirm(admin);
       for(const value of ['closed','manual','invite']){
-        await chooser.selectOption(value);
-        await Promise.all([
-          admin.waitForResponse(response=>response.url().endsWith('/rpc/rp17_beta_overview')&&response.ok()),
+        assert.deepEqual(await chooser.selectOption(value),[value]);
+        const [saved]=await Promise.all([
+          admin.waitForResponse(response=>response.url().endsWith('/rpc/rp19_registration')&&response.ok()),
           admin.getByRole('button',{name:'Einstellungen speichern'}).click()
         ]);
+        assert.equal((await saved.json()).registration,value);
         await visible(admin.getByText('Registrierungseinstellungen gespeichert.'));
-        await admin.waitForFunction(value=>document.querySelector('#beta-mode').value===value,value);
+        assert.equal(await chooser.inputValue(),value);
       }
       await admin.getByRole('button',{name:'Benutzer',exact:true}).click();
     }

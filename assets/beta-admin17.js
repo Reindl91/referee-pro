@@ -17,7 +17,7 @@ globalThis.RP17BetaAdmin = (() => {
   const date = value=>value ? new Date(value).toLocaleString('de-DE',{dateStyle:'short',timeStyle:'short',timeZone:'Europe/Berlin'}) : 'Nicht verfügbar';
   const display = value=>value == null ? 'Nicht verfügbar' : value;
   const errorText = error=>RefProAuth.checked(error);
-  let profile, refreshUsers, currentUser, betaAvailable, dirty=false, outsideDown=false;
+  let profile, refreshUsers, currentUser, betaAvailable, dirty=false, outsideDown=false, registrationBusy=false;
   const option = (choices,current) => Object.entries(choices).map(([v,label])=>'<option value="' + v + '"' +
     (current===v?' selected':'')+'>'+label+'</option>').join('');
   const number = value=>value==='' ? null : Number(value);
@@ -126,7 +126,7 @@ globalThis.RP17BetaAdmin = (() => {
     } catch (error) { message.textContent=error.message; }
   }
 
-  let overview;
+  let overview, overviewLoad=0;
   function summary(openInvitationsCount) {
     if (openInvitationsCount !== undefined) overview.openInvitations = openInvitationsCount;
     const {accounts, roles: totals, openInvitations: invitations, feedback, deletions} = overview;
@@ -148,8 +148,11 @@ globalThis.RP17BetaAdmin = (() => {
   }
 
   async function load() {
+    const revision = ++overviewLoad;
+    if(releaseSite) $('beta-mode').disabled = true;
     try {
       const result = await request('rp17_beta_overview');
+      if(revision!==overviewLoad) return;
       betaAvailable = true;
       $('beta-open').hidden = false;
       overview = result;
@@ -177,9 +180,8 @@ globalThis.RP17BetaAdmin = (() => {
       if (releaseSite) {
         $('beta-open').textContent = 'Benutzerverwaltung';
         $('users-invite').textContent = 'Standardbenutzer einladen';
-        $('beta-mode').disabled = !result.operatorReady;
         $('beta-invite-limit').disabled = !result.operatorReady;
-        $('beta-registration-form').querySelector('button').disabled = !result.operatorReady;
+        $('beta-registration-form').querySelector('button').disabled = !result.operatorReady || registrationBusy;
         const name = $('beta-invite-form').elements.firstName;
         name.required = true;
         name.maxLength = 100;
@@ -196,15 +198,22 @@ globalThis.RP17BetaAdmin = (() => {
         $('beta-registration-ready').textContent += ' Die Einladungsverwaltung ist derzeit nicht verfügbar.';
       }
     } catch (error) {
+      if(revision!==overviewLoad) return;
       $('beta-summary').replaceChildren();
       $('beta-registration-form').hidden = $('users-invite').hidden = $('beta-invitations').hidden = $('beta-invite-shortcut').hidden = true;
       if (error?.code!=='PGRST202' && error?.code!=='42883') $('message').textContent=errorText(error);
+    } finally {
+      if(releaseSite && revision===overviewLoad) $('beta-mode').disabled = !overview?.operatorReady;
     }
   }
 
   async function registration(event) {
     event.preventDefault();
-    const status = $('beta-message');
+    if(registrationBusy) return;
+    const status = $('beta-message'), submit = event.target.querySelector('button');
+    status.textContent = '';
+    registrationBusy = true;
+    submit.disabled = true;
     try {
       const mode=$('beta-mode').value;
       if (releaseSite) {
@@ -218,9 +227,13 @@ globalThis.RP17BetaAdmin = (() => {
           p_invite_limit:Number($('beta-invite-limit').value),
           p_legal:Object.fromEntries(['imprint','privacy','contact','beta'].map(key=>[key,$('beta-legal-'+key).value.trim()]))});
       }
-      status.textContent = 'Registrierungseinstellungen gespeichert.';
       await load();
+      status.textContent = 'Registrierungseinstellungen gespeichert.';
     } catch (error) { status.textContent=errorText(error); }
+    finally {
+      registrationBusy = false;
+      submit.disabled = releaseSite && !overview?.operatorReady;
+    }
   }
 
   async function saveLimits(event) {
