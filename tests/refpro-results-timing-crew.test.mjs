@@ -125,3 +125,10 @@ test('shared fresh report takes precedence over older roster-only work and is re
   assert.equal(writes[0][g.id].result15.hs,5);
   assert.equal(writes[1].second.result15.hs,5);
 });
+
+test('numbered surname-only entries work; ambiguous unnumbered comma pair is rejected',()=>{
+  const numbered=parsePortalReport({...raw,labels:[['1. Schiedsrichter','Meier'],['1. Linienrichter','Beispielmann']]},url);
+  assert.equal(C.teammates(numbered,'Florian Beispielmann','LSR'),'HSR Meier');
+  const grouped=parsePortalReport({...raw,labels:[['Referees:','Test, Muster'],['1. Linienrichter','Beispielmann'],['2. Linienrichter','Meier']]},url);
+  assert.equal(grouped.hs,5);assert.equal(grouped.officials,undefined);
+});
