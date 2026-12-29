@@ -1092,7 +1092,7 @@ test('0.18.1 production switches restrict cold game-link lookup, retries and res
   assert.deepEqual(calls,[['/schedule',f.sourceUrl],['/results',f.sourceUrl]]);
 });
 
-for(const mode of ['standard','deny','backfill'])test('0.18.1 unattended clock starts cold, waits for expected end, retries late games and stops after completion'+' · '+mode,async t=>{
+for(const mode of ['standard','deny','backfill'])test('0.18.1 unattended clock starts cold, waits for three hours after kickoff, retries late games and stops after completion'+' · '+mode,async t=>{
   const deny=mode==='deny';
   const {default:worker,Budget}=await import('../worker/index.mjs');
   const {productionProject}=await import('../worker/approval-mail.mjs');
@@ -1128,7 +1128,7 @@ for(const mode of ['standard','deny','backfill'])test('0.18.1 unattended clock s
     if(url.pathname==='/schedule')return Response.json({success:true,games:[raw.games[0]]});
     if(deny)return new Response('private-upstream-body',{status:403});
     const games=[raw.games[1]];
-    if(now>=end)games.push({id:raw.games[0].id,...now<end+900000?{status:'live'}:
+    if(now>=end+3600000)games.push({id:raw.games[0].id,...now<end+7200000?{status:'live'}:
       {status:'final',score:'3:2',periods:['1:0','1:1','0:1','0:0','1:0'],finish:'SO'}});
     return Response.json({success:true,games});
   });
@@ -1169,14 +1169,14 @@ for(const mode of ['standard','deny','backfill'])test('0.18.1 unattended clock s
   }
   await tick();
   assert.deepEqual(await (await ready()).json(),{ready:true,calendar:false});
-  assert.equal(env.BUDGET.alarmAt(bucket),end);
+  assert.equal(env.BUDGET.alarmAt(bucket),end+3600000);
   if(mode==='backfill'){
-    now=end-5*60000;
+    now=end+55*60000;
     await tick();
     assert.equal(writes.length,0);
   }
   await fire();
-  assert.equal(env.BUDGET.alarmAt(bucket),end+900000);
+  assert.equal(env.BUDGET.alarmAt(bucket),end+7200000);
   await fire();
   assert.deepEqual(calls,['/schedule','/results','/results','/results']);
   assert.ok(env.BUDGET.alarmAt(bucket)>end+2*3600_000);

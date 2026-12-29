@@ -534,10 +534,10 @@ async function refreshBrowserSchedule(storage, env, previous, now, settings, pri
   for (const game of stored) {
     const start = RefProScheduleData.startAt(game);
     if (start >= now && start <= upcomingTo) upcoming.add(game.scheduleSource);
-    if (start >= recentFrom && start <= now - 2*3600_000 && missingFinal(game)) recent.add(game.scheduleSource);
+    if (start >= recentFrom && start <= now - 3*3600_000 && missingFinal(game)) recent.add(game.scheduleSource);
   }
   const eligibleResult = game => missingFinal(game) && (RefProScheduleData.time(game.time) ?
-    RefProScheduleData.expectedEndAt(game) <= now : game.date < nowInBerlin);
+    RefProScheduleData.resultCheckAt(game) <= now : game.date < nowInBerlin);
   const jobs = (sources, matches) => {
     const openSources = new Set(matches.filter(eligibleResult).map(game=>game.scheduleSource));
     return plan.sources.flatMap(source => {
@@ -1153,14 +1153,17 @@ export class Budget {
       if(previous?.blocked)return response({game:null,reason:'blocked'});
       if(previous?.at>now-55*60000)return response({game:null,reason:'cooldown'});
       const choices=Array.isArray(body.urls)?body.urls.slice(0,64):[body.url];
-      const link=choices.map(RefProScheduleData.gameLink).find(v=>v && !recent.some(x=>x.id===v.id));
+      const urgent=new Set((Array.isArray(body.urgent)?body.urgent.slice(0,64):[])
+        .map(RefProScheduleData.gameLink).filter(Boolean).map(v=>v.id));
+      const link=choices.map(RefProScheduleData.gameLink).find(v=>v && !recent.some(x=>x.id===v.id &&
+        (!urgent.has(v.id)||now<(x.at??x.until-24*3600000)+3600000)));
       if(!link)return response({game:null,reason:'recent'});
       const lease=await budget(this.env,'browser-start');
       if(!lease.ok)return response({game:null,reason:'quota'});
       let started=false,uncertain=false;
       try{
         await reserve(this.env,'deb',{id:sharedScheduleAccount});
-        await this.storage.put('report:attempt',{at:now,recent:[...recent,{id:link.id,until:now+24*3600000}]});
+        await this.storage.put('report:attempt',{at:now,recent:[...recent.filter(x=>x.id!==link.id),{id:link.id,at:now,until:now+24*3600000}]});
         started=true;
         const game=await browserSheet(this.env,link.url);
         return response({game});
