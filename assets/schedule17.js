@@ -234,7 +234,7 @@ globalThis.RefProSchedule = (() => {
     const self=typeof db!=='undefined' ? db?.profile?.name : '';
     const names=globalThis.RefProCrew?.teammates(row,self,game.role||game.assignmentRole17);
     if(!names)return game;
-    const own=RefProScheduleData.officials(row).find(p=>RefProCrew.key(p.name)===RefProCrew.key(self));
+    const own=RefProCrew.ownOfficial(row,self,game.role||game.assignmentRole17);
     return {...game,colleagues:names,crewSource181:names,...(own && !game.officialRole181?{officialRole181:own.role}:{})};
   }
 
