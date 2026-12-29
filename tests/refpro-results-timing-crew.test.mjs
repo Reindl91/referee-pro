@@ -96,3 +96,32 @@ test('wrong report date and contradictory existing score are rejected or untouch
   const result=await run({...g,result15:{status:'Beendet',id,hs:9,as:2,source:url}},now);
   assert.equal(result.patch?.result15,undefined);
 });
+test('shared fresh report takes precedence over older roster-only work and is read once',async()=>{
+  const pastId='98765432-4321-4321-8321-abcdef123456';
+  const pastUrl='https://deb-online.live/?hl_div=21614&hl_game='+pastId;
+  const old={...g,id:'historical',date:'2026-10-10',officialId15:pastId,officialKey17:'deb-online.live:'+pastId,
+    linkedReport:pastUrl,result15:{status:'Beendet',id:pastId,hs:5,as:2,source:pastUrl,periods:'0:1 · 2:0 · 3:1'}};
+  const calls=[],writes=[];
+  const scheduled=D.row({...raw,id,date,time,home:g.home,away:g.away,report:url,status:'Geplant',league:'Oberliga'});
+  const queue={fetch:async(target,opts)=>{
+    if(target.endsWith('cached'))return Response.json({games:[scheduled]});
+    if(target.endsWith('history'))return Response.json({windows:[]});
+    calls.push(JSON.parse(opts.body));return Response.json({game:report});
+  }};
+  const call=async(path,{body})=>{
+    if(path.endsWith('candidates'))return [
+      {user_id:'a',revision:1,games:[old,g],reports:true,self:'Florian Beispielmann'},
+      {user_id:'b',revision:1,games:[{...g,id:'second'}],reports:true,self:'P. Test'}
+    ];
+    writes.push(body.p_changes);return Object.keys(body.p_changes).length;
+  };
+  await backfill(queue,call,now,true);
+  assert.equal(calls.length,1);
+  assert.equal(calls[0].urls[0],url);
+  assert.equal(calls[0].urls.filter(v=>v===url).length,1);
+  assert.deepEqual(calls[0].urgent,[url]);
+  assert.ok(calls[0].urls.includes(pastUrl));
+  assert.equal(writes.length,2);
+  assert.equal(writes[0][g.id].result15.hs,5);
+  assert.equal(writes[1].second.result15.hs,5);
+});
