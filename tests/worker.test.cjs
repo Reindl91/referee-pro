@@ -1308,12 +1308,18 @@ test('result readiness requires a real clock and accepts an independently verifi
     DEB_UPSTREAM_TOKEN:'fixture',DEB_SCHEDULE_SOURCES:JSON.stringify({sources:[{url:source,org:'BEV',league:'Bayernliga'}]}),
     BUDGET:{},BROWSER:{}
   });
-  async function check(expected,reason){
+  async function check(expected,reason,reportState){
     const res=await worker.fetch(new Request('https://budget.invalid/results-clock'));
     assert.equal(res.status,expected);
-    assert.deepEqual(await res.json(),reason?{ready:false,reason}:{ready:true});
+    assert.deepEqual(await res.json(),reason?{ready:false,reason,...(reportState?{reportState}:{})}:{ready:true});
   }
   await check(503,'no-recent-result');
+  const first=data.get('results:backfill');
+  data.set('results:backfill',{...first,sheet:'busy'});
+  await check(503,'no-recent-result','busy');
+  data.set('results:backfill',{...first,sheet:'unclassified diagnostics'});
+  await check(503,'no-recent-result');
+  data.set('results:backfill',first);
   data.set('results:verifiedSheet',{at:now-1000,revision:'old-worker'});
   await check(503,'no-recent-result');
   data.set('results:verifiedSheet',{at:now-86400001,revision:version});
@@ -1328,4 +1334,16 @@ test('result readiness requires a real clock and accepts an independently verifi
   await check(200);
   data.delete('results:clock');
   await check(503,'clock');
+});
+
+test('a report can retry one short browser collision without retrying a daily or access pause', async () => {
+  const {reportLeaseRetryAt}=await import('../worker/browser-quota.mjs');
+  const now=100000;
+  assert.equal(reportLeaseRetryAt({ok:false,reason:'rate',retryAt:now+20000},now),now+21000);
+  assert.equal(reportLeaseRetryAt({ok:false,reason:'inFlight',retryAt:now+75000},now),now+76000);
+  for(const reason of ['exhausted','reserve','accounting','blocked','unavailable']){
+    assert.equal(reportLeaseRetryAt({ok:false,reason,retryAt:now+20000},now),0);
+  }
+  assert.equal(reportLeaseRetryAt({ok:false,reason:'rate',retryAt:now+75001},now),0);
+  assert.equal(reportLeaseRetryAt({ok:true},now),0);
 });

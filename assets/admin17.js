@@ -656,7 +656,9 @@
                   if(b.requested!=null)add('Archivabdeckung',number(b.windows)+' von '+number(b.requested)+' Monatsgruppen geprüft · '+number(b.completeWindows)+' mit vollständigem Spielplan');
                   add('Archiv und Zuordnung',number(b.queued)+' Zeitfenster vorgemerkt · '+number(b.ambiguous)+' Prüffälle · '+number(b.conflicts)+' Speicherkonflikte');
                   const reports={idle:'Kein Abruf nötig',empty:'Keine Daten',confirmed:'Eigenen Einsatz erkannt',identity:'Name oder Rolle nicht bestätigt',
-                    disagreement:'Abweichende Spieldaten',blocked:'Zugriff gesperrt',cooldown:'Wartezeit',quota:'Kontingent oder Wartezeit',
+                    disagreement:'Abweichende Spieldaten',blocked:'Zugriff gesperrt',cooldown:'Einzelbericht kürzlich geprüft',
+                    busy:'Browser-Sitzung vorübergehend belegt',quota:'DEB-Tageslimit erreicht',
+                    'browser-budget':'Kostenloses Browser-Kontingent pausiert','budget-status':'Browser-Kontingent nicht prüfbar',
                     failed:'Abruf fehlgeschlagen',recent:'Bereits geprüft'};
                   add('Einzelberichte',number(b.waitingSheets)+' vor dem Lauf vorgemerkt · '+(reports[b.sheet]||'Offen'));
                 }

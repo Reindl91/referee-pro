@@ -72,6 +72,15 @@ export function browserDecision(reading, state = {}, now = Date.now()) {
   return {ok: true};
 }
 
+// A report can share a clock tick with the competition that just used the
+// browser. Wait for one ordinary lease window, never past a provider pause.
+export function reportLeaseRetryAt(decision, now = Date.now()) {
+  const wait = decision?.retryAt - now;
+  return !decision?.ok && ['rate', 'inFlight'].includes(decision?.reason) &&
+    Number.isFinite(wait) && wait <= maxInFlightMs && wait >= -1000
+    ? Math.max(now, decision.retryAt) + 1000 : 0;
+}
+
 export function currentBrowserPolicy(state = {}) {
   return state.quoteModel !== 2 && state.pauseReason === 'reserve' ? {...state,pauseUntil:0,pauseReason:''} : state;
 }

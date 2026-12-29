@@ -5,7 +5,7 @@ import '../assets/schedule-data17.js';
 import '../assets/address17.js';
 import '../assets/arenas17.js';
 import {provisionLogos, cachedClubLogo} from './club-logos.mjs';
-import {browserDecision, browserLease, currentBrowserPolicy, finishBrowserLease, nextUtcDay, projectedBrowserSeconds, quotaError, readBrowserQuota, reconcileUsage} from './browser-quota.mjs';
+import {reportLeaseRetryAt,browserDecision, browserLease, currentBrowserPolicy, finishBrowserLease, nextUtcDay, projectedBrowserSeconds, quotaError, readBrowserQuota, reconcileUsage} from './browser-quota.mjs';
 import {legacyFixtures, legacyPlan, mergeLegacyGames} from './legacy-schedule.mjs';
 import {archiveActivity, archiveDemand, archiveSources, historyWindows, nextArchiveJob, storeArchive} from './history-archive.mjs';
 import defaultDebSources from './deb-sources17.json' with {type:'json'};
@@ -489,6 +489,8 @@ const resultsEnabled = env => production(env) && env.RP181_RESULTS_APPROVED==='t
   env.RP18_DEB_APPROVED==='true' && env.DEB_ACCESS_ENABLED==='true';
 const linkedOnly = env => production(env) && !resultsEnabled(env);
 const resultsCron = '17 * * * *';
+const reportStates = new Set(['idle','empty','confirmed','identity','disagreement','blocked','cooldown',
+  'busy','quota','browser-budget','budget-status','failed','recent']);
 
 function configuredResults(env) {
   const config=scheduleConfiguration(env);
@@ -793,7 +795,7 @@ export class Budget {
       const run={at:Date.now(),revision:this.env.REFPRO_VERSION?.id,ok:body.ok===true&&!error,error};
       for(const field of ['changed','conflicts','missing','missingCrew','ambiguous','queued','waitingSheets','requested','windows','completeWindows'])
         if(Number.isSafeInteger(body[field]) && body[field]>=0)run[field]=body[field];
-      if(['idle','empty','confirmed','identity','disagreement','blocked','cooldown','quota','failed','recent'].includes(body.sheet))
+      if(reportStates.has(body.sheet))
         run.sheet=body.sheet;
       const state={[reports?'results:backfill':'results:autoSave']:run};
       if(run.ok&&body.verifiedDirectResult===true)state['results:verifiedSheet']={at:run.at,revision:run.revision??null};
@@ -1139,7 +1141,9 @@ export class Budget {
       const reason=!(heartbeat>now-75*60_000)?'clock':!working?'processing':!queue?'queue':!trusted?'upstream':
         !(info?.availableUntil>now&&info.loadedGames>0)?'schedule':
         !freshCompetition&&!freshReport?'no-recent-result':null;
-      return response(reason?{ready:false,reason}:{ready:true},reason?503:200,{'Cache-Control':'no-store'});
+      const reportState=reason==='no-recent-result' && reportStates.has(run?.sheet) ? run.sheet : null;
+      return response(reason?{ready:false,reason,...(reportState?{reportState}:{})}:{ready:true},
+        reason?503:200,{'Cache-Control':'no-store'});
     }
     if (action === '/official-schedule' && request.method === 'GET') return this.schedule(request);
     if (action === '/official-schedule-status' && request.method === 'GET') return this.scheduleStatus();
@@ -1163,8 +1167,17 @@ export class Budget {
       const urgent=Array.isArray(body.urgent)?body.urgent.slice(0,64):[];
       const link=chooseOfficialSheet(choices,urgent,recent,now);
       if(!link)return response({game:null,reason:'recent'});
-      const lease=await budget(this.env,'browser-start');
-      if(!lease.ok)return response({game:null,reason:'quota'});
+      let lease=await budget(this.env,'browser-start');
+      const retryAt=reportLeaseRetryAt(lease);
+      if(retryAt){
+        await new Promise(resolve=>setTimeout(resolve,Math.max(0,retryAt-Date.now())));
+        lease=await budget(this.env,'browser-start');
+      }
+      if(!lease.ok){
+        const reason=['rate','inFlight'].includes(lease.reason)?'busy':
+          lease.reason==='unavailable'?'budget-status':'browser-budget';
+        return response({game:null,reason});
+      }
       let started=false,uncertain=false;
       try{
         await reserve(this.env,'deb',{id:sharedScheduleAccount});
@@ -1524,9 +1537,10 @@ export default {
         if(!configuredResults(env))return response({ready:false,reason:'configuration'},503,{'Cache-Control':'no-store'});
         const proof=await sharedSchedule(request,env,'/results-clock');
         if(!proof.ok){
-          const {reason}=await proof.json().catch(()=>({}));
+          const {reason,reportState}=await proof.json().catch(()=>({}));
           const known=['clock','processing','queue','upstream','schedule','no-recent-result'];
-          return response({ready:false,reason:known.includes(reason)?reason:'unavailable'},503,{'Cache-Control':'no-store'});
+          return response({ready:false,reason:known.includes(reason)?reason:'unavailable',
+            ...(reason==='no-recent-result' && reportStates.has(reportState)?{reportState}:{})},503,{'Cache-Control':'no-store'});
         }
         return response({ready:true,calendar:env.RP18_EASYREF_APPROVED==='true'},200,{'Cache-Control':'no-store'});
       }
