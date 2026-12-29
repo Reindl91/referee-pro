@@ -104,7 +104,7 @@ globalThis.RefProScheduleData = (() => {
       const raw=typeof person==='string'?person:person.name||[person.firstName,person.lastName].filter(Boolean).join(' ');
       if(!role||typeof raw!=='string')return;
       const name=raw.normalize('NFC').trim().replace(/^([^,]+),\s*([^,]+)$/,'$2 $1').replace(/\s+/g,' ');
-      if(!/^[\p{L}][\p{L} .’'\-]{1,89}$/u.test(name)||!name.includes(' ')||/^(?:n\. n\.|nicht bekannt|noch offen)$/i.test(name))return;
+      if(!/^[\p{L}][\p{L} .’'\-]{1,89}$/u.test(name)||/^(?:n\. n\.|nicht bekannt|noch offen|offen|unbekannt|tba|nn|referee|schiedsrichter|linienrichter)$/i.test(name))return;
       const k=name.toLowerCase();
       if(!seen.has(k)){seen.add(k);rows.push({name,role})}
     }
@@ -185,15 +185,18 @@ globalThis.RefProScheduleData = (() => {
     }
     return now<start ? 'before' : now<expectedEndAt(game,duration) ? 'playing' : 'awaiting';
   }
+  function resultCheckAt(game) {
+    return time(game.time) ? startAt(game)+3*3600_000 : NaN;
+  }
   // The competition results request is shared by all assignments and referees.
   function resultDue(game, last, now) {
     if (!time(game.time) || ['Beendet','Abgesagt','Abgebrochen','Verschoben'].includes(game.status)) return Infinity;
-    const end = expectedEndAt(game);
+    const end = resultCheckAt(game);
     if (!Number.isFinite(end) || now > end + 7 * 86400_000) return Infinity;
     if (now < end) return end;
-    const age = now - end;
-    const interval = age < 2 * 3600_000 ? 15 * 60_000 : age < 86400_000 ? 3600_000 : 6 * 3600_000;
-    return Math.max(end, (last || 0) + interval);
+    if (!last || last < end) return end;
+    const interval = now-end < 86400_000 ? 3600_000 : 6*3600_000;
+    return last + interval;
   }
   function manualReport(value) {
     if(typeof value!=='string' || value.length>2000 || !/^https:\/\//i.test(value.trim())) return '';
@@ -203,5 +206,5 @@ globalThis.RefProScheduleData = (() => {
     } catch { return ''; }
   }
 
-  return {day, time, url, row, officials, feed, coverage, gameLink, portalLink, reportHref, manualReport, linkMatches, localOfficialId, berlinDay, startAt, expectedEndAt, resultPhase, resultDue};
+  return {day, time, url, row, officials, feed, coverage, gameLink, portalLink, reportHref, manualReport, linkMatches, localOfficialId, berlinDay, startAt, expectedEndAt, resultCheckAt, resultPhase, resultDue};
 })();
