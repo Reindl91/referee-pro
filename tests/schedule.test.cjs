@@ -301,9 +301,9 @@ test('result timing uses Berlin kickoff, youth and Oberliga duration and bounded
   assert.equal(RefProScheduleData.resultPhase(game,start+135*minute),'awaiting');
   assert.equal(RefProScheduleData.resultPhase({...game,league:'U17'},start+120*minute),'awaiting');
   assert.equal(RefProScheduleData.resultPhase({...game,time:''},start),'unknown');
-  assert.equal(RefProScheduleData.resultDue(game,0,start-60*minute),start+135*minute);
-  assert.equal(RefProScheduleData.resultDue(game,start,start+20*minute),start+135*minute);
-  assert.equal(RefProScheduleData.resultDue(game,start+125*minute,start+135*minute),start+140*minute);
+  assert.equal(RefProScheduleData.resultDue(game,0,start-60*minute),start+180*minute);
+  assert.equal(RefProScheduleData.resultDue(game,start,start+20*minute),start+180*minute);
+  assert.equal(RefProScheduleData.resultDue(game,start+125*minute,start+135*minute),start+180*minute);
   assert.equal(RefProScheduleData.resultDue(game,start+300*minute,start+316*minute),start+360*minute);
   assert.equal(RefProScheduleData.resultDue(game,start+1600*minute,start+1620*minute),start+1960*minute);
   assert.equal(RefProScheduleData.resultDue({...game,status:'Beendet'},start,start+316*minute),Infinity);
