@@ -1,6 +1,21 @@
 import {visiblePortalReport,visibleCompetition} from './portal190.mjs';
 import '../assets/schedule-data17.js';
 
+export function chooseOfficialSheet(choices, urgent, recent, now) {
+  const link = RefProScheduleData.gameLink;
+  const links = choices.map(link).filter(Boolean);
+  const priority = new Set(urgent.map(link).filter(Boolean).map(item=>item.id));
+  const attempted = new Map(recent.map(item=>[item.id,item.at ?? item.until-24*3600000]));
+  const firstResult = links.find(item=>priority.has(item.id)&&!attempted.has(item.id));
+  if(firstResult)return firstResult;
+  const firstReport = links.find(item=>!attempted.has(item.id));
+  const retry = links.filter(item=>priority.has(item.id)&&now-attempted.get(item.id)>=3600000)
+    .sort((a,b)=>attempted.get(a.id)-attempted.get(b.id))[0];
+  // Keep the existing hourly limit. Give new roster work and result retries
+  // separate turns once every new result has received its first attempt.
+  return Math.floor(now/3600000)%2===0 ? retry??firstReport : firstReport??retry;
+}
+
 // The score header of a completed game can include its decision.
 const ended=/^Spiel beendet(?:\s*\((OT|SO|PS|GWS|PEN)\))?$/i;
 const finalAt=lines=>lines.findIndex(line=>ended.test(line));

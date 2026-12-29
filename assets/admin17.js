@@ -638,6 +638,7 @@
             const m=progress.monitor;
             add('Letzter erfolgreicher Ergebnisabruf', date(m?.lastSuccess || progress.resultsAt));
             if(m){
+              if(m.lastVerifiedSheet)add('Letzter bestätigter Ergebnisimport aus einem Einzelbericht',date(m.lastVerifiedSheet));
               add('Letzter Hintergrundlauf',m.lastRun ? date(m.lastRun) : 'Noch kein Lauf');
               add('Stündlicher Zeitgeber',!m.enabled ? 'Nicht aktiviert' : !m.heartbeat ? 'Erste Ausführung ausstehend' :
                 (m.heartbeat<Date.now()-75*60000?'Überfällig · ':'Aktiv · ')+date(m.heartbeat));
@@ -681,7 +682,7 @@
             if (progress.pendingResults != null) add('Ergebnisse im gemeinsamen Cache',number(progress.completedResults) +
               ' vollständig · ' + number(progress.pendingResults) + ' nach erwartetem Ende offen');
             if (progress.nextResultsAt) add('Ergebnisprüfung frühestens fällig',date(progress.nextResultsAt));
-            add('Zielintervalle für priorisierte Ergebnisse','15 Min. nach erwartetem Ende · nach 2 Std. stündlich · nach 24 Std. alle 6 Std.');
+            add('Zielintervalle für priorisierte Ergebnisse','Erstmals 3 Std. nach Spielbeginn · danach stündlich · nach 24 Std. alle 6 Std.');
             add('Wettbewerbe mit technischen Abruffehlern', number(competitions.filter(row => row.scheduleIssue || row.resultIssue).length));
             if (competitions.length) {
               const details = el('details');

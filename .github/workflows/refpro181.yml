@@ -61,7 +61,7 @@ jobs:
         run: |
           export REFPRO_CHROMIUM="$(command -v google-chrome || command -v chromium)"
           cd tests
-          node --test --test-concurrency=2 data.test.cjs import.test.cjs history-match.test.cjs season.test.cjs schedule.test.cjs sql.test.cjs worker.test.cjs mail.test.cjs contact.test.cjs browser.test.cjs update181.test.mjs preview181.test.mjs notify181.test.mjs release181.test.mjs
+          node --test --test-concurrency=2 data.test.cjs import.test.cjs history-match.test.cjs season.test.cjs schedule.test.cjs refpro-results-timing-crew.test.mjs sql.test.cjs worker.test.cjs mail.test.cjs contact.test.cjs browser.test.cjs update181.test.mjs preview181.test.mjs notify181.test.mjs release181.test.mjs
       - id: build
         run: node scripts/update181/build.mjs "$RUNNER_TEMP/release"
   release:

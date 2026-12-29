@@ -1,5 +1,5 @@
 import {backfill} from './backfill181.mjs';
-import {browserSheet,browserCompetition} from './report181.mjs';
+import {browserSheet,browserCompetition,chooseOfficialSheet} from './report181.mjs';
 import {contact} from './contact18.mjs';
 import '../assets/schedule-data17.js';
 import '../assets/address17.js';
@@ -791,11 +791,13 @@ export class Budget {
       // Internal DO calls only. Store counters and a closed vocabulary, never RPC payloads.
       const error=['configuration','read','write','auth','access','transport','processing'].includes(body.error)?body.error:null;
       const run={at:Date.now(),revision:this.env.REFPRO_VERSION?.id,ok:body.ok===true&&!error,error};
-      for(const field of ['changed','conflicts','missing','ambiguous','queued','waitingSheets','requested','windows','completeWindows'])
+      for(const field of ['changed','conflicts','missing','missingCrew','ambiguous','queued','waitingSheets','requested','windows','completeWindows'])
         if(Number.isSafeInteger(body[field]) && body[field]>=0)run[field]=body[field];
       if(['idle','empty','confirmed','identity','disagreement','blocked','cooldown','quota','failed','recent'].includes(body.sheet))
         run.sheet=body.sheet;
-      await this.storage.put(reports?'results:backfill':'results:autoSave',run);
+      const state={[reports?'results:backfill':'results:autoSave']:run};
+      if(run.ok&&body.verifiedDirectResult===true)state['results:verifiedSheet']={at:run.at,revision:run.revision??null};
+      await this.storage.put(state);
     };
     let error='configuration';
     try{
@@ -828,7 +830,8 @@ export class Budget {
   async scheduleStatus() {
     const [saved, alarm, counts, heartbeat, lastAlarm] = await Promise.all([this.storage.get('schedule:info'), this.storage.getAlarm(),
       this.storage.get('results:monitor'),this.storage.get('results:clock'),this.storage.get('results:alarm')]);
-    const monitor={backfill:await this.storage.get('results:backfill'),autoSave:await this.storage.get('results:autoSave'),since:counts?.since, successes:counts?.successes??0,failures:counts?.failures??0,lastSuccess:counts?.lastSuccess,
+    const monitor={backfill:await this.storage.get('results:backfill'),autoSave:await this.storage.get('results:autoSave'),
+      lastVerifiedSheet:(await this.storage.get('results:verifiedSheet'))?.at,since:counts?.since, successes:counts?.successes??0,failures:counts?.failures??0,lastSuccess:counts?.lastSuccess,
       lastFailure:counts?.lastFailure,error:counts?.code?diagnostic(counts.code):null,
       enabled:configuredResults(this.env),heartbeat,lastRun:Math.max(lastAlarm||0,heartbeat||0)||null};
     const safeIssue=issue=>({...diagnostic(issue.code),at:issue.at,retryAt:issue.retryAt,attempts:issue.attempts});
@@ -1119,20 +1122,24 @@ export class Budget {
         if(this.env.RP181_BACKFILL==='true')await this.enrich(true);
         return response({ok:true});
       }
-      const [heartbeat,info,alarm,monitor]=await Promise.all([this.storage.get('results:clock'),this.storage.get('schedule:info'),
-        this.storage.getAlarm(),this.storage.get('results:monitor')]);
+      const [heartbeat,info,alarm,monitor,direct]=await Promise.all([this.storage.get('results:clock'),this.storage.get('schedule:info'),
+        this.storage.getAlarm(),this.storage.get('results:monitor'),this.storage.get('results:verifiedSheet')]);
       const run=await this.storage.get('results:backfill');
       const alarmRun=await this.storage.get('results:autoSave');
       const working=this.env.RP181_BACKFILL!=='true' ||
         (run?.ok===true && run.at>=heartbeat && run.revision===this.env.REFPRO_VERSION?.id &&
          !(alarmRun?.ok===false && alarmRun.at>=run.at));
-      const ready=working && heartbeat>now-75*60_000 && Number.isFinite(alarm) && alarm>now-60_000 && info?.activeUntil>now &&
-        info?.queueLimit>0 && info.upstream?.authentication==='confirmed' &&
-        info.availableUntil>now && info.loadedGames>0 && monitor?.lastSuccess>now-legacyDay &&
-        Object.entries(info.results??{}).some(([url,t])=>t>now-legacyDay && info.sources?.[url]>0 &&
-          !info.issues?.[url] && !info.issues?.['results:'+url]) &&
-        !['UPSTREAM_AUTH','UPSTREAM_NETWORK','UPSTREAM_TIMEOUT'].includes(info.problemCode);
-      return response({ready:Boolean(ready)},ready?200:503,{'Cache-Control':'no-store'});
+      const queue=Number.isFinite(alarm)&&alarm>now-60_000&&info?.activeUntil>now&&info?.queueLimit>0;
+      const trusted=info?.upstream?.authentication==='confirmed'&&
+        !['UPSTREAM_AUTH','UPSTREAM_NETWORK','UPSTREAM_TIMEOUT'].includes(info?.problemCode);
+      const freshCompetition=monitor?.lastSuccess>now-legacyDay&&
+        Object.entries(info?.results??{}).some(([url,t])=>t>now-legacyDay&&info.sources?.[url]>0&&
+          !info.issues?.[url]&&!info.issues?.['results:'+url]);
+      const freshReport=direct?.at>now-legacyDay&&direct.revision===this.env.REFPRO_VERSION?.id;
+      const reason=!(heartbeat>now-75*60_000)?'clock':!working?'processing':!queue?'queue':!trusted?'upstream':
+        !(info?.availableUntil>now&&info.loadedGames>0)?'schedule':
+        !freshCompetition&&!freshReport?'no-recent-result':null;
+      return response(reason?{ready:false,reason}:{ready:true},reason?503:200,{'Cache-Control':'no-store'});
     }
     if (action === '/official-schedule' && request.method === 'GET') return this.schedule(request);
     if (action === '/official-schedule-status' && request.method === 'GET') return this.scheduleStatus();
@@ -1153,10 +1160,8 @@ export class Budget {
       if(previous?.blocked)return response({game:null,reason:'blocked'});
       if(previous?.at>now-55*60000)return response({game:null,reason:'cooldown'});
       const choices=Array.isArray(body.urls)?body.urls.slice(0,64):[body.url];
-      const urgent=new Set((Array.isArray(body.urgent)?body.urgent.slice(0,64):[])
-        .map(RefProScheduleData.gameLink).filter(Boolean).map(v=>v.id));
-      const link=choices.map(RefProScheduleData.gameLink).find(v=>v && !recent.some(x=>x.id===v.id &&
-        (!urgent.has(v.id)||now<(x.at??x.until-24*3600000)+3600000)));
+      const urgent=Array.isArray(body.urgent)?body.urgent.slice(0,64):[];
+      const link=chooseOfficialSheet(choices,urgent,recent,now);
       if(!link)return response({game:null,reason:'recent'});
       const lease=await budget(this.env,'browser-start');
       if(!lease.ok)return response({game:null,reason:'quota'});
@@ -1516,9 +1521,13 @@ export default {
         return await contact(request,env,{requireValue,boundedBody,budget,response,dailyLimit});
       env = sourcePolicy(env);
       if(url.pathname==='/api/refpro/results-ready' && request.method==='GET'){
-        if(!configuredResults(env))return response({ready:false},503,{'Cache-Control':'no-store'});
+        if(!configuredResults(env))return response({ready:false,reason:'configuration'},503,{'Cache-Control':'no-store'});
         const proof=await sharedSchedule(request,env,'/results-clock');
-        if(!proof.ok)return response({ready:false},503,{'Cache-Control':'no-store'});
+        if(!proof.ok){
+          const {reason}=await proof.json().catch(()=>({}));
+          const known=['clock','processing','queue','upstream','schedule','no-recent-result'];
+          return response({ready:false,reason:known.includes(reason)?reason:'unavailable'},503,{'Cache-Control':'no-store'});
+        }
         return response({ready:true,calendar:env.RP18_EASYREF_APPROVED==='true'},200,{'Cache-Control':'no-store'});
       }
       const user = await profile(request, env);

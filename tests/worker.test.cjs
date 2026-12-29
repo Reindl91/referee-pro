@@ -1286,3 +1286,46 @@ test('automatic seasonal archive uses the ordinary source reads without a second
  assert.ok(answer.windows[0].games.some(row=>row.status==='Geplant'&&row.time&&row.report));
  assert.equal((await nextArchiveJob(store,catalog,now)).selected,undefined);
 });
+
+test('result readiness requires a real clock and accepts an independently verified result source', async () => {
+  const {Budget}=await import('../worker/index.mjs');
+  const now=Date.now();
+  const version='current-worker';
+  const info={activeUntil:now+3600000,queueLimit:1,availableUntil:now+3600000,loadedGames:1,
+    upstream:{authentication:'confirmed'}};
+  const data=new Map([
+    ['results:clock',now-2000],
+    ['results:backfill',{ok:true,at:now-1000,revision:version}],
+    ['schedule:info',info]
+  ]);
+  const storage={get:async key=>data.get(key),getAlarm:async()=>now+3600000};
+  const {productionProject}=await import('../worker/approval-mail.mjs');
+  const source=require('./fixtures/deb-live-bev-21620-links.json').sourceUrl;
+  const worker=new Budget({storage},{
+    RP181_BACKFILL:'true',REFPRO_VERSION:{id:version},SUPABASE_URL:productionProject,
+    SUPABASE_PUBLISHABLE_KEY:'fixture',DEB_ACCESS_ENABLED:'true',RP18_DEB_APPROVED:'true',
+    RP181_RESULTS_APPROVED:'true',DEB_UPSTREAM:'https://referee-pro-deb.reindlflorian2.workers.dev',
+    DEB_UPSTREAM_TOKEN:'fixture',DEB_SCHEDULE_SOURCES:JSON.stringify({sources:[{url:source,org:'BEV',league:'Bayernliga'}]}),
+    BUDGET:{},BROWSER:{}
+  });
+  async function check(expected,reason){
+    const res=await worker.fetch(new Request('https://budget.invalid/results-clock'));
+    assert.equal(res.status,expected);
+    assert.deepEqual(await res.json(),reason?{ready:false,reason}:{ready:true});
+  }
+  await check(503,'no-recent-result');
+  data.set('results:verifiedSheet',{at:now-1000,revision:'old-worker'});
+  await check(503,'no-recent-result');
+  data.set('results:verifiedSheet',{at:now-86400001,revision:version});
+  await check(503,'no-recent-result');
+  data.set('results:verifiedSheet',{at:now-1000,revision:version});
+  await check(200);
+  data.set('schedule:info',{...info,problemCode:'UPSTREAM_AUTH'});
+  await check(503,'upstream');
+  data.set('schedule:info',{...info,sources:{feed:1},results:{feed:now-1000}});
+  data.delete('results:verifiedSheet');
+  data.set('results:monitor',{lastSuccess:now-1000});
+  await check(200);
+  data.delete('results:clock');
+  await check(503,'clock');
+});

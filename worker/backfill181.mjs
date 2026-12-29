@@ -257,7 +257,7 @@ export async function backfill(queue,call,now,reports=false,storage){
     finals.set(row.key,score.map((v,i)=>v==='' || v==null ? before?.[i] : v));
   }
   index.historyWindows=new Map(windows.map(w=>[w.key,w]));
-  let changed=0,conflicts=0;
+  let changed=0,conflicts=0,verifiedDirectResult=false;
   const counts={missing:0,missingCrew:0,ambiguous:0,windows:windows.length,requested:hints.size,completeWindows:windows.filter(w=>w.scheduleComplete).length,queued:windows.filter(w=>w.state==="queued").length,sheet:"idle"};
   const targets=new Map(), content=RefProClubs.withDefaults({});
   const selected=accounts.map(a=>({a,pairs:assignments(a.games,index,content,counts,now),
@@ -307,7 +307,9 @@ export async function backfill(queue,call,now,reports=false,storage){
     const result=res.ok ? await res.json() : {};
     counts.sheet=result.reason || 'empty';
     const sheet=RefProScheduleData.row(result.game);
-    const requested=sheet && ordered.some(url=>RefProScheduleData.gameLink(url)?.url===sheet.report);
+    // The public site returns the current portal URL for an older saved link.
+    const verifiedUrl=RefProScheduleData.reportHref(sheet?.report);
+    const requested=verifiedUrl && ordered.some(url=>RefProScheduleData.reportHref(url)===verifiedUrl);
     if(requested && (sheet.status==='Beendet'||result.game.rosterOnly===true)){
       for(const {a,pending,rosters} of selected)for(const item of pending){
         if(item.key!==sheet.key)continue;
@@ -324,7 +326,7 @@ export async function backfill(queue,call,now,reports=false,storage){
         // Use the independent final from the results table, never an inferred score.
         const rosterOnly=result.game.rosterOnly===true;
         if(rosterOnly && (row.status!=='Beendet' || pair.fallback || !row.periods))continue;
-        if(!a.reports || sheet.key!==row.key || sheet.report!==RefProScheduleData.gameLink(row.report)?.url || row.date!==sheet.date ||
+        if(!a.reports || sheet.key!==row.key || verifiedUrl!==RefProScheduleData.reportHref(row.report) || row.date!==sheet.date ||
            (row.time && sheet.time && row.time!==sheet.time) ||
            !['home','away'].every(side=>RefProSchedule.teamMatch(row[side],sheet,side,content)) ||
            !rosterOnly && ((row.hs!==null && row.hs!==sheet.hs) || (row.as!==null && row.as!==sheet.as) ||
@@ -354,8 +356,14 @@ export async function backfill(queue,call,now,reports=false,storage){
     }
     if(!Object.keys(patch).length) continue;
     const n=await rpc('enrich',{p_user:a.user_id,p_revision:a.revision,p_changes:patch});
-    if(n===-1) conflicts++; else changed+=n;
+    if(n===-1) conflicts++;
+    else {
+      changed+=n;
+      if(n===Object.keys(patch).length &&
+         [...rosters].some(([id,read])=>read.result15 && patch[id]?.result15===read.result15))
+        verifiedDirectResult=true;
+    }
   }
-  if(!current)throw Error('cache');
-  return {changed,conflicts,...counts};
+  if(!current&&!verifiedDirectResult)throw Error('cache');
+  return {changed,conflicts,verifiedDirectResult,...counts};
 }

@@ -2,6 +2,7 @@ import {test} from 'node:test';
 import assert from 'node:assert/strict';
 import {backfill} from '../worker/backfill181.mjs';
 import {parsePortalReport} from '../worker/portal190.mjs';
+import {chooseOfficialSheet} from '../worker/report181.mjs';
 const C=RefProCrew, D=RefProScheduleData;
 const id='12345678-1234-4234-8234-123456789abc';
 const url='https://deb-online.live/?hl_div=21614&hl_game='+id;
@@ -45,7 +46,7 @@ test('first result query at kickoff +3h including Berlin daylight-saving time',(
   assert.equal(D.resultDue({...g,status:'Abgesagt'},now,now),Infinity);
   assert.equal(new Date(D.resultCheckAt({...g,date:'2027-07-01'})).toISOString(),'2027-07-01T20:30:00.000Z');
 });
-async function run(game,at=now,sheet=report,self='Florian Beispielmann'){
+async function run(game,at=now,sheet=report,self='Florian Beispielmann',writeAccepted=true){
   const calls=[],writes=[];
   const scheduled=D.row({...raw,id,date,time,home:g.home,away:g.away,report:url,status:'Geplant',league:'Oberliga'});
   const queue={fetch:async(url,opts)=>{
@@ -57,17 +58,19 @@ async function run(game,at=now,sheet=report,self='Florian Beispielmann'){
   }};
   const call=async(path,{body})=>{
     if(path.endsWith('_candidates'))return [{user_id:'u',revision:1,games:[game],reports:true,self}];
-    if(path.endsWith('_enrich')){writes.push(body.p_changes);return Object.keys(body.p_changes).length;}
+    if(path.endsWith('_enrich')){writes.push(body.p_changes);return writeAccepted ? Object.keys(body.p_changes).length : 0;}
     throw new Error(path);
   };
-  await backfill(queue,call,at,true);
-  return {calls,writes,patch:writes[0]?.[game.id]};
+  const outcome=await backfill(queue,call,at,true);
+  return {calls,writes,outcome,patch:writes[0]?.[game.id]};
 }
 test('stale scheduled cache: no request before due, then save score and crew together',async()=>{
   const early=await run(g,now-1);
   assert.equal(early.calls.filter(c=>c.url.endsWith('official-sheet')).length,0);
   const result=await run(g);
   assert.equal(result.patch.result15.hs,5);
+  assert.equal(result.outcome.verifiedDirectResult,true);
+  assert.equal((await run(g,now,report,'Florian Beispielmann',false)).outcome.verifiedDirectResult,false);
   assert.equal(result.patch.result15.as,2);
   assert.equal(result.patch.result15.periods,'0:1 · 2:0 · 3:1');
   assert.equal(result.patch.colleagues,crew);
@@ -83,6 +86,7 @@ test('historical result remains untouched while roster is supplemented',async()=
   const historical={...g,result15:{status:'Beendet',id,hs:5,as:2,source:url,periods:'0:1 · 2:0 · 3:1'}};
   const result=await run(historical,now+10*86400000);
   assert.equal(result.patch.colleagues,crew);assert.equal(result.patch.result15,undefined);
+  assert.equal(result.outcome.verifiedDirectResult,false);
 });
 test('manual fields and DEL2 stay protected',async()=>{
   const result=await run({...g,colleagues:'HSR Test Kolleg',crewManual181:true,resultManual15:true});
@@ -131,4 +135,31 @@ test('numbered surname-only entries work; ambiguous unnumbered comma pair is rej
   assert.equal(C.teammates(numbered,'Florian Beispielmann','LSR'),'HSR Meier');
   const grouped=parsePortalReport({...raw,labels:[['Referees:','Test, Muster'],['1. Linienrichter','Beispielmann'],['2. Linienrichter','Meier']]},url);
   assert.equal(grouped.hs,5);assert.equal(grouped.officials,undefined);
+});
+
+test('a just-due untried result gets a turn without starving queued roster reports',()=>{
+  const other='98765432-4321-4321-8321-abcdef123456';
+  const roster='abcdef12-4321-4321-8321-abcdef123456';
+  const link=value=>'https://deb-online.live/?hl_div=21614&hl_game='+value;
+  const queued=[link(other),url,link(roster)];
+  const tick=Date.UTC(2026,11,28,22);
+  const recent=[{id:other,at:tick-3600000,until:tick+23*3600000}];
+  assert.equal(chooseOfficialSheet(queued,[link(other),url],recent,tick).id,id);
+  assert.equal(chooseOfficialSheet(queued,[link(other)],recent,tick).id,other);
+  assert.equal(chooseOfficialSheet([link(other),link(roster)],[link(other)],recent,tick+3600000).id,roster);
+  assert.equal(chooseOfficialSheet([link(other)],[link(other)],recent,tick-1),undefined);
+});
+
+test('a saved legacy report accepts the same official result on the current portal',async()=>{
+  const legacy='https://deb-online.live/spielbericht/?gameId='+id+'&divisionId=21614';
+  const imported={...g,linkedReport:legacy,officialImportLink17:legacy,imported181:true};
+  const result=await run(imported);
+  assert.equal(result.calls.find(c=>c.url.endsWith('official-sheet')).body.urls[0],legacy);
+  assert.equal(result.patch.result15.hs,5);
+  assert.equal(result.patch.result15.as,2);
+  assert.equal(result.patch.result15.source,url);
+  assert.equal(result.patch.colleagues,crew);
+  const mismatch=await run(imported,now,{...report,report:url.replace('21614','21620')});
+  assert.equal(mismatch.patch?.result15,undefined);
+  assert.equal(mismatch.patch?.colleagues,undefined);
 });
