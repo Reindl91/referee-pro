@@ -16,6 +16,7 @@ export function quotaError(reason, retryAt = 0) {
     reserve: 'Für einen weiteren Browserabruf reicht das freie Browser-Run-Budget heute nicht mehr aus. Neue Abrufe sind bis zum nächsten UTC-Tag pausiert.',
     unavailable: 'Das Cloudflare-Browser-Run-Kontingent kann gerade nicht geprüft werden. Neue Browserabrufe sind vorsorglich pausiert.',
     accounting: 'Mit den reservierten Zeiten würde ein weiterer Abruf die Tagesgrenze überschreiten. RefPro prüft das Kontingent am nächsten UTC-Tag erneut.',
+    reportReserve: 'Verbleibende Browser-Zeit ist für offizielle Einzelberichte reserviert.',
     rate: 'Cloudflare Browser Run begrenzt neue Sitzungen. Bitte warte kurz und versuche es erneut.',
     inFlight: 'Eine Browser-Run-Sitzung läuft gerade. RefPro wartet vor dem nächsten Abruf.'
   };
@@ -53,7 +54,7 @@ export async function readBrowserQuota(binding, now = Date.now()) {
   }
 }
 
-export function browserDecision(reading, state = {}, now = Date.now()) {
+export function browserDecision(reading, state = {}, now = Date.now(), background = false) {
   if (state.pauseUntil > now) return quotaError(state.pauseReason || 'exhausted', state.pauseUntil);
   if (reading.usedSeconds === null) return quotaError('unavailable', now + 60_000);
   if (reading.usedSeconds >= reading.limitSeconds) return quotaError('exhausted', reading.resetAt);
@@ -65,6 +66,9 @@ export function browserDecision(reading, state = {}, now = Date.now()) {
   // A higher reading only moves seconds from pending to observed. Their sum cannot
   // decrease before reset, and both in-flight cases have already returned above.
   if (projectedBrowserSeconds(reading, state) > ceiling) return quotaError('accounting', reading.resetAt);
+  if (background && projectedBrowserSeconds(reading, state) + estimatedSeconds > ceiling) {
+    return quotaError('reportReserve', reading.resetAt);
+  }
   if (state.nextStart > now) return quotaError('rate', state.nextStart);
   if (reading.allowedAcquisitions <= 0 || reading.activeSessions >= reading.maximumSessions) {
     return quotaError('rate', now + Math.max(minimumLaunchSpacingMs, reading.waitMs));

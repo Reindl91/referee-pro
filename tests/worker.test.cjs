@@ -1347,3 +1347,16 @@ test('a report can retry one short browser collision without retrying a daily or
   assert.equal(reportLeaseRetryAt({ok:false,reason:'rate',retryAt:now+75001},now),0);
   assert.equal(reportLeaseRetryAt({ok:true},now),0);
 });
+
+test('background scans preserve the browser capacity of an official report without raising the ceiling', async () => {
+  const {browserDecision,nextUtcDay}=await import('../worker/browser-quota.mjs');
+  const now=Date.UTC(2026,11,29,17);
+  const reading={checkedAt:now,resetAt:nextUtcDay(now),usedSeconds:395,limitSeconds:600,
+    activeSessions:0,maximumSessions:3,allowedAcquisitions:1};
+  assert.equal(browserDecision(reading,{},now,true).reason,'reportReserve');
+  assert.equal(browserDecision(reading,{},now).ok,true);
+  assert.equal(browserDecision({...reading,usedSeconds:466},{},now).reason,'reserve');
+  assert.equal(browserDecision({...reading,usedSeconds:390},{},now,true).ok,true);
+  const next=reading.resetAt+60000;
+  assert.equal(browserDecision({...reading,checkedAt:next,resetAt:nextUtcDay(next),usedSeconds:0},{},next,true).ok,true);
+});

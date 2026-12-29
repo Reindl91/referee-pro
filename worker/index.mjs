@@ -180,14 +180,14 @@ function manualBudget(user) {
   return {role,limit:Math.min(30,Math.max(0,limit)),interval:Math.min(3600,Math.max(30,interval))};
 }
 
-async function reserve(env, name, user, settings) {
+async function reserve(env, name, user, settings, background = false) {
   if (name === 'calendar') {
     const {until} = await budget(env, 'calendar-provider-status');
     if (until > Date.now()) throw new ServiceError(429, 'EasyRef begrenzt derzeit neue Kalenderabrufe.', retrySeconds(until), 'EASYREF_PROVIDER_PAUSE');
   }
   const policy = name === 'deb' ? settings ?? await budget(env, 'deb-settings') : null;
   const allowed = await budget(env, 'reserve', {name, uid: user.id, limit:policy?.dailyLimit ?? dailyLimit(env, name),
-    ...(policy && user.id === sharedScheduleAccount ? {accountLimit:policy.queueLimit} :
+    ...(policy && user.id === sharedScheduleAccount ? {accountLimit:Math.max(0,policy.queueLimit-Number(background))} :
       policy && user.betaSchema === 1 ? {manual:manualBudget(user)} : {})});
   if (!allowed.ok && name === 'calendar') {
     const personal = allowed.scope === 'account';
@@ -314,7 +314,7 @@ const diagnostics={
   DEB_UPSTREAM_FAILED:'Quellabruf fehlgeschlagen',DEB_PAGE_TIMEOUT:'Quellseite zu langsam',
   BROWSER_ACCOUNTING:'Tagesreserve mit vorgemerkter Zeit erreicht',
   BROWSER_RESERVE:'Tagesreserve erreicht',BROWSER_EXHAUSTED:'Tageskontingent ausgeschöpft',
-  BROWSER_BUSY:'Dienst belegt',DEB_QUEUE_LIMIT:'Warteschlange pausiert',DEB_DAILY_LIMIT:'Tagesgrenze erreicht',
+  BROWSER_REPORTRESERVE:'Browser-Reserve für Einzelberichte',BROWSER_BUSY:'Dienst belegt',DEB_QUEUE_LIMIT:'Warteschlange pausiert',DEB_DAILY_LIMIT:'Tagesgrenze erreicht',
   DEB_READ:'Abruf fehlgeschlagen'
 };
 function diagnostic(code) {
@@ -330,14 +330,14 @@ async function recordResult(storage,code){
     await tx.put('results:monitor',counts);
   });
 }
-async function legacyDeb(mode, target, env, user, settings, onRequest) {
+async function legacyDeb(mode, target, env, user, settings, onRequest, background = false) {
   const base = asHttps(env.DEB_UPSTREAM, legacyUpstreamHost(env));
   requireValue(base && env.DEB_UPSTREAM_TOKEN, 503, 'Der Zugang zum bestehenden DEB-Worker ist noch nicht eingerichtet.');
-  const decision = await budget(env, 'browser-start');
+  const decision = await budget(env, 'browser-start', {background});
   if (!decision.ok) throw browserPause(decision);
   let started = false, uncertain = false;
   try {
-    await reserve(env, 'deb', user, settings);
+    await reserve(env, 'deb', user, settings, background);
     const upstream = new URL('/' + mode, base);
     if (target) upstream.searchParams.set('url', target);
     started = true;
@@ -548,7 +548,7 @@ async function refreshBrowserSchedule(storage, env, previous, now, settings, pri
       if (archived.has(url)) {
         const key = 'results:' + url;
         return results[url] && !issues[key] ? [] : [{source, mode:'results', key,
-          due:Math.max(results[url] ? results[url] + 7 * legacyDay : 0,failed[key] ?? 0), archived:true}];
+          due:Math.max(results[url] ? results[url] + 7 * legacyDay : 0, failed[key] ?? 0, automatic ? backgroundAt : 0), archived:true}];
       }
       const scheduleInterval = priorityWeight(url, 'schedule') ? legacyDay : refreshPeriod;
       const tasks = [{source, mode:'schedule', key:url, due:Math.max((sources[url] ?? 0) + scheduleInterval, failed[url] ?? 0)}];
@@ -607,6 +607,7 @@ async function refreshBrowserSchedule(storage, env, previous, now, settings, pri
     (!normalJob || !normalJob.urgent && !snapshot.lastHistory) ? archive.selected : normalJob;
   if (!nextJob) return persistScheduleError(storage, {...snapshot, configured, expires:Math.min(pending[0]?.due ?? now + legacyDay, archiveDue)});
   const {source, mode} = nextJob;
+  const background = automatic && Boolean(nextJob.history || nextJob.archived || (nextJob.background && mode==='schedule'));
   if(automatic && (nextJob.background || nextJob.history))backgroundAt=now+backgroundGap;
   const key = mode === 'results' ? 'results:' + source.url : source.url;
   const current = stored.filter(game => game.scheduleSource === source.url);
@@ -614,12 +615,17 @@ async function refreshBrowserSchedule(storage, env, previous, now, settings, pri
   let incoming, combined=false, attempted=false, upstream = snapshot.upstream;
   try {
     if (!settings.queueLimit) throw new ServiceError(429, 'Die gemeinsame DEB-Warteschlange ist pausiert.', retrySeconds(nextUtcDay(now)), 'DEB_QUEUE_LIMIT');
-    const raw = await legacyDeb(mode, source.url, env, {id:sharedScheduleAccount}, settings,()=>{attempted=true});
+    const raw = await legacyDeb(mode, source.url, env, {id:sharedScheduleAccount}, settings,()=>{attempted=true},background);
     upstream = {reachability:'reachable', authentication:'confirmed', checkedAt:Date.now(), version:/^[\w.-]{1,60}$/.test(raw.version ?? '') ? raw.version : ''};
     incoming = legacyFixtures(raw, source, current, mode === 'results', parsing);
     combined=raw.portal===true && incoming?.some(row=>row.status==='Beendet'&&row.periods);
     if (!incoming) throw new ServiceError(502, 'Die Antwort enthielt keine lesbaren Spiele für diesen Wettbewerb.', 3600, 'DEB_FORMAT');
   } catch (error) {
+    if (background && !attempted && ['BROWSER_REPORTRESERVE','DEB_QUEUE_LIMIT'].includes(error.code)) {
+      // Defer background work without pausing due results or the report clock.
+      return persistScheduleError(storage, {...snapshot,configured,upstream,
+        backgroundAt:nextUtcDay(now), expires:now+spacing});
+    }
     if(attempted && mode==='results')await recordResult(storage,error.code || 'DEB_READ');
     if (error.code?.startsWith('UPSTREAM_')) {
       upstream = {...upstream, checkedAt:Date.now(), reachability:/UPSTREAM_(NETWORK|TIMEOUT)/.test(error.code) ? 'unreachable' : 'reachable',
@@ -928,7 +934,7 @@ export class Budget {
     return response({ok:true});
   }
 
-  async startBrowser() {
+  async startBrowser(background) {
     const now = Date.now();
     const state = currentBrowserPolicy(await this.storage.get('browser'));
     if (state.pauseUntil > now) return quotaError(state.pauseReason || 'exhausted', state.pauseUntil);
@@ -939,7 +945,7 @@ export class Budget {
     return this.storage.transaction(async tx => {
       const current = currentBrowserPolicy(await tx.get('browser'));
       const time = Date.now();
-      const decision = browserDecision(reading, current, time);
+      const decision = browserDecision(reading, current, time, background);
       if (!decision.ok) {
         if (['exhausted', 'reserve', 'accounting', 'unavailable'].includes(decision.reason)) {
           await tx.put('browser', {...current, quoteModel:2, pauseUntil:decision.retryAt, pauseReason:decision.reason});
@@ -1297,7 +1303,7 @@ export class Budget {
         retryAt:decision.ok ? null : decision.retryAt});
     }
     if (action === '/browser-start') {
-      return response(await this.startBrowser());
+      return response(await this.startBrowser(body.background===true));
     }
     if (action === '/browser-stop' || action === '/browser-finish') {
       await this.storage.transaction(async tx => {
