@@ -14,6 +14,10 @@ const excluded=g=>!g?.id || g.historyOfficialDismissed17 || g.officialRecheck17 
   ['Abgesagt','Abgelehnt','Verschoben','Abgebrochen','Angefragt'].includes(g.status);
 const finished=g=>g.resultManual15 || (RefProSchedule.complete(g) && !!g.result15?.periods);
 const colleagues=(row,g,self)=>RefProCrew.teammates(row,self,g.role||g.assignmentRole17);
+const reportDue=(g,now)=>RefProScheduleData.time(g.time)?
+  RefProScheduleData.resultCheckAt(g)<=now: g.date<RefProScheduleData.berlinDay(now);
+const needsCrew=g=>!g.crewKnown&&!g.crewManual181&&!g.colleagues;
+
 // A linked fixture can leave the rolling cache. Use only its own previously
 // verified link and both teams, never a URL synthesized from untrusted input.
 function linkedRecord(g,key) {
@@ -80,13 +84,13 @@ function patches(pairs,content,now,self){
     if((disputed && confirmed.get(g)!==1) || (needsSite && !row.verifiedSite))continue;
     const ownAssignment=self && row.officials?.length && colleagues(row,g,self);
     if(needsIdentity && !ownAssignment)continue;
-    const crew=!g.crewKnown && ownAssignment;
+    const crew=needsCrew(g) && ownAssignment;
     const data=RefProSchedule.apply(g,row,content,{checked:now});
     const patch={officialId15:row.id,officialKey17:row.key};
     if(row.league)patch.officialLeague17=row.league;
     if(crew){
       patch.colleagues=patch.crewSource181=crew;
-      const own=row.officials.find(person=>RefProCrew.key(person.name)===RefProCrew.key(self));
+      const own=RefProCrew.ownOfficial(row,self,g.role||g.assignmentRole17);
       if(own)patch.officialRole181=own.role;
     }
     if(g.imported181){
@@ -133,7 +137,7 @@ export function windowBatch(hints,hour){
 }
 
 function rosterRequests(a,now,index,content) {
-  if(!a.reports || !RefProCrew.key(a.self))return [];
+  if(!a.reports)return [];
   const unique=new Map();
   for(const g of a.games){
     const links=[g.officialImportLink17,g.linkedReport,g.result15?.source].map(RefProScheduleData.gameLink).filter(Boolean);
@@ -142,11 +146,12 @@ function rosterRequests(a,now,index,content) {
     const key='deb-online.live:'+link.id;
     if(unique.has(key)){unique.set(key,null);continue}
     const stored=RefProHistoryMatch.localKey(g);
-    if(excluded(g)||g.crewKnown||g.crewManual181||g.colleagues||!g.home||!g.away||
+    if(index.conflicts.has(key))continue;
+    if(excluded(g)||(!needsCrew(g)&&finished(g))||!g.home||!g.away||
        (stored && stored!==key) || (g.officialId15 && g.officialId15!==link.id) ||
        links.some(item=>item.id!==link.id || item.division && item.division!==link.division) ||
        RefProSchedule.claimed({key,id:link.id},g.id,a.games) ||
-       !(RefProScheduleData.startAt(g)<=now))continue;
+       !reportDue(g,now))continue;
     // Older imports stored the game and division but omitted the friendly
     // identifier. Recover it only from a verified row for the same fixture.
     const row=index.conflicts.has(key)?null:index.byKey.get(key);
@@ -161,16 +166,26 @@ function rosterRequests(a,now,index,content) {
   return [...unique.values()].filter(Boolean);
 }
 
-function rosterPatch(a,request,row,content) {
+function rosterPatch(a,request,row,content,now,rosterOnly) {
   const {g,link,key}=request;
   if(!row || row.key!==key || row.date!==g.date || !RefProScheduleData.linkMatches(link,row) ||
+     (g.time && row.time && g.time!==row.time) ||
      !['home','away'].every(side=>RefProSchedule.teamMatch(g[side],row,side,content)))return;
-  const crew=colleagues(row,g,a.self);
-  const own=row.officials?.find(p=>RefProCrew.key(p.name)===RefProCrew.key(a.self));
-  if(!crew||!own)return;
-  // The protected RPC checks the existing fixture keys on every field,
-  // even when a score or an association is not being updated.
-  return {officialId15:link.id,officialKey17:key,colleagues:crew,crewSource181:crew,officialRole181:own.role};
+  const patch={officialId15:link.id,officialKey17:key};
+  const crew=needsCrew(g)&&colleagues(row,g,a.self);
+  const own=RefProCrew.ownOfficial(row,a.self,g.role||g.assignmentRole17);
+  if(crew&&own)Object.assign(patch,{colleagues:crew,crewSource181:crew,officialRole181:own.role});
+  // Already linked fixtures can have a stale scheduled cache entry. The final
+  // from that exact public report is independent of the referee name match.
+  const old=g.result15;
+  const conflict=old?.status==='Beendet' && Number.isInteger(old.hs)&&Number.isInteger(old.as)&&
+    (old.hs!==row.hs||old.as!==row.as);
+  if(!rosterOnly&&RefProScheduleData.reportHref(link.url)===RefProScheduleData.reportHref(row.report)&&!finished(g)&&!conflict&&row.status==='Beendet'&&Number.isInteger(row.hs)&&Number.isInteger(row.as)){
+    const score=RefProSchedule.apply(g,row,content,{checked:now}).result15;
+    if(score?.status==='Beendet'&&score.id===row.id&&
+       RefProScheduleData.reportHref(score.source)===RefProScheduleData.reportHref(row.report))patch.result15=score;
+  }
+  return patch.colleagues||patch.result15?patch:undefined;
 }
 
 export async function backfill(queue,call,now,reports=false,storage){
@@ -253,13 +268,17 @@ export async function backfill(queue,call,now,reports=false,storage){
     targets.set(link.url,null);
   }
   for(const {a,pairs} of selected) for(const {g,row,fallback,needsSite} of pairs) {
-    if(!reports || !a.reports || !RefProCrew.key(a.self) || g.crewKnown && finished(g) && !needsSite)continue;
+    if(!reports || !a.reports || !RefProCrew.key(a.self) || !reportDue(g,now) || g.crewKnown && finished(g) && !needsSite)continue;
     if([...pendingUrls].some(raw=>RefProScheduleData.gameLink(raw)?.id===row.id && raw!==row.report))continue;
     if(needsSite || (!g.crewKnown && !row.officials?.length) || fallback || !row.periods)targets.set(row.report,row);
   }
   counts.waitingSheets=targets.size;
   if(reports && targets.size) {
-    const priority=new Set(),linked=new Set(pendingUrls);
+    const priority=new Set(),linked=new Set(pendingUrls),fresh=new Map();
+    for(const {pending} of selected)for(const {g,link} of pending){
+      const start=RefProScheduleData.startAt(g);
+      if(now-start<48*3600000)fresh.set(link.url,{start,missing:!finished(g)||fresh.get(link.url)?.missing===true});
+    }
     for(const {pairs} of selected)for(const {g,row} of pairs){
       if(!targets.has(row.report))continue;
       if(g.officialId15 && !g.crewKnown)linked.add(row.report);
@@ -280,18 +299,21 @@ export async function backfill(queue,call,now,reports=false,storage){
       const rotation=i===1 ? Math.floor(hour/4)*2+Number(hour%4===1) : Math.floor(hour/4);
       const offset=rotation%Math.max(1,list.length);
       return list.slice(offset).concat(list.slice(0,offset));
-    }).slice(0,64);
-    const res=await queue.fetch('https://budget.invalid/official-sheet',{method:'POST',body:JSON.stringify({url:urls[0],urls})});
+    });
+    const first=[...fresh].sort((a,b)=>Number(b[1].missing)-Number(a[1].missing)||a[1].start-b[1].start).map(([url])=>url);
+    // Keep historical slots available whenever no just-finished fixture is due.
+    const ordered=[...new Set([...first,...urls])].slice(0,64);
+    const res=await queue.fetch('https://budget.invalid/official-sheet',{method:'POST',body:JSON.stringify({url:ordered[0],urls:ordered,urgent:first.filter(url=>fresh.get(url).missing)})});
     const result=res.ok ? await res.json() : {};
     counts.sheet=result.reason || 'empty';
     const sheet=RefProScheduleData.row(result.game);
-    const requested=sheet && urls.some(url=>RefProScheduleData.gameLink(url)?.url===sheet.report);
+    const requested=sheet && ordered.some(url=>RefProScheduleData.gameLink(url)?.url===sheet.report);
     if(requested && (sheet.status==='Beendet'||result.game.rosterOnly===true)){
       for(const {a,pending,rosters} of selected)for(const item of pending){
         if(item.key!==sheet.key)continue;
-        const patch=rosterPatch(a,item,sheet,content);
+        const patch=rosterPatch(a,item,sheet,content,now,result.game.rosterOnly===true);
         if(patch)rosters.set(item.g.id,patch);
-        counts.sheet=patch?'confirmed':counts.sheet==='confirmed'?'confirmed':'identity';
+        counts.sheet=patch?.colleagues?'confirmed':patch?.result15?'confirmed':counts.sheet==='confirmed'?'confirmed':'identity';
       }
     }
     if(requested && (sheet.status==='Beendet' || result.game.rosterOnly===true)){
