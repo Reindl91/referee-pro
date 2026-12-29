@@ -44,6 +44,7 @@ export function parsePortalReport(raw,expected) {
   const date=day(stamp);
   if(!date)return null;
   const officials=[];
+  let ambiguous=false;
   for(const [label,value] of raw.labels||[]){
     const field=label.trim().replace(/^\d\.\s*/,'').replace(/:\s*$/,'');
     const role=/^(?:referees?|(?:haupt)?schiedsrichter)$/i.test(field)?'HSR':
@@ -52,13 +53,14 @@ export function parsePortalReport(raw,expected) {
     // Grouped portal fields separate officials with commas. A bare pair
     // of surnames is not sufficient to identify either person.
     const individual=/^\d\.\s*/.test(label.trim());
+    if(!individual&&/^[^\s,;\/]+\s*,\s*[^\s,;\/]+$/.test(value.trim())){ambiguous=true;continue;}
     for(const name of value.split(individual?/[;\/]/:/[,;\/]/).map(s=>s.trim()).filter(v=>v&&!/^[-–—]$/.test(v))){
       if(/^(?:trainer|head coach|coach|betreuer|team manager)\b/i.test(name))continue;
       officials.push({role,name});
     }
   }
   const people=data.officials({officials});
-  const valid=people.length===officials.length&&['LSR','HSR'].every(r=>people.filter(p=>p.role===r).length<=2);
+  const valid=!ambiguous&&people.length===officials.length&&['LSR','HSR'].every(r=>people.filter(p=>p.role===r).length<=2);
   const score=raw.score||raw.main?.split('\n').find(s=>/^\d+\s*:\s*\d+$/.test(s));
   const result=final(score,raw.periods);
   if(!result&&(!valid||people.length<2))return null;
