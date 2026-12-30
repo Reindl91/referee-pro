@@ -47,8 +47,8 @@ export function parsePortalReport(raw,expected) {
   let ambiguous=false;
   for(const [label,value] of raw.labels||[]){
     const field=label.trim().replace(/^\d\.\s*/,'').replace(/:\s*$/,'');
-    const role=/^(?:referees?|(?:haupt)?schiedsrichter)$/i.test(field)?'HSR':
-      /^(?:linespersons?|linesmen|linesman|linienrichter)$/i.test(field)?'LSR':'';
+    const role=/^(?:referees?|(?:haupt)?schiedsrichter|hsr|sr)$/i.test(field)?'HSR':
+      /^(?:linespersons?|linesmen|linesman|linienrichter|lsr|lr)$/i.test(field)?'LSR':'';
     if(!role)continue;
     // Grouped portal fields separate officials with commas. A bare pair
     // of surnames is not sufficient to identify either person.
@@ -84,7 +84,9 @@ export async function visiblePortalReport(page,expected) {
   await page.waitForFunction(()=>document.querySelector('.hl-body .hl-hero .hl-hero-main strong'),{timeout:10000});
   await consent(page);
   await page.waitForFunction(()=>[...document.querySelectorAll('.hl-body .hl-block h3')].some(
-    h=>/^(officials|offizielle|schiedsrichter)$/i.test(h.innerText.trim())),{timeout:3000}).catch(()=>{});
+    h=>/^(officials|offizielle|schiedsrichter)$/i.test(h.innerText.trim()) &&
+      [...(h.closest('.hl-block')?.querySelectorAll('p b')||[])].some(label=>
+        label.parentElement.innerText.trim().length>label.innerText.trim().length)),{timeout:5000}).catch(()=>{});
   return parsePortalReport(await page.evaluate(function report(){
     const body=document.querySelector('.hl-body'),hero=body?.querySelector('.hl-hero');
     if(!hero)return null;
@@ -97,7 +99,16 @@ export async function visiblePortalReport(page,expected) {
       periods:hero.querySelector('.hl-hero-per')?.innerText,
       info:hero.querySelector('.hl-hero-info')?.innerText?.split(' · ')[0],
       labels:blocks.flatMap(s=>[...s.querySelectorAll('p b')].filter(n=>n.getClientRects().length)
-        .map(n=>[n.textContent.trim(),n.nextSibling?.nodeType===3?n.nextSibling.textContent.trim():'']))
+        .map(n=>{
+          const parent=n.parentElement;
+          const range=document.createRange();
+          range.setStartAfter(n);
+          range.setEndAfter(parent.lastChild);
+          const value=parent.querySelectorAll('b').length===1
+            ? range.toString().trim()
+            : n.nextSibling?.nodeType===3?n.nextSibling.textContent.trim():'';
+          return [n.textContent.trim(),value];
+        }))
     };
   }),expected);
 }
