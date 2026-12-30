@@ -181,16 +181,8 @@ function rosterPatch(a,request,row,content,now,rosterOnly) {
     String(g.result15.periods).replace(/\s/g,'')===String(row.periods).replace(/\s/g,'');
   if(!teamsMatch&&!sameFinal)return;
   const patch={officialId15:link.id,officialKey17:key};
-  let own=RefProCrew.ownOfficial(row,a.self,g.role||g.assignmentRole17);
-  // An official historical report can correct the official role even when the
-  // imported role differs. Only an exact full-name identity may resolve that
-  // discrepancy; do not touch the user's role or financial fields.
-  if(!own && finished(g)){
-    const candidate=RefProCrew.ownOfficial(row,a.self);
-    if(candidate && RefProCrew.key(a.self).includes(' ') &&
-       RefProCrew.key(candidate.name)===RefProCrew.key(a.self))own=candidate;
-  }
-  const crew=needsCrew(g)&&own&&RefProCrew.teammates(row,a.self,own.role);
+  const crew=needsCrew(g)&&colleagues(row,g,a.self);
+  const own=RefProCrew.ownOfficial(row,a.self,g.role||g.assignmentRole17);
   if(crew&&own)Object.assign(patch,{colleagues:crew,crewSource181:crew,officialRole181:own.role});
   // Already linked fixtures can have a stale scheduled cache entry. The final
   // from that exact public report is independent of the referee name match.
