@@ -7,20 +7,16 @@ globalThis.RefProCrew=(()=>{
     const parts=words(value.replace(/,/g,' '));
     if(!parts.length)return {surname:'',given:''};
     // An explicit comma, or a trailing initial, indicates surname-first.
-    const reverse=value.includes(',') || parts.length>1 && /^\p{L}\.$/u.test(parts.at(-1)) ||
+    const reverse=value.includes(',') || parts.length>1 && /^\p{L}\.?$/u.test(parts.at(-1)) ||
       parts.length===2 && /^[\p{Lu}\p{M}-]+$/u.test(parts[0]) && !/^[\p{Lu}\p{M}-]+$/u.test(parts[1]);
     const surname=reverse?parts[0]:parts.at(-1);
     const given=reverse?parts.slice(1).join(' '):parts.slice(0,-1).join(' ');
-    return {surname:key(surname),given:key(given),display:surname,short:!given||words(key(given)).every(v=>v.length===1)};
+    return {surname:key(surname),given:key(given),display:surname,fullDisplay:[given,surname].filter(Boolean).join(' '),short:!given||words(key(given)).every(v=>v.length===1)};
   }
+  const surnameKey=name=>nameParts(name).surname;
   function samePerson(left,right){
-    if(!key(left)||!key(right))return false;
-    if(key(left)===key(right))return true;
-    const a=nameParts(left),b=nameParts(right);
-    if(!a.surname||a.surname!==b.surname)return false;
-    if(!a.given||!b.given)return true;
-    // Do not merge two different full first names or contradictory initials.
-    return (a.short||b.short) && a.given[0]===b.given[0];
+    const surname=surnameKey(left);
+    return !!surname && surname===surnameKey(right);
   }
   function expectedRole(assignment){
     return /^(?:lsr|lr|lsp|lm|linienrichter|linesman|linesperson|line|lines)\s*[12]?$/i.test(String(assignment||'').trim())?'LSR':
@@ -30,8 +26,7 @@ globalThis.RefProCrew=(()=>{
     if(!key(self)||/coach|mentor|beobachter|supervisor|observer/i.test(assignment))return null;
     const people=RefProScheduleData.officials(row);
     if(new Set(people.map(p=>key(p.name))).size!==people.length)return null;
-    const exact=people.filter(p=>key(p.name)===key(self));
-    const matches=exact.length&&!nameParts(self).short?exact:people.filter(p=>samePerson(p.name,self));
+    const matches=people.filter(p=>samePerson(p.name,self));
     if(matches.length!==1)return null;
     const expected=expectedRole(assignment);
     return !expected||matches[0].role===expected?matches[0]:null;
@@ -71,35 +66,46 @@ globalThis.RefProCrew=(()=>{
       return [{name,role:type?(/^h/i.test(type)?'HSR':'LSR'):'offen'}];
     });
   }
-  function ranking(games,me,role=''){
-    const stats=new Map(),seen=new Set();
-    const identities=[...new Map(games.flatMap(g=>parse(g.colleagues)).map(p=>[key(p.name),p.name])).values()];
-    const canonical=name=>{
-      const part=nameParts(name);
-      if(!part.short)return name;
-      const full=identities.filter(v=>!nameParts(v).short&&samePerson(v,name));
-      if(full.length===1)return full[0];
-      if(full.length>1)return name;
-      const candidates=identities.filter(v=>nameParts(v).given&&samePerson(v,name));
-      return !part.given&&candidates.length===1?candidates[0]:name;
+  const excludedStatus=status=>['Abgesagt','Abgelehnt','Verschoben','Angefragt','Abgebrochen'].includes(status);
+  // Names are labels only: all counts and role filters use the surname key.
+  // Consult the full personal game pool for labels even when a league is selected.
+  function ranking(games,me,role='',identityGames=games){
+    const stats=new Map(),seen=new Set(),identities=new Map();
+    for(const g of identityGames){
+      if(excludedStatus(g.status))continue;
+      for(const p of parse(g.colleagues)){
+        const part=nameParts(p.name);
+        if(!part.surname)continue;
+        const entry=identities.get(part.surname)||{surname:part.display,full:new Map()};
+        if(!part.short)entry.full.set(part.given,part.fullDisplay);
+        identities.set(part.surname,entry);
+      }
+    }
+    const label=name=>{
+      const part=nameParts(name),entry=identities.get(part.surname);
+      return entry?.full.size===1?[...entry.full.values()][0]:entry?.surname||part.display;
     };
     for(const g of games){
-      if(['Abgesagt','Abgelehnt','Verschoben','Angefragt'].includes(g.status))continue;
+      if(excludedStatus(g.status))continue;
       const official = globalThis.RefProFees?.isDel2(g) ? '' : g.officialKey17 || g.officialId15 && 'deb-online.live:'+g.officialId15;
       const id=official||g.calendarUid||g.id;
       if(!id||seen.has(id))continue;
       const members=new Map();
       for(const p of parse(g.colleagues)){
         if(samePerson(p.name,me))continue;
-        p.name=canonical(p.name);
-        const k=key(p.name);
+        const k=surnameKey(p.name);
         if(!k)continue;
-        if(!members.has(k)||members.get(k).role==='offen')members.set(k,p);
+        const previous=members.get(k);
+        if(!previous)members.set(k,p);
+        else if(previous.conflict)continue;
+        else if(previous.role==='offen')members.set(k,p);
+        else if(p.role!=='offen'&&previous.role!==p.role)
+          members.set(k,{...previous,role:'offen',conflict:true});
       }
       if(members.size)seen.add(id);
       for(const [k,p] of members){
         if(role&&role!==p.role)continue;
-        const row=stats.get(k)||{name:p.name,count:0,HSR:0,LSR:0,offen:0,games:[]};
+        const row=stats.get(k)||{name:label(p.name),count:0,HSR:0,LSR:0,offen:0,games:[]};
         row.count++;row[p.role]++;row.games.push({game:g,role:p.role});stats.set(k,row);
       }
     }
@@ -107,7 +113,7 @@ globalThis.RefProCrew=(()=>{
   }
   let filter='';
   function details(index){
-    const row=ranking(RefProStatistics.completed(),db.profile.name,filter)[index];
+    const row=ranking(RefProStatistics.completed(),db.profile.name,filter,db.games)[index];
     if(!row)return;
     const entries=row.games.slice().sort((a,b)=>String(b.game.date).localeCompare(String(a.game.date)));
     show(`<h2>${esc(row.name)}</h2><p>Gemeinsame Einsätze · ${row.count}</p>`+
@@ -118,7 +124,7 @@ globalThis.RefProCrew=(()=>{
   }
   function panel(done){
     const games=done.map(x=>x.game);
-    const rows=ranking(games,db.profile.name,filter);
+    const rows=ranking(games,db.profile.name,filter,db.games);
     const assigned=games.filter(g=>parse(g.colleagues).some(p=>!samePerson(p.name,db.profile.name)));
     const options=[['','Alle Funktionen'],['HSR','Hauptschiedsrichter'],['LSR','Linienrichter'],['offen','Ohne Funktion']];
     return `<section class="rp181-crew pair19" id="crew19"><div class="card"><h2>Gemeinsame Einsätze</h2>
@@ -132,5 +138,5 @@ globalThis.RefProCrew=(()=>{
       <p class="muted">Jeder gemeinsame Einsatz zählt einmal. Wähle einen Namen, um die Spiele zu sehen.</p>
       <button class="stat-link" onclick="RefProShell.past()">Spielberichte ansehen ›</button></div></section>`;
   }
-  return {key,samePerson,ownOfficial,teammates,ownRole,calendar,ranking,parse,panel,details,reset:()=>{filter=""},select:value=>{filter=value;render();document.querySelector('.rp181-crew')?.scrollIntoView()}};
+  return {key,surnameKey,samePerson,ownOfficial,teammates,ownRole,calendar,ranking,parse,panel,details,reset:()=>{filter=""},select:value=>{filter=value;render();document.querySelector('.rp181-crew')?.scrollIntoView()}};
 })();
