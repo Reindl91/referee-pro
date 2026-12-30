@@ -46,6 +46,8 @@ test('ranking groups all first-name variants by surname, with unique full name a
   assert.equal(C.ranking([{id:'f',colleagues:'HSR Muster; LSR M. Muster; LSR F. Beispielmann'}],'Florian Beispielmann')[0].offen,1);
   assert.ok(C.samePerson('F. Müller','Max Mueller'));
   assert.ok(C.samePerson('Muster, Robert','Muster'));
+  assert.ok(C.samePerson('Robert Muster','Muster Robert'));
+  assert.equal(C.teammates({officials:[{role:'LSR',name:'Robert Muster'},{role:'HSR',name:'P. Meier'}]},'Muster Robert','LSR'),'HSR P. Meier');
   assert.ok(!C.samePerson('Muster','Mustermann'));
 });
 test('surname-only self identification never picks between two matching people in one report',()=>{
