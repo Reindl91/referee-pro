@@ -50,9 +50,14 @@ test('ranking groups all first-name variants by surname, with unique full name a
   assert.equal(C.teammates({officials:[{role:'LSR',name:'Robert Muster'},{role:'HSR',name:'P. Meier'}]},'Muster Robert','LSR'),'HSR P. Meier');
   assert.ok(!C.samePerson('Muster','Mustermann'));
 });
-test('surname-only self identification never picks between two matching people in one report',()=>{
+test('surname-only self identification stays ambiguous; exact full identity can distinguish two colleagues',()=>{
   const row={officials:[{role:'LSR',name:'Florian Beispielmann'},{role:'HSR',name:'Max Beispielmann'},{role:'HSR',name:'P. Meier'}]};
-  assert.equal(C.ownOfficial(row,'Florian Beispielmann','LSR'),null);
+  assert.equal(C.ownOfficial(row,'Beispielmann','LSR'),null);
+  assert.equal(C.ownOfficial(row,'Florian Beispielmann','LSR').role,'LSR');
+  assert.equal(C.teammates(row,'Florian Beispielmann','LSR'),'HSR Max Beispielmann; HSR P. Meier');
+  const stats=C.ranking([{id:'same-surname',colleagues:'HSR Max Beispielmann; HSR P. Meier'}],'Florian Beispielmann');
+  assert.equal(stats.length,2);
+  assert.ok(stats.some(x=>x.name==='Max Beispielmann'&&x.count===1));
 });
 test('first result query at kickoff +3h including Berlin daylight-saving time',()=>{
   assert.equal(new Date(now).toISOString(),'2026-12-28T21:30:00.000Z');

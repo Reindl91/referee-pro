@@ -19,6 +19,15 @@ globalThis.RefProCrew=(()=>{
     const surname=surnameKey(left);
     return !!surname && surname===surnameKey(right);
   }
+  // Self-exclusion is different from the statistical grouping key:
+  // a known different first name can establish that a colleague is not oneself.
+  function sameKnownPerson(left,right){
+    if(key(left)&&key(left)===key(right))return true;
+    const a=nameParts(left),b=nameParts(right);
+    if(!a.surname||a.surname!==b.surname)return false;
+    if(!a.given||!b.given)return true;
+    return (a.short||b.short)&&a.given[0]===b.given[0];
+  }
   function expectedRole(assignment){
     return /^(?:lsr|lr|lsp|lm|linienrichter|linesman|linesperson|line|lines)\s*[12]?$/i.test(String(assignment||'').trim())?'LSR':
       /^(?:hsr|hauptschiedsrichter|hauptreferee|head referee|head|sr|schiedsrichter|referee|ref)\s*[12]?$/i.test(String(assignment||'').trim())?'HSR':'';
@@ -27,7 +36,15 @@ globalThis.RefProCrew=(()=>{
     if(!key(self)||/coach|mentor|beobachter|supervisor|observer/i.test(assignment))return null;
     const people=RefProScheduleData.officials(row);
     if(new Set(people.map(p=>key(p.name))).size!==people.length)return null;
-    const matches=people.filter(p=>samePerson(p.name,self));
+    let matches=people.filter(p=>samePerson(p.name,self));
+    // A surname is normally sufficient. If the report has two people with the
+    // same surname, a single exact full name may distinguish them, but never
+    // guess from an initial or an unknown first name.
+    if(matches.length>1&&!nameParts(self).short){
+      const exact=matches.filter(p=>key(p.name)===key(self));
+      if(exact.length===1&&matches.every(p=>p===exact[0]||
+        !nameParts(p.name).short&&!sameKnownPerson(p.name,self)))matches=exact;
+    }
     if(matches.length!==1)return null;
     const expected=expectedRole(assignment);
     return !expected||matches[0].role===expected?matches[0]:null;
@@ -93,7 +110,7 @@ globalThis.RefProCrew=(()=>{
       if(!id||seen.has(id))continue;
       const members=new Map();
       for(const p of parse(g.colleagues)){
-        if(samePerson(p.name,me))continue;
+        if(sameKnownPerson(p.name,me))continue;
         const k=surnameKey(p.name);
         if(!k)continue;
         const previous=members.get(k);
@@ -126,7 +143,7 @@ globalThis.RefProCrew=(()=>{
   function panel(done){
     const games=done.map(x=>x.game);
     const rows=ranking(games,db.profile.name,filter,db.games);
-    const assigned=games.filter(g=>parse(g.colleagues).some(p=>!samePerson(p.name,db.profile.name)));
+    const assigned=games.filter(g=>parse(g.colleagues).some(p=>!sameKnownPerson(p.name,db.profile.name)));
     const options=[['','Alle Funktionen'],['HSR','Hauptschiedsrichter'],['LSR','Linienrichter'],['offen','Ohne Funktion']];
     return `<section class="rp181-crew pair19" id="crew19"><div class="card"><h2>Gemeinsame Einsätze</h2>
       <label>Funktion des Kollegen<select onchange="RefProCrew.select(this.value)">${options.map(([id,text])=>'<option value="'+id+'" '+(id===filter?'selected':'')+'>'+text+'</option>').join('')}</select></label>
