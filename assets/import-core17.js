@@ -195,7 +195,7 @@ globalThis.RefProImport = (() => {
       const self=typeof db==='undefined'?'':db?.profile?.name;
       const crew=RefProScheduleData.officials({officials});
       const names=crew
-        .filter(p=>!self||!globalThis.RefProCrew||RefProCrew.key(p.name)!==RefProCrew.key(self));
+        .filter(p=>!self||!globalThis.RefProCrew||!RefProCrew.samePerson(p.name,self));
       if(!game.colleagues && names.length)game.colleagues=names.map(p=>p.role+' '+p.name).join('; ');
       if (del2 && !game.role) put('role',globalThis.RefProCrew?.ownRole(crew,self));
     }

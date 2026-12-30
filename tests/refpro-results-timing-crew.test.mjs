@@ -22,7 +22,8 @@ test('official report initials and roles',()=>{
   assert.equal(C.ownOfficial(report,'Florian Beispielmann','LSR').role,'LSR');
   assert.equal(C.teammates(report,'Florian Beispielmann','HSR'),'');
   assert.equal(C.teammates(report,'Franz Beispielmann','LSR'),crew); // abbreviated first name cannot distinguish two F. Beispielmann; only one exists in this verified fixture
-  assert.equal(C.teammates(report,'Martin Beispielmann','LSR'),'');
+  assert.equal(C.teammates(report,'Martin Beispielmann','LSR'),crew); // surname alone is sufficient
+  assert.equal(C.teammates(report,'Martin Anders','LSR'),'');
 });
 test('surname only and reverse order; ambiguous same surname not guessed',()=>{
   const row={officials:[{role:'LSR',name:'Beispielmann'},{role:'HSR',name:'P. Meier'}]};
@@ -31,11 +32,25 @@ test('surname only and reverse order; ambiguous same surname not guessed',()=>{
   const ambiguous={officials:[{role:'LSR',name:'F. Beispielmann'},{role:'LSR',name:'Beispielmann F.'},{role:'HSR',name:'P. Meier'}]};
   assert.equal(C.teammates(ambiguous,'Florian Beispielmann','LSR'),'');
 });
-test('ranking combines initials with a unique full name, does not conflate distinct first names',()=>{
-  const games=[{id:'a',colleagues:'HSR R. Muster'},{id:'b',colleagues:'HSR Robert Muster'},{id:'c',colleagues:'LSR Peter Muster'}];
+test('ranking groups all first-name variants by surname, with unique full name as label',()=>{
+  const games=[{id:'a',colleagues:'HSR R. Muster; LSR F. Beispiel'},{id:'b',colleagues:'HSR Robert Muster; LSR Beispiel'},
+    {id:'c',colleagues:'LSR Muster; HSR Florian Beispiel'},{id:'d',colleagues:'HSR Muster R.; HSR Robert Muster'}];
   const result=C.ranking(games,'Florian Beispielmann');
-  assert.equal(result.length,2);assert.equal(result[0].name,'Robert Muster');assert.equal(result[0].count,2);
-  assert.equal(C.ranking([...games,{id:'d',colleagues:'HSR Richard Muster'}],'Florian Beispielmann').length,4);
+  assert.equal(result.length,2);
+  assert.deepEqual(result.map(r=>[r.name,r.count,r.HSR,r.LSR]),[['Robert Muster',4,3,1],['Florian Beispiel',3,1,2]]);
+  assert.equal(C.ranking(games,'Florian Beispielmann','LSR').find(r=>r.name==='Robert Muster').count,1);
+  assert.equal(C.ranking([games[0]],'Florian Beispielmann','',games).find(r=>r.name==='Robert Muster').count,1);
+  assert.equal(C.ranking([games[0]],'Florian Beispielmann').find(r=>r.name==='Muster').count,1);
+  const conflict=C.ranking([...games,{id:'e',colleagues:'HSR Peter Muster'}],'Florian Beispielmann');
+  assert.equal(conflict[0].name,'Muster');assert.equal(conflict[0].count,5);
+  assert.equal(C.ranking([{id:'f',colleagues:'HSR Muster; LSR M. Muster; LSR F. Beispielmann'}],'Florian Beispielmann')[0].offen,1);
+  assert.ok(C.samePerson('F. Müller','Max Mueller'));
+  assert.ok(C.samePerson('Muster, Robert','Muster'));
+  assert.ok(!C.samePerson('Muster','Mustermann'));
+});
+test('surname-only self identification never picks between two matching people in one report',()=>{
+  const row={officials:[{role:'LSR',name:'Florian Beispielmann'},{role:'HSR',name:'Max Beispielmann'},{role:'HSR',name:'P. Meier'}]};
+  assert.equal(C.ownOfficial(row,'Florian Beispielmann','LSR'),null);
 });
 test('first result query at kickoff +3h including Berlin daylight-saving time',()=>{
   assert.equal(new Date(now).toISOString(),'2026-12-28T21:30:00.000Z');
@@ -78,7 +93,7 @@ test('stale scheduled cache: no request before due, then save score and crew tog
   assert.equal(result.calls.find(c=>c.url.endsWith('official-sheet')).body.urls[0],url);
 });
 test('score persists even if referee identity is unavailable',async()=>{
-  const result=await run(g,now,report,'Martin Beispielmann');
+  const result=await run(g,now,report,'Martin Anders');
   assert.equal(result.patch.result15.hs,5);
   assert.equal(result.patch.colleagues,undefined);
 });
