@@ -104,11 +104,17 @@ test('score persists even if referee identity is unavailable',async()=>{
   assert.equal(result.patch.result15.hs,5);
   assert.equal(result.patch.colleagues,undefined);
 });
-test('historical result remains untouched while roster is supplemented',async()=>{
+test('fresh direct verification of an already saved historical final leaves the score untouched',async()=>{
   const historical={...g,result15:{status:'Beendet',id,hs:5,as:2,source:url,periods:'0:1 · 2:0 · 3:1'}};
   const result=await run(historical,now+10*86400000);
   assert.equal(result.patch.colleagues,crew);assert.equal(result.patch.result15,undefined);
-  assert.equal(result.outcome.verifiedDirectResult,false);
+  assert.equal(result.outcome.verifiedDirectResult,true);
+  assert.equal((await run(historical,now+10*86400000,{...report,rosterOnly:true})).outcome.verifiedDirectResult,false);
+  assert.equal((await run(historical,now+10*86400000,{...report,hs:6})).outcome.verifiedDirectResult,false);
+  assert.equal((await run(historical,now+10*86400000,{...report,periods:'1:0 · 1:1 · 3:1'})).outcome.verifiedDirectResult,false);
+  assert.equal((await run(historical,now+10*86400000,{...report,date:'2026-12-27'})).outcome.verifiedDirectResult,false);
+  assert.equal((await run({...historical,resultManual15:true},now+10*86400000)).outcome.verifiedDirectResult,false);
+  assert.equal((await run(historical,now+10*86400000,report,'Florian Beispielmann',false)).outcome.verifiedDirectResult,false);
 });
 test('manual fields and DEL2 stay protected',async()=>{
   const result=await run({...g,colleagues:'HSR Test Kolleg',crewManual181:true,resultManual15:true});
