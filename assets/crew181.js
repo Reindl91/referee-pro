@@ -15,6 +15,7 @@ globalThis.RefProCrew=(()=>{
   }
   const surnameKey=name=>nameParts(name).surname;
   function samePerson(left,right){
+    if(key(left)&&key(left)===key(right))return true; // verified full-name order variants
     const surname=surnameKey(left);
     return !!surname && surname===surnameKey(right);
   }
