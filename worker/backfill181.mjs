@@ -166,6 +166,25 @@ function rosterRequests(a,now,index,content) {
   return [...unique.values()].filter(Boolean);
 }
 
+// A fresh official response can independently confirm an already saved
+// final without rewriting it. A roster-only reply, manual score, different
+// fixture, missing thirds or contradictory score never establishes proof.
+function confirmsSavedFinal(request,row,content,rosterOnly) {
+  const {g,link,key}=request,old=g.result15;
+  if(rosterOnly || g.resultManual15 || !old || !finished(g) ||
+     old.status!=='Beendet' || row.status!=='Beendet' || old.id!==row.id ||
+     row.key!==key || row.date!==g.date || (g.time && row.time && g.time!==row.time) ||
+     !RefProScheduleData.linkMatches(link,row) ||
+     RefProScheduleData.reportHref(link.url)!==RefProScheduleData.reportHref(row.report) ||
+     !RefProScheduleData.gameLink(old.source) ||
+     RefProScheduleData.reportHref(old.source)!==RefProScheduleData.reportHref(row.report) ||
+     !['home','away'].every(side=>RefProSchedule.teamMatch(g[side],row,side,content)))return false;
+  const stored=RefProScheduleData.row({...old,date:g.date,home:g.home,away:g.away,report:old.source});
+  return !!stored && Number.isInteger(row.hs) && Number.isInteger(row.as) &&
+    /^\d{1,3}:\d{1,3}( · \d{1,3}:\d{1,3}){2}$/.test(row.periods) &&
+    ['hs','as','periods','overtime','shootout'].every(k=>stored[k]===row[k]) &&
+    (!stored.finish || stored.finish===row.finish);
+}
 function rosterPatch(a,request,row,content,now,rosterOnly) {
   const {g,link,key}=request;
   if(!row || row.key!==key || row.date!==g.date || !RefProScheduleData.linkMatches(link,row) ||
@@ -270,7 +289,7 @@ export async function backfill(queue,call,now,reports=false,storage){
   const counts={missing:0,missingCrew:0,ambiguous:0,windows:windows.length,requested:hints.size,completeWindows:windows.filter(w=>w.scheduleComplete).length,queued:windows.filter(w=>w.state==="queued").length,sheet:"idle"};
   const targets=new Map(), content=RefProClubs.withDefaults({});
   const selected=accounts.map(a=>({a,pairs:assignments(a.games,index,content,counts,now),
-    pending:reports?rosterRequests(a,now,index,content):[],rosters:new Map()}));
+    pending:reports?rosterRequests(a,now,index,content):[],rosters:new Map(),confirmedResults:new Set()}));
   const pendingUrls=new Set();
   for(const {pending} of selected)for(const {link} of pending){
     pendingUrls.add(link.url);
@@ -320,8 +339,9 @@ export async function backfill(queue,call,now,reports=false,storage){
     const verifiedUrl=RefProScheduleData.reportHref(sheet?.report);
     const requested=verifiedUrl && ordered.some(url=>RefProScheduleData.reportHref(url)===verifiedUrl);
     if(requested && (sheet.status==='Beendet'||result.game.rosterOnly===true)){
-      for(const {a,pending,rosters} of selected)for(const item of pending){
+      for(const {a,pending,rosters,confirmedResults} of selected)for(const item of pending){
         if(item.key!==sheet.key)continue;
+        if(confirmsSavedFinal(item,sheet,content,result.game.rosterOnly===true))confirmedResults.add(item.g.id);
         const patch=rosterPatch(a,item,sheet,content,now,result.game.rosterOnly===true);
         if(patch)rosters.set(item.g.id,patch);
         counts.sheet=patch?.colleagues?'confirmed':patch?.result15?'confirmed':counts.sheet==='confirmed'?'confirmed':'identity';
@@ -357,19 +377,22 @@ export async function backfill(queue,call,now,reports=false,storage){
       }
     }
   }
-  for(const {a,pairs,rosters} of selected){
+  for(const {a,pairs,rosters,confirmedResults} of selected){
     const patch=patches(pairs,content,now,reports && a.reports?a.self:"");
     for(const [id,crew] of rosters){
       if(patch[id] && patch[id].officialKey17!==crew.officialKey17){delete patch[id];continue}
       patch[id]={...patch[id],...crew};
     }
-    if(!Object.keys(patch).length) continue;
+    if(!Object.keys(patch).length){
+      if(confirmedResults.size)verifiedDirectResult=true;
+      continue;
+    }
     const n=await rpc('enrich',{p_user:a.user_id,p_revision:a.revision,p_changes:patch});
     if(n===-1) conflicts++;
     else {
       changed+=n;
       if(n===Object.keys(patch).length &&
-         [...rosters].some(([id,read])=>read.result15 && patch[id]?.result15===read.result15))
+         (confirmedResults.size || [...rosters].some(([id,read])=>read.result15 && patch[id]?.result15===read.result15)))
         verifiedDirectResult=true;
     }
   }
