@@ -169,11 +169,28 @@ function rosterRequests(a,now,index,content) {
 function rosterPatch(a,request,row,content,now,rosterOnly) {
   const {g,link,key}=request;
   if(!row || row.key!==key || row.date!==g.date || !RefProScheduleData.linkMatches(link,row) ||
-     (g.time && row.time && g.time!==row.time) ||
-     !['home','away'].every(side=>RefProSchedule.teamMatch(g[side],row,side,content)))return;
+     (g.time && row.time && g.time!==row.time))return;
+  const teamsMatch=['home','away'].every(side=>RefProSchedule.teamMatch(g[side],row,side,content));
+  // Existing official result and identical official game identity provide a
+  // second independent corroboration when historical display aliases differ.
+  const storedSource=RefProScheduleData.gameLink(g.result15?.source);
+  const sameFinal=!rosterOnly && !g.resultManual15 && finished(g) && g.result15?.id===row.id &&
+    g.result15.status==='Beendet' && row.status==='Beendet' && storedSource &&
+    RefProScheduleData.linkMatches(storedSource,row) &&
+    g.result15.hs===row.hs && g.result15.as===row.as &&
+    String(g.result15.periods).replace(/\s/g,'')===String(row.periods).replace(/\s/g,'');
+  if(!teamsMatch&&!sameFinal)return;
   const patch={officialId15:link.id,officialKey17:key};
-  const crew=needsCrew(g)&&colleagues(row,g,a.self);
-  const own=RefProCrew.ownOfficial(row,a.self,g.role||g.assignmentRole17);
+  let own=RefProCrew.ownOfficial(row,a.self,g.role||g.assignmentRole17);
+  // An official historical report can correct the official role even when the
+  // imported role differs. Only an exact full-name identity may resolve that
+  // discrepancy; do not touch the user's role or financial fields.
+  if(!own && finished(g)){
+    const candidate=RefProCrew.ownOfficial(row,a.self);
+    if(candidate && RefProCrew.key(a.self).includes(' ') &&
+       RefProCrew.key(candidate.name)===RefProCrew.key(a.self))own=candidate;
+  }
+  const crew=needsCrew(g)&&own&&RefProCrew.teammates(row,a.self,own.role);
   if(crew&&own)Object.assign(patch,{colleagues:crew,crewSource181:crew,officialRole181:own.role});
   // Already linked fixtures can have a stale scheduled cache entry. The final
   // from that exact public report is independent of the referee name match.
@@ -291,12 +308,12 @@ export async function backfill(queue,call,now,reports=false,storage){
     // colleagues and other potential reports. Keep one shared browser request.
     const groups=[new Set([...priority].filter(u=>!linked.has(u))),linked,
       new Set([...targets.keys()].filter(u=>!priority.has(u)&&!linked.has(u)))];
-    const order=[[1,0,2],[1,2,0],[0,1,2],[2,1,0]][hour%4];
-    // Two linked turns in each cycle. Advance each lane independently even
+    const order=[[1,0,2],[1,2,0],[0,2,1],[1,2,0]][hour%4];
+    // Three linked turns in each cycle, with an archive turn retained. Advance even
     // when an unavailable report remains at its head after the daily cooldown.
     const urls=order.flatMap(i=>{
       const list=[...groups[i]].sort();
-      const rotation=i===1 ? Math.floor(hour/4)*2+Number(hour%4===1) : Math.floor(hour/4);
+      const rotation=i===1 ? Math.floor(hour/4)*3+[0,1,2,2][hour%4] : Math.floor(hour/4);
       const offset=rotation%Math.max(1,list.length);
       return list.slice(offset).concat(list.slice(0,offset));
     });

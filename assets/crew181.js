@@ -2,13 +2,22 @@ globalThis.RefProCrew=(()=>{
   const key=name=>String(name||'').normalize('NFC').toLowerCase().replace(/ä/g,'ae').replace(/ö/g,'oe').replace(/ü/g,'ue').replace(/ß/g,'ss')
     .normalize('NFD').replace(/\p{M}/gu,'').replace(/[^\p{L}]+/gu,' ').trim().split(/\s+/).sort().join(' ');
   const words=name=>String(name||'').trim().split(/\s+/).filter(Boolean);
-  function nameParts(name){
+  // Common given names are orientation hints, not identity keys. Unknown names
+  // are resolved against the existing personal game pool below.
+  const givenHints=new Set(('alex alexander alexandra alexandros alexis andreas andre andré andy anton ben benjamin bernhard christian christoph christopher daniel david dominik felix florian frank franz hannes hans heinrich jan jannik jens johann johannes jonas josef julian kai kevin klaus lars leon luca lukas manuel marco marc mark markus martin matthias matthaeus maximilian max michael moritz nico niklas oliver patrick paul peter philipp ralf rene rené robert ruben sebastian simon stefan stephan thomas tim tobias tom viktor yannick').split(' ').map(key));
+  function nameParts(name,known=new Set()){
     const value=String(name||'').trim();
     const parts=words(value.replace(/,/g,' '));
     if(!parts.length)return {surname:'',given:''};
     // An explicit comma, or a trailing initial, indicates surname-first.
+    const first=key(parts[0]),last=key(parts.at(-1));
+    const leadingInitial=parts.length>1 && /^\p{L}\.?$/u.test(parts[0]);
     const reverse=value.includes(',') || parts.length>1 && /^\p{L}\.?$/u.test(parts.at(-1)) ||
-      parts.length===2 && /^[\p{Lu}\p{M}-]+$/u.test(parts[0]) && !/^[\p{Lu}\p{M}-]+$/u.test(parts[1]);
+      parts.length===2 && !leadingInitial && (
+        /^[\p{Lu}\p{M}-]+$/u.test(parts[0]) && !/^[\p{Lu}\p{M}-]+$/u.test(parts[1]) && !givenHints.has(first) ||
+        known.has(first) && !known.has(last) ||
+        givenHints.has(last) && !givenHints.has(first) && !known.has(last)
+      );
     const surname=reverse?parts[0]:parts.at(-1);
     const given=reverse?parts.slice(1).join(' '):parts.slice(0,-1).join(' ');
     return {surname:key(surname),given:key(given),display:surname,fullDisplay:[given,surname].filter(Boolean).join(' '),short:!given||words(key(given)).every(v=>v.length===1)};
@@ -21,9 +30,9 @@ globalThis.RefProCrew=(()=>{
   }
   // Self-exclusion is different from the statistical grouping key:
   // a known different first name can establish that a colleague is not oneself.
-  function sameKnownPerson(left,right){
+  function sameKnownPerson(left,right,resolve=nameParts){
     if(key(left)&&key(left)===key(right))return true;
-    const a=nameParts(left),b=nameParts(right);
+    const a=resolve(left),b=resolve(right);
     if(!a.surname||a.surname!==b.surname)return false;
     if(!a.given||!b.given)return true;
     return (a.short||b.short)&&a.given[0]===b.given[0];
@@ -85,14 +94,37 @@ globalThis.RefProCrew=(()=>{
     });
   }
   const excludedStatus=status=>['Abgesagt','Abgelehnt','Verschoben','Angefragt','Abgebrochen'].includes(status);
+  // Build one orientation per exact unordered full name, then group solely by
+  // the resolved surname. This also handles unfamiliar names in reverse order.
+  function identityResolver(games,me){
+    const names=games.filter(g=>!excludedStatus(g.status)).flatMap(g=>parse(g.colleagues).map(p=>p.name));
+    if(me)names.unshift(me);
+    const known=new Set(), canonical=new Map();
+    for(const name of names){
+      const parts=words(name),a=key(parts[0]),b=key(parts.at(-1));
+      if(parts.length===1 || parts.length===2 && (
+        /^\p{L}\.?$/u.test(parts[0]) || /^\p{L}\.?$/u.test(parts.at(-1)) ||
+        givenHints.has(a)!==givenHints.has(b) ||
+        /^[\p{Lu}\p{M}-]+$/u.test(parts[0])!==/^[\p{Lu}\p{M}-]+$/u.test(parts.at(-1))
+      ))known.add(nameParts(name).surname);
+    }
+    for(const name of names){
+      const part=nameParts(name,known),k=key(name);
+      if(!part.surname||!k)continue;
+      const before=canonical.get(k);
+      if(!before || known.has(part.surname)&&!known.has(before.surname))canonical.set(k,part);
+    }
+    return name=>canonical.get(key(name))||nameParts(name,known);
+  }
   // Names are labels only: all counts and role filters use the surname key.
   // Consult the full personal game pool for labels even when a league is selected.
   function ranking(games,me,role='',identityGames=games){
     const stats=new Map(),seen=new Set(),identities=new Map();
+    const resolve=identityResolver([...identityGames,...games],me);
     for(const g of identityGames){
       if(excludedStatus(g.status))continue;
       for(const p of parse(g.colleagues)){
-        const part=nameParts(p.name);
+        const part=resolve(p.name);
         if(!part.surname)continue;
         const entry=identities.get(part.surname)||{surname:part.display,full:new Map()};
         if(!part.short)entry.full.set(part.given,part.fullDisplay);
@@ -100,8 +132,11 @@ globalThis.RefProCrew=(()=>{
       }
     }
     const label=name=>{
-      const part=nameParts(name),entry=identities.get(part.surname);
-      return entry?.full.size===1?[...entry.full.values()][0]:entry?.surname||part.display;
+      const part=resolve(name),entry=identities.get(part.surname);
+      const full=[...(entry?.full||[])].sort((a,b)=>b[0].length-a[0].length);
+      // An unambiguous prefix (Alex/Alexander) can use the longer display name.
+      return full.length && full.every(([given])=>given.length>=2&&full[0][0].startsWith(given))
+        ?full[0][1]:entry?.surname||part.display;
     };
     for(const g of games){
       if(excludedStatus(g.status))continue;
@@ -110,8 +145,8 @@ globalThis.RefProCrew=(()=>{
       if(!id||seen.has(id))continue;
       const members=new Map();
       for(const p of parse(g.colleagues)){
-        if(sameKnownPerson(p.name,me))continue;
-        const k=surnameKey(p.name);
+        if(sameKnownPerson(p.name,me,resolve))continue;
+        const k=resolve(p.name).surname;
         if(!k)continue;
         const previous=members.get(k);
         if(!previous)members.set(k,p);
@@ -143,7 +178,8 @@ globalThis.RefProCrew=(()=>{
   function panel(done){
     const games=done.map(x=>x.game);
     const rows=ranking(games,db.profile.name,filter,db.games);
-    const assigned=games.filter(g=>parse(g.colleagues).some(p=>!sameKnownPerson(p.name,db.profile.name)));
+    const resolve=identityResolver(db.games,db.profile.name);
+    const assigned=games.filter(g=>parse(g.colleagues).some(p=>!sameKnownPerson(p.name,db.profile.name,resolve)));
     const options=[['','Alle Funktionen'],['HSR','Hauptschiedsrichter'],['LSR','Linienrichter'],['offen','Ohne Funktion']];
     return `<section class="rp181-crew pair19" id="crew19"><div class="card"><h2>Gemeinsame Einsätze</h2>
       <label>Funktion des Kollegen<select onchange="RefProCrew.select(this.value)">${options.map(([id,text])=>'<option value="'+id+'" '+(id===filter?'selected':'')+'>'+text+'</option>').join('')}</select></label>
